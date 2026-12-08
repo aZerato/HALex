@@ -1,79 +1,107 @@
-# Architecture Technique — Plateforme de Coaching & Agent IA Hybride
+# Architecture Technique — HALex
 
-## 1. Vision & Contraintes Architecturales
-* **Confidentialité stricte (Privacy-by-Design) :** Aucune donnée physiologique ou médicale ne transite vers des API commerciales tierces (OpenAI, Anthropic, etc.). L'inférence LLM s'exécute soit en **local chez le coach**, soit sur un **serveur auto-hébergé dédié** sous le contrôle exclusif du coach.
-* **Agnosticisme d'Inférence :** Le moteur d'agent communique via un protocole standardisé (API compatible OpenAI `/v1/chat/completions` ou Ollama `/api/chat`), permettant de basculer à chaud entre un modèle local léger et un modèle plus lourd hébergé sur un serveur GPU distant.
-* **Stack JS/TS Légère :** Unification du langage (Node.js / TypeScript) pour réduire la friction de développement et la consommation mémoire.
-* **Architecture Hybride :**
-  * **Côté Athlète :** Application Web légère (PWA) consultable sur mobile au bord de la piste ou en salle.
-  * **Côté Coach :** Interface Web locale ou Client Lourd léger (Tauri v2) permettant de configurer la cible d'inférence et de piloter l'agent.
-
----
-
-## 2. Stack Technologique Recommandée
-
-### Backend & Base de Données (Léger & Auto-hébergeable)
-* **Runtime :** Node.js (v22+) ou **Bun** (ultra-rapide, support TypeScript natif).
-* **Framework API :** **Hono** ou **Fastify** (extrêmement légers, rapides, typage strict).
-* **Base de données :** **SQLite** (via `better-sqlite3` ou `Drizzle ORM`) + extension **`sqlite-vec`** pour la recherche vectorielle (RAG) sans avoir besoin d'un serveur lourd comme PostgreSQL/pgvector ou Qdrant.
-* **Temps réel / Sync :** WebSockets natifs ou Server-Sent Events (SSE) pour notifier le coach dès qu'un athlète soumet un retour ou alerte une douleur.
-
-### Frontend (Athlète & Coach)
-* **Framework :** **Preact**, **Vue 3** ou **SvelteKit** (bundles très légers, réactivité native sans la lourdeur de gros écosystèmes).
-* **UI / CSS :** **Tailwind CSS** + composants minimalistes (ex. PicoCSS ou DaisyUI).
-* **Client Lourd Coach (Optionnel) :** **Tauri v2** (utilise la WebView du système, binaire de ~10 Mo contre ~150 Mo pour Electron, permet d'exécuter des commandes système pour piloter un runtime local).
-
-### Moteur IA & Serveurs d'Inférence (Local & Distant)
-* **Runtimes supportés :**
-  * **Local :** **Ollama**, **LM Studio** ou **`llama-server`** (`llama.cpp`) exécuté sur la machine du coach (`http://127.0.0.1:11434` ou `:8080`).
-  * **Serveur Dédié :** **vLLM**, **Ollama** ou **`llama-server`** déployé sur un serveur GPU privé (auto-hébergé ou bare-metal dédié).
-* **Modèles recommandés :** `Qwen 2.5 14B / 32B Instruct` ou `Gemma 2 9B / 27B Instruct` (quantifiés en `Q4_K_M` ou `Q5_K_M` selon la VRAM disponible sur la cible choisie).
-* **Couche d'abstraction :** Client HTTP unifié (`LlmClient`) en TypeScript gérant les profils de connexion, le *healthcheck*, les *timeouts* et le basculement (*fallback*).
+## 1. Vision & Positionnement
+**HALex** est une application locale / auto-hébergée conçue comme un **sas de confidentialité et d'agrégation multi-plateformes** pour coach sportif :
+1. **Zéro changement pour les athlètes :** ils continuent d'utiliser leurs plateformes habituelles (**Nolio**, **TrainHeroic**, et d'autres sources à venir).
+2. **Unification des comptes sous pseudonyme :** dans l'interface privée HALex, le coach relie les comptes externes d'un athlète sous un identifiant opaque (`ATH-042`) et un pseudo (*Faucon*).
+3. **Pare-feu de confidentialité (conformité Loi 25 Québec) :** les données personnelles identifiantes (PII), traces GPS et secrets API sont bloqués structurellement. Les champs sensibles (commentaires libres, poids, santé/biométrie) sont **masqués par défaut** et déblocables champ par champ par le coach avec avertissement explicite.
+4. **Exposition MCP & API anonymisée :** un agent IA (**Claude**, **Hermes Agent**, ou un **LLM local**) interroge HALex par pseudo et par source (ex. *« les séances TrainHeroic de ATH-042 »*) sans jamais accéder à l'identité réelle.
 
 ---
 
-## 3. Schéma des Flux de Données & Topologie Réseau
+## 2. Architecture en Deux Zones Étanches
 
 ```text
-[App Web Athlète (PWA)]
-       │
-       ├──► HTTPS / WSS (Chiffré TLS + Auth JWT/Passkey)
-       ▼
-[API Centrale (Node/Hono) + SQLite / sqlite-vec]
-       │
-       ├──► Stockage isolé par coach_id / athlete_id
-       │
-       ▼ (Connexion locale ou VPN/Tailscale sécurisé)
-[Interface Coach (Web ou Tauri)] ◄───► [Couche Abstraction LlmClient]
-                                              │
-                 ┌────────────────────────────┴────────────────────────────┐
-                 ▼ (Mode Local)                                            ▼ (Mode Serveur Dédié)
-    [Runtime Local (127.0.0.1)]                           [Tunnel WireGuard / Tailscale / HTTPS]
-    (Ollama / llama-server)                                                │
-                                                                           ▼
-                                                          [Serveur GPU Dédié (vLLM / Ollama)]
+[Sources : Nolio, TrainHeroic, futures plateformes...]
+         │  (Identifiants / Tokens chiffrés AES-256-GCM)
+         ▼
+┌────────────────────────────────────────────────────────────────┐
+│  ZONE 1 : CŒUR PRIVÉ HALex (Local / Auto-hébergé)              │
+│  • Coffre-fort de connexions plateformes                       │
+│  • Référentiel privé : Nom réel <-> ATH-042 (Pseudo) <-> Comptes│
+│  • Ingestion & normalisation conservant la provenance (source) │
+│  • Registre de gouvernance champ par champ (Opt-in + Warning)  │
+└───────────────────────────────┬────────────────────────────────┘
+                                │
+                    [ Privacy Firewall / Filter ]
+          (Supprime PII, GPS, IDs externes & champs masqués)
+                                │
+                                ▼
+┌────────────────────────────────────────────────────────────────┐
+│  ZONE 2 : COUCHE D'EXPOSITION ANONYMISÉE (MCP + API Locale)    │
+│  • Serveur MCP (STDIO & Streamable HTTP)                       │
+│  • API REST locale lecture seule (optionnelle)                 │
+│  • Ne connaît que ATH-042, le pseudo et les champs autorisés   │
+└───────────────────────────────┬────────────────────────────────┘
+                                │
+                                ▼
+               [ Claude / Hermes Agent / LLM Local ]
 ```
-
-### Sécurité & Vie Privée (Local & Distant)
-1. **Chiffrement au repos :** Chiffrement de la base SQLite (SQLCipher) ou chiffrement applicatif des notes de blessures et des clés d'API des serveurs distants.
-2. **Transport chiffré vers le serveur d'inférence :** Tout appel vers un serveur de modèle distant doit transiter par **HTTPS** ou un réseau privé maillé (**Tailscale / WireGuard**) sans exposer le port d'inférence publiquement sur Internet.
-3. **Minimisation et Zéro-Log :** Seul le contexte strictement nécessaire à l'analyse (état de forme, phase, données biométriques récentes, extraits RAG) est transmis au serveur d'inférence. La journalisation des prompts/réponses est désactivée sur le serveur distant.
-4. **Human-in-the-Loop (Validation obligatoire) :** L'agent IA n'a jamais le droit d'écriture directe (`INSERT`/`UPDATE`) sur le calendrier de l'athlète. Il écrit dans une table `ai_suggestions` que le coach doit valider (`status: approved | rejected | edited`).
 
 ---
 
-## 4. Structure du Monorepo (Proposition)
+## 3. Stack Technique
+- **Runtime :** Node.js >= 20, TypeScript strict (ESM).
+- **Backend & API :** Fastify (serveur local pour l'UI Coach, synchronisation et API REST anonymisée).
+- **Serveur MCP :** `@modelcontextprotocol/sdk` supportant `StdioServerTransport` (lancement local direct par Claude Desktop / Hermes) et `StreamableHTTPServerTransport` (connexion HTTP locale/réseau privé).
+- **Base de données :** SQLite (`better-sqlite3`) + `drizzle-orm` (fichier local `data/halex.db`).
+- **Sécurité & Validation :** `zod` pour la validation des schémas, `node:crypto` (AES-256-GCM) pour le chiffrement des accès plateformes.
+- **Interface Coach :** React + Vite + Tailwind CSS (servie localement par Fastify en production).
+
+---
+
+## 4. Arborescence du Projet
 
 ```text
-/coaching-platform
-├── apps/
-│   ├── api/              # Serveur Node/Hono + Drizzle + SQLite
-│   ├── web-athlete/      # PWA mobile-first pour les athlètes
-│   └── coach-studio/     # App Web ou Tauri pour le coach + sélecteur LLM
-├── packages/
-│   ├── shared-types/     # Interfaces TS (Séances, Biométrie, Alertes, LlmConfig)
-│   └── ai-agent/         # Client LLM unifié, prompts système, outils et logique RAG
-└── data/
-    ├── app.db            # Base de données principale + vecteurs
-    └── knowledge-base/   # PDF/Markdown (protocoles blessures, périodisation)
+halex/
+├── AGENTS.md
+├── docs/
+│   ├── architecture.md
+│   ├── data-model.md
+│   └── features/
+│       ├── connecteurs_et_confidentialite.md
+│       ├── espace_coach.md
+│       └── serveur_mcp_et_agent.md
+├── src/
+│   ├── index.ts                      # Point d'entrée principal (App Web/API + MCP HTTP optionnel)
+│   ├── mcp-stdio.ts                  # Point d'entrée dédié MCP STDIO (sans pollution stdout)
+│   ├── config.ts                     # Chargement & validation Zod (.env, HALEX_MASTER_KEY)
+│   ├── crypto/
+│   │   └── vault.ts                  # Chiffrement/déchiffrement AES-256-GCM des credentials
+│   ├── db/
+│   │   ├── schema.ts                 # Schéma Drizzle SQLite
+│   │   └── client.ts                 # Connexion SQLite & migrations
+│   ├── connectors/
+│   │   ├── contract.ts               # Interface PlatformConnector + FieldManifest déclaratif
+│   │   ├── registry.ts               # Registre extensible des connecteurs disponibles
+│   │   ├── nolio/                    # Connecteur Nolio (API/OAuth/Token) + manifeste de champs
+│   │   └── trainheroic/              # Connecteur TrainHeroic (compte/token) + manifeste de champs
+│   ├── sync/
+│   │   └── orchestrator.ts           # Synchronisation manuelle / planifiée vers SQLite
+│   ├── privacy/
+│   │   ├── policy-service.ts         # Gestion des règles globales et par athlète
+│   │   └── filter.ts                 # Pare-feu qui filtre et pseudonymise avant Zone 2
+│   ├── mcp/
+│   │   ├── server.ts                 # Définition des outils MCP (lecture seule sur Zone 2)
+│   │   └── tools/
+│   │       ├── athletes.ts           # Liste des athlètes pseudonymisés & sources liées
+│   │       ├── workouts.ts           # Séances par athlète et par source (nolio, trainheroic, all)
+│   │       └── metrics.ts            # Métriques/readiness filtrées selon la politique active
+│   └── web/
+│       ├── routes/                   # Routes API privées (Zone 1) pour l'interface Coach
+│       └── ui/                       # Application frontend Coach (React + Vite)
+├── tests/
+│   ├── privacy-filter.test.ts        # Tests stricts anti-fuite PII / GPS / champs masqués
+│   └── connectors.test.ts            # Tests de normalisation par connecteur
+├── .env.example
+├── package.json
+└── tsconfig.json
 ```
+
+---
+
+## 5. Variables d'Environnement (`.env`)
+- `HALEX_MASTER_KEY` : Clé secrète (32 octets hex/base64) utilisée pour chiffrer les identifiants/tokens des plateformes dans SQLite.
+- `HALEX_DB_PATH` : Chemin vers la base SQLite (défaut : `./data/halex.db`).
+- `HALEX_PORT` : Port HTTP local de l'interface Coach & API (défaut : `3400`, bind sur `127.0.0.1` par défaut).
+- `HALEX_MCP_HTTP_ENABLED` : `true|false` pour exposer `/mcp` en Streamable HTTP sur le serveur local.

@@ -1,38 +1,45 @@
 # HALex — Development Agent Instructions
 
-You are acting as a senior software engineer building **HALex** (Hybrid Athlete & Coach AI Assistant). Your absolute source of truth for architecture, technical choices, privacy boundaries, and features resides in the `docs/` directory.
+You are acting as a senior software engineer building **HALex**, a local/self-hosted coaching aggregator, privacy firewall, and MCP/API server. HALex allows a coach to connect multiple training platforms (Nolio, TrainHeroic, and future sources), link an athlete's external accounts under a single opaque pseudonym (`ATH-XXX`), and expose strictly non-sensitive, field-governed athletic data to an AI agent (Claude, Hermes Agent, or a local LLM).
+
+Your absolute source of truth resides in the `docs/` directory.
 
 ## 📂 Reference Documentation Structure
 
-Before writing or modifying code, you must consult the relevant files in this directory:
-- `docs/architecture.md`: Global system topology, local-first stack, database, and local/remote LLM routing.
-- `docs/data-model.md`: SQLite / Drizzle database schema, relations, privacy isolation, and fine-tuning capture structure.
-- `docs/features/espace_athlete.md`: Athlete web app (calendar, workouts, pre/during/post feedback, HRV/metrics).
-- `docs/features/espace_coach.md`: Coach studio (multi-athlete monitoring, suggestion validation workflow, LLM provider switcher).
-- `docs/features/agent_ia_contexte_rag.md`: Deterministic signal engine, RAG knowledge base, `LlmClient` abstraction, and fine-tuning dataset capture.
+Before writing or modifying code, you must consult:
+- `docs/architecture.md`: Two-zone architecture (Private Core vs. Anonymized MCP/API), tech stack, encryption, and pluggable connector registry.
+- `docs/data_model.md`: SQLite + Drizzle schema separating private identity/credentials from pseudonymized athletic records and field exposure policies.
+- `docs/features/confidentiality_proxy.md`: Connector contract (`PlatformConnector`), `fieldManifest`, privacy-by-default rules (Loi 25 compliance), and opt-in warning flow.
+- `docs/features/coach_ui.md`: Coach web UI for platform connections, athlete account linking, and field-level visibility toggles.
+- `docs/features/mcp`: Anonymized MCP server (`STDIO` / `Streamable HTTP`) and REST API contracts.
 
 ## ⚙️ Workflow and Working Rules
 
 1. **Prior analysis phase:**
-   - Before responding to a code or modification request, identify the relevant documentation files and base your work strictly on them.
-2. **Code consistency & lightweight stack:**
-   - Scrupulously respect the defined Node.js / TypeScript lightweight choices. Do not introduce heavy ORMs, external cloud SDKs, or unapproved dependencies without justification aligned with the spec.
+   - Always read the relevant files in `docs/` before proposing or implementing any feature.
+2. **Coherent, lightweight stack:**
+   - **Runtime & Backend:** Node.js (v20+), TypeScript (strict), Fastify (local web UI + REST API), `@modelcontextprotocol/sdk` (MCP server), and `zod`.
+   - **Database:** SQLite (`better-sqlite3` or `node:sqlite`) with Drizzle ORM (`drizzle-orm`).
+   - **Frontend (Coach UI):** Lightweight, clean web interface (e.g., React + Vite + Tailwind CSS or server-rendered templates — keep strictly aligned with `docs/architecture.md`).
 3. **Mandatory documentation updates:**
-   - If your intervention modifies the architecture, adds a feature, changes behavior, or impacts the SQLite schema, you must update the corresponding Markdown file in `docs/` during the same working session. Code and documentation must always evolve together.
+   - Any schema change, new connector, new field classification, or MCP tool modification must be reflected in `docs/` in the same session. Code and documentation evolve together.
 
-## 🛡️ Domain & Privacy Invariants (HALex)
+## 🛡️ Security, Privacy & Domain Invariants (CRITICAL)
 
-1. **Strict Athlete / Coach Isolation:**
-   - The Athlete interface must never receive unvalidated AI suggestions (`ai_suggestions`), coach private notes (`coach_private_notes`), or LLM server configurations (`llm_providers`).
-2. **Human-in-the-Loop Enforcement:**
-   - HALex suggestions must always be created in `ai_suggestions` with `status: 'pending'`. Only an explicit Coach validation transaction can update `workouts`.
-3. **Privacy & Zero External Cloud Leakage:**
-   - Never hardcode external cloud AI endpoints. All inference must go through the configurable `LlmClient` (`local` runtime or coach-configured `remote` dedicated server).
-   - Never log sensitive athlete health data (HRV, injuries, subjective feedback) in server stdout or error traces.
-4. **Deterministic Math Before LLM:**
-   - Never ask the LLM to compute HRV baselines, rolling averages, session loads, or ACWR ratios. Compute all `physiological_signals` deterministically in TypeScript first, then pass structured signals to HALex.
-   - Always include unit tests for physiological signal calculations and `LlmClient` fallback logic.
+1. **Strict Two-Zone Isolation (Privacy Firewall):**
+   - **Zone 1 (Private Core):** Stores encrypted platform credentials, real athlete names, administrative notes, and raw payloads.
+   - **Zone 2 (MCP / External API):** Must **never** have direct access to unmasked database tables, real names, external platform athlete IDs, GPS streams/coordinates, or decrypted platform credentials. Every payload exiting Zone 2 must pass through `src/privacy/filter.ts`.
+2. **Privacy by Default (Loi 25 / Sensitive Data):**
+   - Fields classified as `hard_blocked` (real name, email, DOB/exact age, address, GPS lat/lng streams, API tokens) can **never** be exposed to MCP/API.
+   - Fields classified as `sensitive_hidden_by_default` (free-text athlete comments, injury/pain notes, body weight, raw biometrics/HRV/resting HR/sleep) **must default to hidden (`is_exposed = false`)** until explicitly enabled by the coach after acknowledging a warning.
+3. **Account Unification, Source Preservation:**
+   - Unify athlete identity under `ATH-XXX` + alias, **not** by merging workouts into an indistinguishable blob. Every workout and metric retains its native `source` (`"nolio"`, `"trainheroic"`, etc.) so the coach/LLM can query a specific source or all sources for `ATH-XXX`.
+4. **Credential Encryption & STDIO Hygiene:**
+   - Platform credentials (API keys, OAuth tokens, usernames/passwords) must be encrypted at rest using AES-256-GCM derived from `HALEX_MASTER_KEY`.
+   - In MCP `STDIO` mode, `stdout` is strictly reserved for JSON-RPC frames. Never log tokens, passwords, or PII to `stdout` or `stderr`.
+5. **Read-Only MCP Boundary:**
+   - The MCP server exposes read/query tools only unless explicitly documented otherwise.
 
 ## 🚨 Critical Rules
 
-- **No Git Execution:** Do not run any Git commands (`git commit`, `git push`, `git checkout`, etc.) under any circumstances.
+- **No Git Execution:** Do not run any Git commands (`git commit`, `git push`, `git checkout`, `git init`, etc.) under any circumstances.
