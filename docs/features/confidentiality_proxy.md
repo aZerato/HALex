@@ -1,59 +1,74 @@
-# Feature Spec : Moteur d'Agent IA & Pipeline de Raisonnement (`ai-agent`)
+# Feature Spec : Connecteurs & Pare-feu de Confidentialité (`src/connectors` + `src/privacy`)
 
-## 1. Philosophie de l'Agent
-L'agent n'est pas un simple chatbot générique : c'est un **système agentique déterministe** alimenté par le contexte structuré de l'athlète et encadré par des règles physiologiques strictes. Il est découplé du moteur d'inférence sous-jacent afin de fonctionner aussi bien sur un poste local léger que sur un serveur GPU dédié.
+## 1. Contrat `PlatformConnector` (`src/connectors/contract.ts`)
+Un connecteur est *déclaratif* et implémente :
+* `id` / `label` — identifiant stable de source (`"nolio"`, `"trainheroic"`).
+* `authSchema` — liste des champs d'authentification (`apiKey`, `password`,
+  `text`) : elle génère le **formulaire dynamique** de l'écran
+  `/connections` de l'UI Coach.
+* `fieldManifest` — l'ensemble des champs produits et leur classification
+  (cf. §3).
+* `testConnection(creds)` — vérification sans side-effect lourd.
+* `listAccounts(creds)` — comptes/athlètes visibles pour la liaison.
+* `fetchWorkouts(creds, account, window)` — séances brutes (Zone 1).
+* `fetchMetrics(creds, account, window)` — métriques brutes (Zone 1).
 
----
+**Registre extensible** (`src/connectors/registry.ts`) : ajouter une source =
+créer `src/connectors/<source>/connector.ts` et l'enregistrer — aucun autre
+point d'entrée à modifier.
 
-## 2. Abstraction du Fournisseur LLM (`LlmClient`)
-Pour permettre au coach de changer de cible d'inférence sans modifier la logique métier de l'agent :
-
-* **Interface unifiée :** L'orchestrateur consomme une abstraction `LlmClient` capable d'adresser indifféremment :
-  * Un endpoint **compatible OpenAI** (`/v1/chat/completions`, `/v1/models`) exposé par `llama-server`, `vLLM`, `LM Studio` ou un reverse proxy.
-  * Un endpoint natif **Ollama** (`/api/chat`, `/api/tags`).
-* **Résolution dynamique du profil :** À chaque requête (chat ou génération de suggestion), le backend charge le profil actif sélectionné par le coach (`baseUrl`, `model`, `apiKey`, `timeoutMs`).
-* **Gestion des erreurs & Fallback :** En cas d'échec réseau ou de dépassement du `timeoutMs` sur un serveur distant, le client renvoie une erreur typée permettant à l'interface coach de proposer une bascule immédiate vers le profil local.
-* **Support du Function Calling :** Détection automatique des capacités du modèle cible (natif via `tools` dans l'API, ou repli structuré via schéma JSON strict pour les plus petits modèles locaux).
-
----
-
-## 3. Construction Dynamique du Contexte (Context Injection)
-Avant chaque analyse ou réponse au coach, le backend assemble un **Snapshot Athlète** structuré et minimaliste (format JSON ou Markdown compact, sans identifiants superflus) injecté dans le prompt :
-
-```markdown
-### PROFIL ATHLÈTE : Marc D. (34 ans)
-- **Objectif :** Semi-marathon (1h22) - J-28
-- **Phase actuelle :** Spécifique Semi-Marathon (Semaine 3/4)
-- **Restrictions / Blessures actives :** Antécédent périostite tibiale gauche (guérie il y a 3 semaines, vigilance sur volume choc).
-- **Biométrie (7 derniers jours) :**
-  - VFC moyenne 60j : 68 ms | Aujourd'hui : 52 ms (-23% - Alerte)
-  - Sommeil moyen : 3.2/5
-- **Dernières séances :**
-  - Hier : 14km dont 3x3000m allure semi -> RPE 8.5/10 (Cible était 7/10). Note : "Jambes très lourdes sur le dernier bloc, petite tension tibia gauche à froid ce matin."
-- **Séance prévue demain :** 18km Endurance Fondamentale avec 4km allure marathon.
-```
+**Mode brouillon** (`HALEX_MOCK_CONNECTORS=true` ou `base_url = mock://…`) :
+fixtures déterministes (graine = hash de l'identifiant du compte, voir
+`src/connectors/mock.ts`), zéro réseau — développement et tests sans comptes.
 
 ---
 
-## 4. Outils de l'Agent (Function Calling / Tools)
-Plutôt que de laisser le LLM faire des calculs mathématiques (où il peut se tromper), on lui fournit des **outils TypeScript** exécutés côté serveur applicatif (jamais sur le serveur d'inférence distant) :
+## 2. Règles de Confidentialité par Défaut (Loi 25)
+* `hard_blocked` (nom réel, e-mail, DOB, adresse, GPS lat/lng, tokens) :
+  **inexportables structurellement** — le filtre les supprime même si une
+  politique erronée indique `is_exposed = 1`, et
+  `PolicyService.setExposure` les refuse à l'API.
+* `sensitive_hidden_by_default` (commentaires libres, notes santé/douleur,
+  poids, HRV/FC au repos/sommeil) : **`is_exposed = 0` par défaut** ; le
+  coach peut les exposer uniquement après confirmation explicite
+  (`acknowledged: true`), horodatée dans `acknowledged_at` (audit).
+* `standard` : exposés par défaut (résumés de séances, RPE).
+* `halex_get_metrics` ne retourne **que** les clés autorisées ; si aucune
+  métrique n'est exposée : liste vide + note explicite « masquées par la
+  politique de confidentialité ».
 
-1. `get_athlete_metrics(athlete_id, days)` : Récupère l'historique brut VFC, RPE et charge.
-2. `calculate_training_load(athlete_id)` : Calcule le ratio de charge aiguë/chronique (ACWR) et la monotonie de Foster.
-3. `search_knowledge_base(query)` : Interroge la base vectorielle locale (`sqlite-vec`) contenant les protocoles de rééducation, règles de périodisation et études scientifiques sélectionnées par le coach.
-4. `propose_workout_modification(athlete_id, workout_id, new_workout_json, rationale)` : Crée une suggestion structurée dans la file d'attente de validation du coach.
+## 3. Parcours Opt-in (Modale d'Avertissement)
+1. UI Coach : le passage `OFF → ON` d'un champ sensible ouvre une **modale
+   obligatoire** (risique Loi 25 / données de santé) — clic de confirmation
+   requis.
+2. L'API `POST /api/v1/privacy` accepte `is_exposed = 1` **uniquement** avec
+   `acknowledged = true` pour un champ `sensitive_hidden_by_default`
+   (sinon `SensitiveFieldError` / réponse `requiresAcknowledgement`).
+3. `PolicyService.setExposure` refuse toute exposition d'un `hard_blocked`.
+4. Le registre conserve `acknowledged_at` (traçabilité).
 
----
+## 4. Pare-feu (`src/privacy/filter.ts`) — Frontière Zone 1 → Zone 2
+* **Tous** les payloads sortants (MCP, API REST, prévisualisation
+  « Ce que voit l'IA ») passent par `PrivacyFilter`.
+* Pseudonymisation : l'agent ne voit que `ATH-XXX` + pseudo ; un code
+  inconnu renvoie une erreur sans révéler d'identité.
+* Suppression systématique : `external_workout_id`, `external_id`,
+  `external_name`, `rawAthleteLabel`, GPS, secrets.
+* `summaryOnly` (défaut `true`) : le détail série par série est omis pour
+  économiser le contexte LLM, même si `workouts.detail` est exposé.
+* `workouts.comments` et `metrics.*` ne franchissent que si la politique
+  effective (surcharge athlète → global) l'autorise.
 
-## 5. Base de Connaissances Locale (RAG)
-Pour éviter que le modèle ne s'appuie uniquement sur ses connaissances générales :
-* **Ingestion :** Le coach dépose ses propres documents (PDF de cours, livres de référence sur la course/musculation, protocoles kiné, méthodologie personnelle) dans `/data/knowledge-base`.
-* **Découpage & Embeddings :** Un script Node.js découpe les textes en segments et génère les vecteurs localement via un modèle d'embedding léger (ex. `nomic-embed-text` ou `bge-m3`), garantissant que l'indexation reste locale même si l'inférence principale est déportée sur un serveur dédié.
-* **Citation des sources :** Lorsqu'il suggère une adaptation (ex. réduction de charge sur douleur tendineuse), l'agent cite le document interne sur lequel il s'appuie.
-
----
-
-## 6. Boucle d'Amélioration Continue (Dataset de Fine-Tuning)
-Chaque interaction dans l'application permet de préparer un futur fine-tuning sans effort supplémentaire :
-* Quand le coach **valide** ou **corrige** une suggestion de l'IA, le couple `(Contexte Athlète + Suggestion Validée par le Coach)` est sauvegardé dans une table `training_dataset`.
-* Au bout de quelques mois d'utilisation, le coach dispose d'un dataset propriétaire de haute qualité reflétant **sa propre méthodologie d'entraînement**, prêt à être utilisé pour fine-tuner un modèle (via QLoRA) qui pourra ensuite être déployé sur son serveur dédié.
+## 5. Surface API Privée (Zone 1 — `127.0.0.1` uniquement)
+* `GET/POST /api/v1/connections` — créer (chiffré) / lister les connexions
+  (les credentials reviennent masqués `••••`).
+* `POST /api/v1/connections/:id/test|sync` — tester la connexion /
+  synchroniser.
+* `GET /api/v1/connections/:id/accounts` — comptes **synchronisés** (IDs
+  internes + libellé) pour la liaison.
+* `GET/POST /api/v1/athletes` — référentiel privé (nom réel + `ATH-XXX` auto).
+* `POST /api/v1/athletes/:id/links` — rattacher un compte synchronisé.
+* `GET/POST /api/v1/privacy` — lire / changer la politique
+  (`scope=global|athlete`).
+* `GET /api/v1/preview` — prévisualisation exacte du payload anonymisé
+  retourné par le MCP (même pare-feu).

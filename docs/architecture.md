@@ -57,42 +57,47 @@ halex/
 ├── AGENTS.md
 ├── docs/
 │   ├── architecture.md
-│   ├── data-model.md
+│   ├── data_model.md
 │   └── features/
-│       ├── connecteurs_et_confidentialite.md
-│       ├── espace_coach.md
-│       └── serveur_mcp_et_agent.md
+│       ├── confidentiality_proxy.md  # Contrat PlatformConnector + pare-feu (Loi 25)
+│       ├── coach_ui.md              # Espace Coach (connexions, liaison, gouvernance)
+│       └── mcp.md                   # Serveur MCP & API anonymisée (Zone 2)
 ├── src/
 │   ├── index.ts                      # Point d'entrée principal (App Web/API + MCP HTTP optionnel)
-│   ├── mcp-stdio.ts                  # Point d'entrée dédié MCP STDIO (sans pollution stdout)
+│   ├── app.ts                        # Assemblage Fastify : UI statique + API privées + /mcp
+│   ├── mcp-stdio.ts                  # Point d'entrée dédié MCP STDIO (stdout strictement JSON-RPC)
 │   ├── config.ts                     # Chargement & validation Zod (.env, HALEX_MASTER_KEY)
+│   ├── config-loader.ts              # Accès paresseux au config partagé
 │   ├── crypto/
 │   │   └── vault.ts                  # Chiffrement/déchiffrement AES-256-GCM des credentials
 │   ├── db/
 │   │   ├── schema.ts                 # Schéma Drizzle SQLite
-│   │   └── client.ts                 # Connexion SQLite & migrations
+│   │   └── client.ts                 # Ouverture SQLite + création idempotente des tables
 │   ├── connectors/
 │   │   ├── contract.ts               # Interface PlatformConnector + FieldManifest déclaratif
 │   │   ├── registry.ts               # Registre extensible des connecteurs disponibles
-│   │   ├── nolio/                    # Connecteur Nolio (API/OAuth/Token) + manifeste de champs
-│   │   └── trainheroic/              # Connecteur TrainHeroic (compte/token) + manifeste de champs
+│   │   ├── mock.ts                   # Fixtures déterministes (mode HALEX_MOCK_CONNECTORS)
+│   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
+│   │   └── trainheroic/              # Connecteur TrainHeroic (OAuth client credentials)
 │   ├── sync/
 │   │   └── orchestrator.ts           # Synchronisation manuelle / planifiée vers SQLite
 │   ├── privacy/
-│   │   ├── policy-service.ts         # Gestion des règles globales et par athlète
-│   │   └── filter.ts                 # Pare-feu qui filtre et pseudonymise avant Zone 2
+│   │   ├── policy-service.ts         # Règles globales et par athlète + audit Loi 25
+│   │   └── filter.ts                 # Pare-feu : pseudonymisation + allowlist avant Zone 2
 │   ├── mcp/
-│   │   ├── server.ts                 # Définition des outils MCP (lecture seule sur Zone 2)
+│   │   ├── server.ts                 # Définition des outils MCP (lecture seule, Zone 2)
+│   │   ├── format.ts                 # Réponses MCP (texte JSON / erreurs)
 │   │   └── tools/
-│   │       ├── athletes.ts           # Liste des athlètes pseudonymisés & sources liées
-│   │       ├── workouts.ts           # Séances par athlète et par source (nolio, trainheroic, all)
-│   │       └── metrics.ts            # Métriques/readiness filtrées selon la politique active
+│   │       ├── athletes.ts            # halex_list_athletes
+│   │       ├── workouts.ts            # halex_get_workouts (par source, summaryOnly)
+│   │       └── metrics.ts             # halex_get_metrics + halex_get_privacy_manifest
 │   └── web/
-│       ├── routes/                   # Routes API privées (Zone 1) pour l'interface Coach
-│       └── ui/                       # Application frontend Coach (React + Vite)
+│       └── ui/                       # Application Coach (React + Vite + Tailwind)
 ├── tests/
+│   ├── vault.test.ts                 # AES-256-GCM : roundtrip, IV, refus clé erronée
 │   ├── privacy-filter.test.ts        # Tests stricts anti-fuite PII / GPS / champs masqués
-│   └── connectors.test.ts            # Tests de normalisation par connecteur
+│   ├── connectors.test.ts            # Tests de normalisation par connecteur
+│   └── sync.test.ts                  # Pipeline synchro complet (mock) + idempotence
 ├── .env.example
 ├── package.json
 └── tsconfig.json
@@ -101,7 +106,10 @@ halex/
 ---
 
 ## 5. Variables d'Environnement (`.env`)
-- `HALEX_MASTER_KEY` : Clé secrète (32 octets hex/base64) utilisée pour chiffrer les identifiants/tokens des plateformes dans SQLite.
+- `HALEX_MASTER_KEY` : Clé secrète (32 octets hex/base64) utilisée pour chiffrer les identifiants/tokens des plateformes dans SQLite. Si absente au premier lancement, une clé aléatoire est générée et écrite dans `.env` (mode 600).
 - `HALEX_DB_PATH` : Chemin vers la base SQLite (défaut : `./data/halex.db`).
-- `HALEX_PORT` : Port HTTP local de l'interface Coach & API (défaut : `3400`, bind sur `127.0.0.1` par défaut).
+- `HALEX_PORT` : Port HTTP local de l'interface Coach & API (défaut : `3400`).
+- `HALEX_HOST` : Interface de bind (défaut : `127.0.0.1` — auto-hébergement locale).
 - `HALEX_MCP_HTTP_ENABLED` : `true|false` pour exposer `/mcp` en Streamable HTTP sur le serveur local.
+- `HALEX_MOCK_CONNECTORS` : `true|false` — mode brouillon des connecteurs (fixtures déterministes, zéro réseau) pour développer sans comptes réels.
+- `HALEX_LOG_LEVEL` : Niveau de journalisation Fastify (`info`, `error`, `silent`…).

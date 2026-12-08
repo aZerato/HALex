@@ -1,0 +1,356 @@
+import Fastify, { LogController } from "fastify";
+import fastifyStatic from "@fastify/static";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import fs from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import type { Config } from "./config.js";
+import { openDb } from "./db/client.js";
+import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js";
+import { PrivacyFilter } from "./privacy/filter.js";
+import { SyncOrchestrator, loadConnectionCredentials } from "./sync/orchestrator.js";
+import { registry } from "./connectors/registry.js";
+import { encryptCredentials } from "./crypto/vault.js";
+import { createHalexMcpServer } from "./mcp/server.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+
+/**
+ * Application Fastify : UI Coach (serveur statique), API privées Zone 1
+ * (exclusivement 127.0.0.1) et — option — MCP Streamable HTTP sur `/mcp`.
+ *
+ * Garde-fous : le bind est `127.0.0.1` par défaut (auto-hébergement locale) ;
+ * l'API n'expose aucun secret (tokens masqués), et la prévisualisation
+ * « Ce que voit l'IA » passe par le MÊME pare-feu que le MCP.
+ */
+export interface AppContext {
+  config: Config;
+  db: ReturnType<typeof openDb>;
+  policy: PolicyService;
+  filter: PrivacyFilter;
+  sync: SyncOrchestrator;
+}
+
+export async function createApp(config: Config): Promise<{ app: Awaited<ReturnType<typeof buildApp>>; ctx: AppContext }> {
+  const db = openDb(config.dbPath);
+  const policy = new PolicyService(db);
+  policy.seedGlobalDefaults();
+  const filter = new PrivacyFilter(db, policy);
+  const sync = new SyncOrchestrator(db, config.masterKey);
+  const ctx: AppContext = { config, db, policy, filter, sync };
+  const app = await buildApp(ctx);
+  return { app, ctx };
+}
+
+async function buildApp(ctx: AppContext) {
+  const { config, db, policy, filter, sync } = ctx;
+  const app = Fastify({
+    logger: { level: process.env.HALEX_LOG_LEVEL ?? "info" },
+    // Logs de requêtes coupés (aucune URL / payload de PII dans les journaux).
+    logController: new LogController({ disableRequestLogging: true }),
+  });
+
+  // --- UI Coach (statique, build Vite) -------------------------------------
+  const uiDist = path.join(path.dirname(fileURLToPath(import.meta.url)), "web/ui/dist");
+  if (fs.existsSync(uiDist)) {
+    await app.register(fastifyStatic, { root: uiDist, prefix: "/" });
+  } else {
+    app.setNotFoundHandler((req, res) => {
+      res.code(404).send({
+        error: "UI non construite. Lancez `npm run build` (ou `npm run dev:ui` en développement).",
+        route: req.url,
+      });
+    });
+  }
+
+  // --- Catalogue connecteurs (pour le formulaire dynamique) --------------
+  app.get("/api/v1/connectors", async () => {
+    return registry.list().map((c) => ({
+      id: c.id,
+      label: c.label,
+      authSchema: c.authSchema,
+    }));
+  });
+
+  // --- Connexions plateformes (Zone 1) ------------------------------------
+  app.get("/api/v1/connections", async () => {
+    return db.raw
+      .prepare("SELECT id, source, label, last_sync_at, last_sync_error, created_at FROM platform_connections ORDER BY created_at")
+      .all() as {
+      id: string;
+      source: string;
+      label: string;
+      last_sync_at: number | null;
+      last_sync_error: string | null;
+      created_at: number;
+    }[];
+  });
+
+  const connectionSchema = z.object({
+    source: z.enum(["nolio", "trainheroic"]),
+    label: z.string().min(1),
+    credentials: z.record(z.string(), z.string()),
+  });
+
+  app.post("/api/v1/connections", async (req) => {
+    const body = connectionSchema.parse(req.body);
+    const id = randomUUID();
+    const ciphertext = encryptCredentials(body.credentials, config.masterKey);
+    db.raw
+      .prepare("INSERT INTO platform_connections (id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, body.source, body.label, ciphertext, Date.now());
+    return { id, source: body.source, label: body.label };
+  });
+
+  app.post("/api/v1/connections/:id/test", async (req) => {
+    const { id } = req.params as { id: string };
+    const creds = loadConnectionCredentials(db, config.masterKey, id);
+    const conn = db.raw.prepare("SELECT source FROM platform_connections WHERE id = ?").get(id) as
+      | { source: string }
+      | undefined;
+    if (!conn) throw new Error("Connexion introuvable.");
+    const connector = registry.get(conn.source as "nolio" | "trainheroic");
+    try {
+      await connector.testConnection(creds);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  app.post("/api/v1/connections/:id/sync", async (req) => {
+    const { id } = req.params as { id: string };
+    const creds = loadConnectionCredentials(db, config.masterKey, id);
+    const result = await sync.syncConnection(id, creds);
+    return result;
+  });
+
+  // Comptes *synchronisés* de la connexion (IDs internes ; le nom externe
+  // est affiché en Zone 1 uniquement). La liaison ATH-XXX utilise ces IDs.
+  app.get("/api/v1/connections/:id/accounts", async (req) => {
+    const { id } = req.params as { id: string };
+    const rows = db.raw
+      .prepare("SELECT id, external_name FROM platform_accounts WHERE connection_id = ? ORDER BY external_name")
+      .all(id) as { id: string; external_name: string }[];
+    return rows.map((r) => ({ id: r.id, label: r.external_name }));
+  });
+
+  // --- Athlètes (référentiel privé) ----------------------------------------
+  app.get("/api/v1/athletes", async () => {
+    return db.raw
+      .prepare(
+        `SELECT a.id, a.real_name, a.alias, a.opaque_code, a.coach_notes, a.created_at,
+                COALESCE((SELECT json_group_array(json_object('source', l.source)) FROM athlete_links l WHERE l.athlete_id = a.id), '[]') AS linked
+         FROM athletes a ORDER BY a.opaque_code`,
+      )
+      .all() as {
+      id: string;
+      real_name: string;
+      alias: string;
+      opaque_code: string;
+      coach_notes: string | null;
+      created_at: number;
+      linked: string;
+    }[];
+  });
+
+  const athleteSchema = z.object({
+    real_name: z.string().min(1),
+    alias: z.string().min(1),
+    coach_notes: z.string().optional(),
+  });
+
+  app.post("/api/v1/athletes", async (req) => {
+    const body = athleteSchema.parse(req.body);
+    const id = randomUUID();
+    const opaqueCode = nextOpaqueCode(db.raw);
+    db.raw
+      .prepare("INSERT INTO athletes (id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, body.real_name, body.alias, opaqueCode, body.coach_notes ?? null, Date.now());
+    return { id, opaqueCode, alias: body.alias };
+  });
+
+  app.patch("/api/v1/athletes/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ alias: z.string().min(1), coach_notes: z.string().nullable() }).parse(req.body);
+    db.raw
+      .prepare("UPDATE athletes SET alias = ?, coach_notes = ? WHERE id = ?")
+      .run(body.alias, body.coach_notes, id);
+    return { ok: true };
+  });
+
+  app.delete("/api/v1/athletes/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    db.raw.prepare("DELETE FROM athletes WHERE id = ?").run(id);
+    return { ok: true };
+  });
+
+  // --- Liaison de comptes (unification ATH-XXX) ----------------------------
+  const linkSchema = z.object({ source: z.enum(["nolio", "trainheroic"]), platform_account_id: z.string() });
+
+  app.post("/api/v1/athletes/:id/links", async (req) => {
+    const { id } = req.params as { id: string };
+    const body = linkSchema.parse(req.body);
+    const idLink = randomUUID();
+    db.raw
+      .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, ?, ?, ?)")
+      .run(idLink, id, body.source, body.platform_account_id, Date.now());
+    return { id: idLink, source: body.source, platform_account_id: body.platform_account_id };
+  });
+
+  app.delete("/api/v1/athletes/:id/links/:linkId", async (req) => {
+    const { id, linkId } = req.params as { id: string; linkId: string };
+    db.raw.prepare("DELETE FROM athlete_links WHERE id = ? AND athlete_id = ?").run(linkId, id);
+    return { ok: true };
+  });
+
+  // Vue d'ensemble des séances récentes par source (UI privée — Zone 1,
+  // le nom réel est autorisé ici, jamais en Zone 2).
+  app.get("/api/v1/athletes/:id/workouts", async (req) => {
+    const { id } = req.params as { id: string };
+    const q = z.object({ days: z.coerce.number().int().min(1).max(90).default(14) }).parse(req.query as Record<string, unknown>);
+    const startIso = new Date(Date.now() - q.days * 86400000).toISOString().slice(0, 10);
+    const rows = db.raw
+      .prepare(
+        `SELECT w.date, w.title, w.source, w.duration_min,
+                a.external_name AS external_name_brut
+         FROM workouts w
+         JOIN platform_accounts a ON a.id = w.platform_account_id
+         JOIN athlete_links l ON l.platform_account_id = a.id
+         WHERE l.athlete_id = ? AND w.date >= ?
+         ORDER BY w.date DESC
+         LIMIT 30`,
+      )
+      .all(id, startIso) as { date: string; title: string; source: string; duration_min: number | null }[];
+    return rows;
+  });
+
+  // --- Gouvernance & confidentialité ---------------------------------------
+  app.get("/api/v1/privacy", async (req) => {
+    const q = z.object({
+      scope: z.enum(["global", "athlete"]).default("global"),
+      athlete_id: z.string().optional(),
+    }).parse(req.query as Record<string, unknown>);
+    if (q.scope === "athlete" && !q.athlete_id) throw new Error("athlete_id requis.");
+    const states = policy.listForView({ scope: q.scope, athleteId: q.athlete_id });
+    return states;
+  });
+
+  const exposureSchema = z.object({
+    scope: z.enum(["global", "athlete"]),
+    athlete_id: z.string().optional(),
+    source: z.string(),
+    field_key: z.string(),
+    is_exposed: z.union([z.literal(0), z.literal(1)]),
+    acknowledged: z.boolean().optional(),
+  });
+
+  app.post("/api/v1/privacy", async (req) => {
+    const body = exposureSchema.parse(req.body);
+    try {
+      policy.setExposure({
+        scope: body.scope,
+        athleteId: body.athlete_id,
+        source: body.source,
+        fieldKey: body.field_key,
+        isExposed: body.is_exposed,
+        acknowledged: body.acknowledged,
+      });
+      return { ok: true };
+    } catch (e) {
+      if (e instanceof SensitiveFieldError) {
+        return { ok: false, requiresAcknowledgement: true, error: e.message };
+      }
+      throw e;
+    }
+  });
+
+  // --- Prévisualisation « Ce que voit l'IA » (pare-feu MCP) ---------------
+  app.get("/api/v1/preview", async (req) => {
+    const q = z
+      .object({
+        athlete_id: z.string(),
+        view: z.enum(["athletes", "workouts", "metrics", "manifest"]).default("workouts"),
+        source: z.string().default("all"),
+        start_date: z.string().optional(),
+        end_date: z.string().optional(),
+        days: z.coerce.number().int().min(1).max(90).default(14),
+        summary_only: z.coerce.boolean().default(true),
+      })
+      .parse(req.query as Record<string, unknown>);
+    const athlete = db.raw
+      .prepare("SELECT opaque_code FROM athletes WHERE id = ?")
+      .get(q.athlete_id) as { opaque_code: string } | undefined;
+    if (!athlete) throw new Error("Athlète introuvable.");
+    const code = athlete.opaque_code;
+    const today = new Date().toISOString().slice(0, 10);
+    const start = q.start_date ?? new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    if (q.view === "athletes") {
+      return filter.listAthletes();
+    }
+    if (q.view === "workouts") {
+      const r = filter.getWorkouts({ opaqueCode: code, source: q.source, startDate: start, endDate: q.end_date ?? today, summaryOnly: q.summary_only });
+      return r.ok ? r.data : { note: r.note };
+    }
+    if (q.view === "metrics") {
+      const r = filter.getMetrics({ opaqueCode: code, source: q.source, days: q.days });
+      return r.ok ? r.data : { note: r.note };
+    }
+    const r = filter.getPrivacyManifest(code);
+    return r.ok ? r.data : { note: r.note };
+  });
+
+  // --- MCP Streamable HTTP (optionnel) ------------------------------------
+  if (config.mcpHttpEnabled) {
+    // Un transport par session MCP : `initialize` (sans Mcp-Session-Id) en crée
+    // un, les frames suivantes sont routées par l'en-tête Mcp-Session-Id.
+    const sessions = new Map<string, StreamableHTTPServerTransport>();
+    app.route({
+      url: "/mcp",
+      method: ["POST", "GET", "DELETE"],
+      handler: async (req, reply) => {
+        // La réponse est écrite directement par le transport (pas de reply Fastify).
+        const rawReq = req.raw as unknown as import("node:http").IncomingMessage;
+        const rawRes = reply.raw as unknown as import("node:http").ServerResponse;
+        const headerSession = (req.headers["mcp-session-id"] as string | undefined) ?? undefined;
+
+        if (req.method === "POST" && !headerSession) {
+          const transport = new StreamableHTTPServerTransport({
+            sessionIdGenerator: () => randomUUID(),
+          });
+          const server = createHalexMcpServer(filter);
+          await server.connect(transport);
+          transport.onclose = () => {
+            const id = transport.sessionId;
+            if (id) sessions.delete(id);
+          };
+          await transport.handleRequest(rawReq, rawRes, req.body as never);
+          const id = transport.sessionId;
+          if (id) sessions.set(id, transport);
+          return;
+        }
+
+        const session = headerSession ? sessions.get(headerSession) : undefined;
+        if (!session) {
+          reply.code(404).send({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32001, message: "Session not found" },
+          });
+          return;
+        }
+        await session.handleRequest(rawReq, rawRes, req.method === "POST" ? (req.body as never) : undefined);
+      },
+    });
+  }
+
+  return app;
+}
+
+function nextOpaqueCode(raw: { prepare: (s: string) => { get: () => { max: number | null } | undefined } }): string {
+  const row = raw
+    .prepare("SELECT MAX(CAST(SUBSTR(opaque_code, 5) AS INTEGER)) AS max FROM athletes")
+    .get() as { max: number | null } | undefined;
+  const next = (row?.max ?? 0) + 1;
+  return `ATH-${String(next).padStart(3, "0")}`;
+}

@@ -1,155 +1,141 @@
-# Modèle de Données — HALex (`SQLite` + `sqlite-vec`)
+# Modèle de Données — HALex v3
 
 ## 1. Principes de Conception
-* **Base unique locale :** Toutes les données relationnelles et vectorielles (RAG) résident dans un fichier SQLite unique (`data/halex.db`), piloté via **Drizzle ORM** et `better-sqlite3`.
-* **Isolation stricte Athlete / Coach :** Les tables privées du coach (`llm_providers`, `ai_suggestions`, notes internes) ne sont jamais exposées aux endpoints de l'application athlète.
-* **Immutabilité des suggestions & Fine-Tuning :** Une suggestion générée par HALex ne modifie jamais directement une séance (`workouts`). La table `ai_suggestions` conserve l'entrée exacte, la sortie générée et la correction finale du coach afin de constituer un dataset DPO/SFT prêt à l'emploi.
+* **Base unique locale :** toutes les données résident dans un fichier SQLite unique
+  (`data/halex.db`), piloté par **Drizzle ORM** + `better-sqlite3`
+  (`src/db/client.ts`). Le schéma est appliqué idempotamment
+  (`CREATE TABLE IF NOT EXISTS`) — aucun moteur de migrations externe.
+* **Deux zones, une seule base :** la séparation Private Core / exposition
+  anonymisée est appliquée **au-dessus** de la base, par le pare-feu
+  (`src/privacy/filter.ts`). La Zone 2 ne lit jamais les tables brutes :
+  elle ne consomme que les résultats filtrés (pseudonymisation + allowlist).
+* **Source préservée :** aucune unification en blob indifférenciable. Chaque
+  séance et chaque métrique conserve sa provenance native (`source` =
+  `"nolio"`, `"trainheroic"`, …) via `athlete_links` → `platform_accounts`.
+* **Identifiants chiffrés au repos :** `platform_connections.credentials_ciphertext`
+  contient uniquement le ciphertext AES-256-GCM (préfixe `v1:`) — jamais le
+  plaintext (voir `src/crypto/vault.ts`).
 
 ---
 
-## 2. Schéma Relationnel Détaillé
+## 2. Schéma Relationnel
 
-### A. Identité & Planification (`athletes`, `training_phases`)
+### `athletes` — Référentiel privé (Zone 1)
+* `id` — TEXT PK (UUID)
+* `real_name` — TEXT NOT NULL — nom réel (Zone 1 uniquement, jamais exposé)
+* `alias` — TEXT NOT NULL — pseudo IA (ex. `Faucon`)
+* `opaque_code` — TEXT NOT NULL UNIQUE — code opaque séquentiel `ATH-001`, `ATH-002`…
+  (géné : `MAX(SUBSTR(opaque_code, 5)) + 1`)
+* `coach_notes` — TEXT — notes privées du coach (jamais transmises au MCP)
+* `created_at` — INTEGER (Unix ts)
 
-#### `athletes`
-Profil de l'athlète et mémoire longitudinale maintenue par le coach.
-* `id` (`TEXT`, PK, UUID)
-* `display_name` (`TEXT`, NOT NULL) — Pseudonyme ou nom affiché.
-* `auth_token_hash` (`TEXT`, NOT NULL) — Hash d'authentification pour l'accès PWA athlète.
-* `sport_profile` (`TEXT`, NOT NULL) — JSON léger (disciplines, VMA, FC max, zones d'allure, records).
-* `coach_private_notes` (`TEXT`) — **Privé Coach :** Antécédents de blessures, tolérance au volume, contraintes personnelles (injecté dans le contexte d'HALex).
-* `active_injury_alert` (`INTEGER`, DEFAULT 0) — Booléen (`0`/`1`) déclenchant le mode prudence dans HALex.
-* `created_at` (`INTEGER`, Unix timestamp)
+### `platform_connections` — Connexions chiffrées (Zone 1)
+* `id` — TEXT PK (UUID)
+* `source` — TEXT — id du connecteur dans le registre (`nolio`, `trainheroic`)
+* `label` — TEXT — libellé affiché dans l'UI
+* `credentials_ciphertext` — TEXT NOT NULL — AES-256-GCM des identifiants
+* `last_sync_at` — INTEGER — horodatage de la dernière synchronisation
+* `last_sync_error` — TEXT — dernier message d'erreur (sans secret)
+* `created_at` — INTEGER
 
-#### `training_phases`
-Macrocycles et mésocycles structurant la saison de l'athlète.
-* `id` (`TEXT`, PK, UUID)
-* `athlete_id` (`TEXT`, FK -> `athletes.id`, ON DELETE CASCADE)
-* `name` (`TEXT`, NOT NULL) — Ex. *"Base Aérobie"*, *"Développement VMA"*, *"Affûtage"*, *"Réathlétisation Tendon"*.
-* `phase_type` (`TEXT`, NOT NULL) — Enum : `base` | `build` | `peak` | `taper` | `recovery` | `rehab`.
-* `start_date` (`TEXT`, NOT NULL) — Format ISO `YYYY-MM-DD`.
-* `end_date` (`TEXT`, NOT NULL) — Format ISO `YYYY-MM-DD`.
-* `objectives` (`TEXT`) — Objectifs et restrictions spécifiques à la phase.
+### `platform_accounts` — Comptes plateforme (Zone 1)
+* `id` — TEXT PK (UUID interne)
+* `connection_id` — FK → `platform_connections.id` (ON DELETE CASCADE)
+* `external_id` — TEXT — identifiant externe brut (Zone 1, jamais exposé)
+* `external_name` — TEXT — nom brut retourné par la plateforme (Zone 1)
+* `source` — TEXT
+* `last_synced_at` — INTEGER
 
----
+### `athlete_links` — Association ATH-XXX ↔ compte
+* `id` — TEXT PK (UUID)
+* `athlete_id` — FK → `athletes.id` (CASCADE)
+* `source` — TEXT — plateforme d'origine du compte lié
+* `platform_account_id` — FK → `platform_accounts.id` (CASCADE)
+* `linked_at` — INTEGER
+* UNIQUE (`athlete_id`, `source`, `platform_account_id`)
 
-### B. Séances & Retours Multi-Moments (`workouts`, `workout_feedbacks`)
+### `workouts` — Séances normalisées (provenance conservée)
+* `id` — TEXT PK (UUID interne HALex)
+* `source` — TEXT — `"nolio"`, `"trainheroic"`, …
+* `platform_account_id` — FK → `platform_accounts.id` (CASCADE)
+* `external_workout_id` — TEXT — id brut plateforme (**Zone 1**, supprimé
+  par le filtre avant Zone 2)
+* `date` — TEXT `YYYY-MM-DD`
+* `title` — TEXT
+* `summary_json` — TEXT NOT NULL — JSON normalisé
+  (ex. `{"type":"run","distance_km":12.4,"pace":"5'10/km"}` ou
+  `{"type":"strength","main_lift":"Squats"}`)
+* `detail_json` — TEXT — détail série par série (optionnel)
+* `comments` — TEXT — commentaire libre de l'athlète (**sensible**, masqué
+  par défaut ; jamais fusionné dans `summary_json` pour ne pas fuiter via un
+  champ standard)
+* `duration_min` — INTEGER
+* `recorded_at` — INTEGER
+* UNIQUE (`source`, `external_workout_id`, `platform_account_id`)
 
-#### `workouts`
-Séances planifiées dans le calendrier de l'athlète.
-* `id` (`TEXT`, PK, UUID)
-* `athlete_id` (`TEXT`, FK -> `athletes.id`, ON DELETE CASCADE)
-* `phase_id` (`TEXT`, FK -> `training_phases.id`, ON DELETE SET NULL)
-* `scheduled_date` (`TEXT`, NOT NULL) — Format ISO `YYYY-MM-DD`.
-* `sport_type` (`TEXT`, NOT NULL) — Enum : `run` | `trail` | `strength` | `cross_training` | `mobility` | `rest`.
-* `title` (`TEXT`, NOT NULL) — Ex. *"8 x 400m VMA piste"* ou *"Renfo bas du corps & gainage"*.
-* `prescription` (`TEXT`, NOT NULL) — JSON structuré (blocs d'allure, séries/répétitions, charges, consignes).
-* `planned_duration_min` (`INTEGER`)
-* `planned_rpe` (`REAL`) — Cible d'effort perçu (1 à 10).
-* `status` (`TEXT`, NOT NULL, DEFAULT `'planned'`) — Enum : `planned` | `modified_by_coach` | `completed` | `skipped`.
-* `updated_at` (`INTEGER`, Unix timestamp)
+### `metrics` — Métriques quotidiennes / readiness par source
+* `id` — TEXT PK (UUID)
+* `source` — TEXT
+* `platform_account_id` — FK → `platform_accounts.id` (CASCADE)
+* `date` — TEXT `YYYY-MM-DD`
+* `values_json` — TEXT NOT NULL — JSON de valeurs brutes indexé par clés du
+  manifeste : `hrv_rmssd`, `resting_hr`, `sleep_quality`, `fatigue`, `rpe`,
+  `body_weight`, `free_text`, …
+* `recorded_at` — INTEGER
 
-#### `workout_feedbacks`
-Retours de l'athlète découpés par temporalité (`avant`, `pendant`, `après`).
-* `id` (`TEXT`, PK, UUID)
-* `workout_id` (`TEXT`, FK -> `workouts.id`, ON DELETE CASCADE)
-* `athlete_id` (`TEXT`, FK -> `athletes.id`, ON DELETE CASCADE)
-* `stage` (`TEXT`, NOT NULL) — Enum : `pre` | `during` | `post`.
-* `readiness_state` (`TEXT`) — Utilisé au stage `pre` (`fresh` | `normal` | `heavy` | `fatigued`).
-* `actual_duration_min` (`INTEGER`) — Utilisé au stage `post`.
-* `rpe` (`REAL`) — Échelle de 1 à 10 (stage `post`).
-* `session_load` (`REAL`) — Calculé déterministement : `actual_duration_min * rpe`.
-* `pain_level` (`INTEGER`, DEFAULT 0) — Échelle EVA `0` à `10`.
-* `pain_location` (`TEXT`) — Localisation anatomique si `pain_level > 0` (ex. *"Tendon Achille gauche"*).
-* `notes` (`TEXT`) — Ressenti libre ou transcription vocale.
-* `metrics_summary` (`TEXT`) — JSON optionnel (allures réalisées, FC moyenne, charges soulevées).
-* `recorded_at` (`INTEGER`, Unix timestamp)
+### `field_exposure_policies` — Registre de gouvernance champ par champ
+* `id` — TEXT PK (UUID)
+* `scope` — TEXT — `global` | `athlete`
+* `athlete_id` — TEXT — UUID HALex si `scope = 'athlete'`, sinon NULL
+* `source` — TEXT — source du champ
+* `field_key` — TEXT — clé canonique du manifeste
+  (ex. `metrics.hrv_rmssd`, `workouts.comments`)
+* `is_exposed` — INTEGER (0/1) — `0` = masqué ; `1` = exposé
+* `acknowledged_at` — INTEGER — acquittement de l'avertissement (audit Loi 25)
+* `updated_at` — INTEGER
+* UNIQUE (`scope`, `athlete_id`, `source`, `field_key`)
 
----
+**Règles d'évaluation (effective state) :**
+1. Une ligne `scope = 'athlete'` l'emporte sur le `global`.
+2. `hard_blocked` → toujours `0`, même si une ligne `is_exposed = 1` erronée
+   existait (le filtre re-vérifie la classification).
+3. Passage de `sensitive_hidden_by_default` à `1` sans `acknowledged` → refusé
+   par `PolicyService.setExposure` (`SensitiveFieldError`).
 
-### C. Biométrie & Signaux Déterministes (`daily_metrics`, `physiological_signals`)
-
-#### `daily_metrics`
-Suivi matinal de récupération saisi par l'athlète.
-* `id` (`TEXT`, PK, UUID)
-* `athlete_id` (`TEXT`, FK -> `athletes.id`, ON DELETE CASCADE)
-* `date` (`TEXT`, NOT NULL) — Format ISO `YYYY-MM-DD` (Contrainte `UNIQUE(athlete_id, date)`).
-* `hrv_rmssd` (`REAL`) — Variabilité de la fréquence cardiaque (ms).
-* `resting_hr` (`INTEGER`) — Fréquence cardiaque au repos (bpm).
-* `sleep_quality` (`INTEGER`) — Note de `1` à `5`.
-* `general_fatigue` (`INTEGER`) — Note de `1` à `5`.
-* `morning_pain_level` (`INTEGER`, DEFAULT 0) — Échelle `0` à `10`.
-* `morning_pain_location` (`TEXT`)
-* `recorded_at` (`INTEGER`, Unix timestamp)
-
-#### `physiological_signals`
-Drapeaux objectifs calculés par le moteur TypeScript **avant** toute sollicitation du LLM.
-* `id` (`TEXT`, PK, UUID)
-* `athlete_id` (`TEXT`, FK -> `athletes.id`, ON DELETE CASCADE)
-* `date` (`TEXT`, NOT NULL)
-* `signal_type` (`TEXT`, NOT NULL) — Ex. `hrv_drop`, `acwr_spike`, `rpe_mismatch`, `pain_alert`, `subjective_objective_discordance`.
-* `severity` (`TEXT`, NOT NULL) — Enum : `info` | `warning` | `critical`.
-* `computed_metrics` (`TEXT`, NOT NULL) — JSON des valeurs calculées (ex. `{"hrv_7d": 51, "hrv_30d_baseline": 68, "delta_pct": -25}`).
-* `summary_text` (`TEXT`, NOT NULL) — Phrase factuelle injectée dans le prompt d'HALex.
-* `acknowledged_by_coach` (`INTEGER`, DEFAULT 0)
-* `created_at` (`INTEGER`, Unix timestamp)
-
----
-
-### D. Moteur IA, Providers & Dataset Fine-Tuning (`llm_providers`, `ai_suggestions`)
-
-#### `llm_providers`
-Configuration des moteurs d'inférence du coach (bascule Local / Serveur dédié).
-* `id` (`TEXT`, PK, UUID)
-* `label` (`TEXT`, NOT NULL) — Ex. *"Local PC (Qwen 14B)"* ou *"Serveur GPU Dédié (Qwen 32B)"*.
-* `mode` (`TEXT`, NOT NULL) — Enum : `local` | `remote`.
-* `api_format` (`TEXT`, NOT NULL) — Enum : `openai_compatible` | `ollama`.
-* `base_url` (`TEXT`, NOT NULL) — Ex. `http://127.0.0.1:11434` ou `https://halex-gpu.tailnet.ts.net`.
-* `model_name` (`TEXT`, NOT NULL) — Ex. `qwen2.5:14b-instruct-q5_K_M`.
-* `encrypted_api_key` (`TEXT`) — Chiffré au repos si le serveur distant requiert un token.
-* `timeout_ms` (`INTEGER`, DEFAULT 15000)
-* `is_active` (`INTEGER`, DEFAULT 0) — Un seul provider actif à la fois (`1`).
-* `is_fallback` (`INTEGER`, DEFAULT 0) — Provider local utilisé en repli si le serveur distant échoue.
-
-#### `ai_suggestions`
-File d'attente *Human-in-the-Loop* et réserve de données pour le futur fine-tuning.
-* `id` (`TEXT`, PK, UUID)
-* `athlete_id` (`TEXT`, FK -> `athletes.id`, ON DELETE CASCADE)
-* `target_workout_id` (`TEXT`, FK -> `workouts.id`, ON DELETE SET NULL)
-* `provider_label` (`TEXT`, NOT NULL) — Traçabilité du serveur/modèle ayant généré la proposition.
-* `model_name` (`TEXT`, NOT NULL)
-* `context_snapshot` (`TEXT`, NOT NULL) — Prompt/Contexte exact envoyé au modèle (entrée `prompt` pour le fine-tuning).
-* `rationale` (`TEXT`, NOT NULL) — Explication physiologique générée par HALex.
-* `proposed_prescription` (`TEXT`, NOT NULL) — JSON de la séance modifiée proposée par HALex (`rejected` en DPO si modifiée).
-* `coach_final_prescription` (`TEXT`) — JSON final validé ou édité par le coach (`chosen` en SFT/DPO).
-* `coach_rejection_reason` (`TEXT`) — Raison du refus si `status = 'rejected'`.
-* `status` (`TEXT`, NOT NULL, DEFAULT `'pending'`) — Enum : `pending` | `approved` | `edited_approved` | `rejected`.
-* `export_for_finetuning` (`INTEGER`, DEFAULT 0) — Marqué à `1` automatiquement dès que le coach valide ou corrige.
-* `created_at` (`INTEGER`, Unix timestamp)
-* `resolved_at` (`INTEGER`, Unix timestamp)
+**Graine initiale :** `PolicyService.seedGlobalDefaults()` crée, à chaque
+démarrage, les lignes `global` de chaque manifeste de connecteur —
+`standard` → 1, tout le reste → 0 (confidentialité par défaut).
 
 ---
 
-### E. Base de Connaissances RAG (`knowledge_chunks` + `sqlite-vec`)
+## 3. Classes de Champs (manifestes des connecteurs)
+| Clé | Classe | Règle |
+| --- | --- | --- |
+| `identity.real_name` | `hard_blocked` | Nom réel — inexportable structurellement |
+| `identity.external_ids` | `hard_blocked` | IDs externes — inexportables |
+| `location.gps_stream` | `hard_blocked` | Traces GPS — inexportables |
+| `credentials.api_tokens` | `hard_blocked` | Secrets — inexportables |
+| `workouts.summary`, `workouts.detail` | `standard` | Exposés par défaut |
+| `workouts.comments` | `sensitive_hidden_by_default` | Texte libre (santé/identité) |
+| `metrics.hrv_rmssd` / `resting_hr` / `sleep_quality` / `fatigue` / `body_weight` / `free_text` | `sensitive_hidden_by_default` | Données de santé (Loi 25) |
+| `metrics.rpe` | `standard` | Effort perçu |
 
-#### `knowledge_chunks`
-* `id` (`INTEGER`, PK, AUTOINCREMENT)
-* `source_file` (`TEXT`, NOT NULL) — Nom de la fiche Markdown ou du document (ex. `protocole-tendinopathie-achille.md`).
-* `category` (`TEXT`, NOT NULL) — Enum : `running` | `strength` | `injury` | `recovery` | `periodization`.
-* `chunk_title` (`TEXT`, NOT NULL)
-* `content` (`TEXT`, NOT NULL) — Texte de la règle métier injecté dans le contexte RAG.
-* `updated_at` (`INTEGER`, Unix timestamp)
-
-#### `knowledge_vectors` (Table virtuelle `sqlite-vec`)
-* `rowid` (`INTEGER`, lié à `knowledge_chunks.id`)
-* `embedding` (`FLOAT[768]`) — Vecteur généré localement (ex. via `nomic-embed-text`).
+Manifestes par connecteur : `src/connectors/nolio/connector.ts` et
+`src/connectors/trainheroic/connector.ts`. Blocs structurels communs :
+`HARD_BLOCKED_ALWAYS` dans `src/connectors/contract.ts`.
 
 ---
 
-## 3. Flux Transactionnel de Validation (Coach)
+## 4. Flux de Synchronisation
+1. `POST /api/v1/connections` → identifiants chiffrés (AES-256-GCM) dans
+   `platform_connections`.
+2. `POST /api/v1/connections/:id/sync` → `SyncOrchestrator`
+   (`src/sync/orchestrator.ts`) : déchiffre (Zone 1 uniquement), upsert
+   `platform_accounts`, puis `workouts` / `metrics` par compte **lié**
+   (fenêtre glissante 90 j par défaut).
+3. `POST /api/v1/athletes/:id/links` → rattache un compte synchronisé à
+   `ATH-XXX` (un compte = un seul athlète, la FK `uq_athlete_link_source_account`
+   empêche le double rattachement).
 
-Lorsqu'un coach clique sur **Valider** ou **Éditer & Valider** sur une entrée de `ai_suggestions` :
-1. **Transaction SQLite atomique :**
-   * Mise à jour de `ai_suggestions` (`status = 'approved' | 'edited_approved'`, `coach_final_prescription`, `resolved_at`, `export_for_finetuning = 1`).
-   * Mise à jour de `workouts` (`prescription = coach_final_prescription`, `status = 'modified_by_coach'`).
-2. **Notification Athlète :** L'application athlète reçoit uniquement la nouvelle `prescription` validée dans `workouts`, sans jamais voir les champs internes de `ai_suggestions`.
+L'idempotence est garantie par les index uniques : une re-synchronisation
+met à jour, ne duplique pas.

@@ -1,0 +1,78 @@
+import { useState } from "react";
+import { Connections } from "./views/Connections.js";
+import { Athletes } from "./views/Athletes.js";
+import { Privacy } from "./views/Privacy.js";
+
+type View = "connections" | "athletes" | "privacy";
+
+const NAV: { id: View; index: string; label: string }[] = [
+  { id: "connections", index: "01", label: "Connexions plateformes" },
+  { id: "athletes", index: "02", label: "Référentiel des athlètes" },
+  { id: "privacy", index: "03", label: "Gouvernance & confidentialité" },
+];
+
+export default function App() {
+  const [view, setView] = useState<View>("connections");
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <header className="border-b hairline">
+        <div className="max-w-6xl mx-auto px-6 pt-8 pb-5 flex items-end justify-between gap-6">
+          <div>
+            <p className="font-mono text-[10px] tracking-[0.3em] uppercase text-signal">
+              Sas de confidentialité · Agrégation multi-plateformes
+            </p>
+            <h1 className="font-display text-4xl font-black tracking-tight mt-1">
+              HAL<span className="text-signal">ex</span>
+            </h1>
+          </div>
+          <div className="hidden md:block text-right">
+            <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
+              Zone 1 — Cœur privé · 127.0.0.1
+            </p>
+            <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-dim mt-1">
+              Loi 25 · Masquage par défaut
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <nav className="border-b hairline">
+        <div className="max-w-6xl mx-auto px-6 flex">
+          {NAV.map((n) => (
+            <button
+              key={n.id}
+              onClick={() => setView(n.id)}
+              className={
+                "flex items-baseline gap-3 px-5 py-3 border-b-2 transition-colors " +
+                (view === n.id
+                  ? "border-signal text-paper"
+                  : "border-transparent text-paper-faint hover:text-paper-dim")
+              }
+            >
+              <span className="font-mono text-[10px]">{n.index}</span>
+              <span className="font-mono text-xs tracking-[0.15em] uppercase">{n.label}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      <main className="flex-1">
+        {view === "connections" && <Connections />}
+        {view === "athletes" && <Athletes />}
+        {view === "privacy" && <Privacy />}
+      </main>
+
+      <footer className="border-t hairline">
+        <div className="max-w-6xl mx-auto px-6 py-4 flex justify-between">
+          <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
+            HALex v3 — auto-hébergé · SQLite local
+          </p>
+          <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
+            Pare-feu : <span className="text-exposed">actif</span>
+          </p>
+        </div>
+      </footer>
+    </div>
+  );
+}

@@ -1,0 +1,73 @@
+/**
+ * Client API local (Zone 1 — 127.0.0.1 uniquement).
+ * Jamais de secret dans les réponses : les credentials reviennent masqués.
+ */
+
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { "content-type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    let message = `Erreur ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string; message?: string };
+      message = body.error ?? body.message ?? message;
+    } catch {
+      /* pas de corps JSON */
+    }
+    throw new ApiError(message, res.status);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  get: <T,>(path: string) => request<T>(path),
+  post: <T,>(path: string, body: unknown) =>
+    request<T>(path, { method: "POST", body: JSON.stringify(body) }),
+  patch: <T,>(path: string, body: unknown) =>
+    request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
+  del: <T,>(path: string) => request<T>(path, { method: "DELETE" }),
+};
+
+export type ConnectorInfo = {
+  id: string;
+  label: string;
+  authSchema: { name: string; label: string; type: "password" | "text" | "apiKey"; required: boolean }[];
+};
+
+export type ConnectionRow = {
+  id: string;
+  source: string;
+  label: string;
+  last_sync_at: number | null;
+  last_sync_error: string | null;
+  created_at: number;
+};
+
+export type AthleteRow = {
+  id: string;
+  real_name: string;
+  alias: string;
+  opaque_code: string;
+  coach_notes: string | null;
+  linked: string; // JSON string [{source}]
+};
+
+export type FieldState = {
+  source: string;
+  fieldKey: string;
+  label: string;
+  category: "workouts" | "metrics" | "comments";
+  classification: "hard_blocked" | "sensitive_hidden_by_default" | "standard";
+  riskNote?: string;
+  isExposed: 0 | 1;
+  effectiveScope: "global" | "athlete";
+};

@@ -1,0 +1,220 @@
+import { z } from "zod";
+import type { FieldManifestEntry, PlatformConnector, PlatformAccountRef } from "../contract.js";
+import type { RawMetric, RawWorkout } from "../contract.js";
+import { mockMetrics, mockWorkouts } from "../mock.js";
+import { isMockMode } from "../../config-loader.js";
+
+/**
+ * Connecteur TrainHeroic.
+ *
+ * Auth : client credentials OAuth2 (`client_id` + `client_secret`), ou clé API
+ * directe. En `mock://` : fixtures déterministes, zéro réseau.
+ */
+
+const thManifest: FieldManifestEntry[] = [
+  {
+    key: "workouts.summary",
+    label: "Résumé de séance (exercices / charges / durée)",
+    category: "workouts",
+    classification: "standard",
+  },
+  {
+    key: "workouts.detail",
+    label: "Détail de séance (série par série)",
+    category: "workouts",
+    classification: "standard",
+  },
+  {
+    key: "workouts.comments",
+    label: "Commentaires libres de l'athlète",
+    category: "comments",
+    classification: "sensitive_hidden_by_default",
+    riskNote:
+      "Texte libre pouvant contenir des informations de santé ou d'identité (Loi 25).",
+  },
+  {
+    key: "metrics.rpe",
+    label: "RPE (effort perçu)",
+    category: "metrics",
+    classification: "standard",
+  },
+  {
+    key: "metrics.body_weight",
+    label: "Poids corporel",
+    category: "metrics",
+    classification: "sensitive_hidden_by_default",
+    riskNote: "Donnée physiologique — donnée de santé (Loi 25).",
+  },
+  {
+    key: "metrics.free_text",
+    label: "Notes libres de l'athlète (santé / ressenti)",
+    category: "comments",
+    classification: "sensitive_hidden_by_default",
+    riskNote:
+      "Texte libre pouvant contenir des informations de santé ou d'identité (Loi 25).",
+  },
+];
+
+const credsSchema = z.object({
+  client_id: z.string().min(1),
+  client_secret: z.string().min(1),
+  base_url: z.string().min(1).default("https://api.trainheroic.com"),
+});
+
+function isMockBase(base: string): boolean {
+  return isMockMode() || base.startsWith("mock://");
+}
+
+export const trainHeroicConnector: PlatformConnector = {
+  id: "trainheroic",
+  label: "TrainHeroic",
+  fieldManifest: thManifest,
+  authSchema: [
+    { name: "client_id", label: "Client ID", type: "apiKey", required: true },
+    { name: "client_secret", label: "Client Secret", type: "password", required: true },
+    { name: "base_url", label: "URL de l'API", type: "text", required: false },
+  ],
+
+  async testConnection(credsRaw: Record<string, string>): Promise<void> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase(creds.base_url)) return;
+    const res = await fetch(`${creds.base_url}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: creds.client_id,
+        client_secret: creds.client_secret,
+        grant_type: "client_credentials",
+        scope: "workouts:read athletes:read",
+      }),
+    });
+    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /oauth/token`);
+  },
+
+  async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase(creds.base_url)) {
+      return [
+        { externalId: "th-mock-1", externalName: "Lèveurs (démo)" },
+        { externalId: "th-mock-2", externalName: "Athlète TH (démo 2)" },
+      ];
+    }
+    const token = await obtainToken(creds);
+    const res = await fetch(`${creds.base_url}/api/athletes`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /athletes`);
+    const data = (await res.json()) as { user_id: string; name: string }[];
+    return data.map((a) => ({ externalId: String(a.user_id), externalName: a.name }));
+  },
+
+  async fetchWorkouts(
+    credsRaw: Record<string, string>,
+    account: PlatformAccountRef,
+    window: { startDate: string; endDate: string },
+  ): Promise<RawWorkout[]> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase(creds.base_url)) {
+      return mockWorkouts({
+        source: "trainheroic",
+        account: account.externalId,
+        window,
+        profile: "strength",
+      });
+    }
+    const token = await obtainToken(creds);
+    const url =
+      `${creds.base_url}/api/athletes/${encodeURIComponent(account.externalId)}/workouts` +
+      `?start=${window.startDate}&end=${window.endDate}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /workouts`);
+    const rows = (await res.json()) as ThWorkoutRow[];
+    return rows.map((r) => ({
+      externalWorkoutId: r.workout_id,
+      date: r.date,
+      title: r.title,
+      summary: { type: "strength", exercises: r.exercise_count, duration_min: r.duration_min },
+      detail: r.exercises ? { exercises: r.exercises } : null,
+      durationMin: r.duration_min ?? null,
+      rawAthleteLabel: r.athlete_label,
+    }));
+  },
+
+  async fetchMetrics(
+    credsRaw: Record<string, string>,
+    account: PlatformAccountRef,
+    window: { startDate: string; endDate: string },
+  ): Promise<RawMetric[]> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase(creds.base_url)) {
+      return mockMetrics({
+        source: "trainheroic",
+        account: account.externalId,
+        window,
+      });
+    }
+    const token = await obtainToken(creds);
+    const url =
+      `${creds.base_url}/api/athletes/${encodeURIComponent(account.externalId)}/metrics` +
+      `?start=${window.startDate}&end=${window.endDate}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /metrics`);
+    const rows = (await res.json()) as ThMetricRow[];
+    return rows.map((r) => ({
+      date: r.date,
+      values: {
+        rpe: r.rpe ?? null,
+        body_weight: r.body_weight ?? null,
+        free_text: r.notes ?? null,
+      },
+    }));
+  },
+};
+
+interface ThWorkoutRow {
+  workout_id: string;
+  date: string;
+  title: string;
+  exercise_count: number;
+  duration_min: number;
+  exercises?: Record<string, unknown>[];
+  athlete_label?: string;
+}
+
+interface ThMetricRow {
+  date: string;
+  rpe?: number;
+  body_weight?: number;
+  notes?: string;
+}
+
+interface TokenCache {
+  token: string;
+  expiresAt: number;
+}
+
+let tokenCache: TokenCache | null = null;
+
+async function obtainToken(creds: { base_url: string; client_id: string; client_secret: string }): Promise<string> {
+  if (tokenCache && tokenCache.expiresAt > Date.now() + 5000) return tokenCache.token;
+  const res = await fetch(`${creds.base_url}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_id: creds.client_id,
+      client_secret: creds.client_secret,
+      grant_type: "client_credentials",
+      scope: "workouts:read athletes:read",
+    }),
+  });
+  if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /oauth/token`);
+  const data = (await res.json()) as { access_token: string; expires_in: number };
+  tokenCache = { token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 };
+  return data.access_token;
+}
+
+
