@@ -37,14 +37,14 @@ const nolioManifest: FieldManifestEntry[] = [
     label: "Commentaires libres de l'athlète",
     category: "comments",
     classification: "sensitive_hidden_by_default",
-    riskNote: "Texte libre pouvant contenir des informations de santé ou d'identité (Loi 25).",
+    riskNote: "Texte libre pouvant contenir des informations de santé ou d'identité.",
   },
-  { key: "metrics.hrv_rmssd", label: "Variabilité FC (HRV RMSSD)", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Biométrie de récupération — donnée de santé (Loi 25)." },
-  { key: "metrics.resting_hr", label: "FC au repos", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
-  { key: "metrics.sleep_quality", label: "Qualité de sommeil", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
-  { key: "metrics.fatigue", label: "Fatigue générale", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
+  { key: "metrics.hrv_rmssd", label: "Variabilité FC (HRV RMSSD)", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Biométrie de récupération — donnée de santé." },
+  { key: "metrics.resting_hr", label: "FC au repos", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé." },
+  { key: "metrics.sleep_quality", label: "Qualité de sommeil", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé." },
+  { key: "metrics.fatigue", label: "Fatigue générale", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé." },
   { key: "metrics.rpe", label: "RPE (effort perçu)", category: "metrics", classification: "standard" },
-  { key: "metrics.body_weight", label: "Poids corporel", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
+  { key: "metrics.body_weight", label: "Poids corporel", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé." },
 ];
 
 interface NolioCreds {

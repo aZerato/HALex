@@ -71,5 +71,5 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
   de chaque valeur (**surcharge** = ajustée pour cet athlète, **global** =
   héritée de la politique globale).
 - Les champs sensibles sont tous à `OFF` par défaut avec un badge **Masqué par défaut** ; les champs structurels affichent **Bloqué structurellement** (sans interrupteur).
-- **Modale d'avertissement obligatoire :** passer un champ sensible à `ON` ouvre une fenêtre expliquant le risque de confidentialité (Loi 25 / données de santé ou identifiantes) et exige un clic de confirmation avant enregistrement.
+- **Modale d'avertissement obligatoire :** passer un champ sensible à `ON` ouvre une fenêtre expliquant le risque de confidentialité (données de santé ou identifiantes — le genre de données couvertes par des lois de protection comme la Loi 25 (Québec), le RGPD, l'HIPAA, …) et exige un clic de confirmation avant enregistrement.
 - **Prévisualisation JSON en direct (« Ce que voit l'IA ») :** panneau permettant au coach d'inspecter exactement le payload anonymisé tel qu'il sera retourné par le serveur MCP pour `ATH-042`.

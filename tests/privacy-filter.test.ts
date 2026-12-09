@@ -241,7 +241,7 @@ describe("pare-feu — métriques", () => {
   });
 });
 
-describe("pare-feu — gouvernance (Loi 25)", () => {
+describe("pare-feu — gouvernance (masquage par défaut)", () => {
   it("hard_blocked : impossible à exposer, même avec acquittement", () => {
     expect(() =>
       policy.setExposure({

@@ -217,12 +217,13 @@ export class PrivacyFilter {
     if (!anyExposure) {
       // Deux causes distinctes, à ne pas confondre :
       //  - `hasRows` : il y a des valeurs stockées, mais AUCUNE n'est autorisée
-      //    par la politique → ce sont bien les masques (Loi 25) qui s'appliquent.
+      //    par la politique → ce sont bien les masques par défaut qui s'appliquent
+      //    (protection des données de santé/identité — ex. Loi 25, RGPD).
       //  - pas de `hasRows` : aucune donnée synchronisée (souvent : synchro à
       //    lancer après la liaison du compte) → pas de « masqué par défaut » à
       //    invoquer, ce serait trompeur.
       const maskedNote = hasRows
-        ? "Aucune métrique exposée : les valeurs synchronisées sont masquées par la politique de confidentialité (masquage par défaut, Loi 25)."
+        ? "Aucune métrique exposée : les valeurs synchronisées sont masquées par la politique de confidentialité (masquage par défaut)."
         : "Aucune métrique synchronisée pour cet athlète sur la fenêtre : lancez une synchronisation pour alimenter la base locale (le masquage n'est pas en cause).";
       return { ok: true, data: { metrics: [], maskedNote } };
     }

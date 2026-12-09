@@ -157,7 +157,7 @@ export const fieldExposurePolicies = sqliteTable(
     is_exposed: integer("is_exposed")
       .notNull()
       .$type<0 | 1>(),
-    // Horodatage de la confirmation du avertissement (Loi 25) pour les champs sensibles.
+    // Horodatage de la confirmation du coach sur l'avertissement pour les champs sensibles.
     acknowledged_at: integer("acknowledged_at"),
     updated_at: integer("updated_at").notNull(),
   },

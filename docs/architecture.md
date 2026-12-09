@@ -72,7 +72,7 @@ halex/
 │   ├── architecture.md
 │   ├── data_model.md
 │   └── features/
-│       ├── confidentiality_proxy.md  # Contrat PlatformConnector + pare-feu (Loi 25)
+│       ├── confidentiality_proxy.md  # Contrat PlatformConnector + pare-feu
 │       ├── coach_ui.md              # Espace Coach (connexions, liaison, gouvernance)
 │       └── mcp.md                   # Serveur MCP & API anonymisée (Zone 2)
 ├── src/
@@ -96,7 +96,7 @@ halex/
 │   ├── sync/
 │   │   └── orchestrator.ts           # Synchronisation manuelle / planifiée vers SQLite
 │   ├── privacy/
-│   │   ├── policy-service.ts         # Règles globales et par athlète + audit Loi 25
+│   │   ├── policy-service.ts         # Règles globales et par athlète + audit des confirmations
 │   │   └── filter.ts                 # Pare-feu : pseudonymisation + allowlist avant Zone 2
 │   ├── mcp/
 │   │   ├── server.ts                 # Définition des outils MCP (lecture + planification documentée)

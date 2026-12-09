@@ -30,7 +30,7 @@ const thManifest: FieldManifestEntry[] = [
     category: "comments",
     classification: "sensitive_hidden_by_default",
     riskNote:
-      "Texte libre pouvant contenir des informations de santé ou d'identité (Loi 25).",
+      "Texte libre pouvant contenir des informations de santé ou d'identité.",
   },
   {
     key: "metrics.rpe",
@@ -43,7 +43,7 @@ const thManifest: FieldManifestEntry[] = [
     label: "Poids corporel",
     category: "metrics",
     classification: "sensitive_hidden_by_default",
-    riskNote: "Donnée physiologique — donnée de santé (Loi 25).",
+    riskNote: "Donnée physiologique — donnée de santé.",
   },
   {
     key: "metrics.free_text",
@@ -51,7 +51,7 @@ const thManifest: FieldManifestEntry[] = [
     category: "comments",
     classification: "sensitive_hidden_by_default",
     riskNote:
-      "Texte libre pouvant contenir des informations de santé ou d'identité (Loi 25).",
+      "Texte libre pouvant contenir des informations de santé ou d'identité.",
   },
 ];
 

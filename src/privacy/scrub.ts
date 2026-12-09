@@ -15,12 +15,12 @@ import type { PolicyService } from "./policy-service.js";
  *    y compris celui du compte propre du coach ;
  *  - les valeurs de métriques suivent la politique effective par champ
  *    (surcharge athlète → global) : un item `sensitive_hidden_by_default`
- *    ne franchit qu'une fois démasqué (Loi 25).
+ *    ne franchit qu'une fois démasqué (masquage par défaut).
  */
 
 /** Clés masquées SANS CONDITION (hard_blocked structurel). */
 const HARD_BLOCKED_KEYS = new Set([
-  // Identité (Loi 25)
+  // Identité
   "email",
   "email_address",
   "first_name",

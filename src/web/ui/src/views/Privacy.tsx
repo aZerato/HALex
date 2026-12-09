@@ -15,7 +15,7 @@ const CATEGORIES: { id: Category; label: string }[] = [
  * Un bloc PAR PLATEFORME (un par source avec une clé) : pas de liste plate
  * mélangée nolio + trainheroic. À l'intérieur de chaque bloc, les champs du
  * manifeste de la source, groupés par catégorie. Politique globale +
- * surcharge par athlète ; masquage par défaut (Loi 25) ; modale
+ * surcharge par athlète ; masquage par défaut ; modale
  * d'avertissement obligatoire ; prévisualisation live « Ce que voit l'IA ».
  */
 export function Privacy() {
@@ -140,7 +140,7 @@ export function Privacy() {
 
   return (
     <div>
-      <Section index="03" title="Gouvernance des données & confidentialité" subtitle="Un bloc par plateforme · Loi 25">
+      <Section index="03" title="Gouvernance des données & confidentialité" subtitle="Un bloc par plateforme · masquage par défaut">
         <div className="flex items-center gap-3 mb-6">
           <button
             onClick={() => setScope("global")}
@@ -288,7 +288,7 @@ export function Privacy() {
       </Section>
 
       {pendingModal && (
-        <Modal title="Avertissement — champ sensible (Loi 25)" onClose={() => setPendingModal(null)}>
+        <Modal title="Avertissement — champ sensible" onClose={() => setPendingModal(null)}>
           <p className="text-sm text-paper-dim leading-relaxed">
             Vous allez exposer le champ{" "}
             <span className="text-paper font-mono">
@@ -298,7 +298,7 @@ export function Privacy() {
           </p>
           <p className="mt-3 text-sm text-paper-dim leading-relaxed">
             {pendingModal.riskNote ??
-              "Ce champ peut contenir des données de santé ou d'identité. Sa divulgation à un LLM (y compris local) engage la responsabilité du coach : Loi 25 (Québec), RGPD, secret professionnel."}
+              "Ce champ peut contenir des données de santé ou d'identité. Sa divulgation à un LLM (y compris local) engage la responsabilité du coach (Loi 25 (Québec), RGPD, secret professionnel, …)."}
           </p>
           <p className="mt-3 font-mono text-xs text-warn">
             Le passage à ON sera horodaté dans le registre (audit).

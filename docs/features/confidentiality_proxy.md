@@ -81,7 +81,15 @@ fixtures déterministes (graine = hash de l'identifiant du compte, voir
 
 ---
 
-## 2. Règles de Confidentialité par Défaut (Loi 25)
+## 2. Règles de Confidentialité par Défaut
+* **Fondement** : ces règles sont des mécaniques **génériques** de protection
+  des données personnelles — HALex les applique sans dépendre d'un cadre
+  légal précis. Elles aident le coach à respecter le genre de lois qui
+  encadrent la divulgation de données de santé/identifiantes : la
+  **Loi 25 (Québec)**, le **RGPD** (UE), l'**HIPAA** (États-Unis), … sont
+  des **exemples** de cadres qui convergent vers le même objectif —
+  confidentialité par défaut, pseudonymisation, traçabilité des
+  débloquages.
 * `hard_blocked` (nom réel, e-mail, DOB, adresse, GPS lat/lng, tokens) :
   **inexportables structurellement** — le filtre les supprime même si une
   politique erronée indique `is_exposed = 1`, et
@@ -97,7 +105,7 @@ fixtures déterministes (graine = hash de l'identifiant du compte, voir
 
 ## 3. Parcours Opt-in (Modale d'Avertissement)
 1. UI Coach : le passage `OFF → ON` d'un champ sensible ouvre une **modale
-   obligatoire** (risique Loi 25 / données de santé) — clic de confirmation
+   obligatoire** (données de santé / identité) — clic de confirmation
    requis.
 2. L'API `POST /api/v1/privacy` accepte `is_exposed = 1` **uniquement** avec
    `acknowledged = true` pour un champ `sensitive_hidden_by_default`
@@ -122,7 +130,7 @@ fixtures déterministes (graine = hash de l'identifiant du compte, voir
     lancez une synchronisation » (le masquage n'est pas invoqué, ce serait
     trompeur) ;
   - des valeurs **synchronisées** mais aucune autorisée par la politique →
-    message « masquées par la politique (masquage par défaut, Loi 25) ».
+    message « masquées par la politique (masquage par défaut) ».
 * **Passthrough natif** (`halex_platform_call`) — la réponse **brute** de
   la plateforme passe par l'épureur (`src/privacy/scrub.ts`), JSON
   récursif, jamais mutatif :

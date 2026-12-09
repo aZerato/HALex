@@ -91,7 +91,7 @@
 * `field_key` — TEXT — clé canonique du manifeste
   (ex. `metrics.hrv_rmssd`, `workouts.comments`)
 * `is_exposed` — INTEGER (0/1) — `0` = masqué ; `1` = exposé
-* `acknowledged_at` — INTEGER — acquittement de l'avertissement (audit Loi 25)
+* `acknowledged_at` — INTEGER — acquittement de l'avertissement (audit de la confirmation du coach)
 * `updated_at` — INTEGER
 * UNIQUE (`scope`, `athlete_id`, `source`, `field_key`)
 
@@ -133,7 +133,7 @@ réponse non plus (épurée avant Zone 2, jamais persistée).
 | `credentials.api_tokens` | `hard_blocked` | Secrets — inexportables |
 | `workouts.summary`, `workouts.detail` | `standard` | Exposés par défaut |
 | `workouts.comments` | `sensitive_hidden_by_default` | Texte libre (santé/identité) |
-| `metrics.hrv_rmssd` / `resting_hr` / `sleep_quality` / `fatigue` / `body_weight` / `free_text` | `sensitive_hidden_by_default` | Données de santé (Loi 25) |
+| `metrics.hrv_rmssd` / `resting_hr` / `sleep_quality` / `fatigue` / `body_weight` / `free_text` | `sensitive_hidden_by_default` | Données de santé — masquées par défaut (le genre de données couvertes par des lois de protection des données : Loi 25 (Québec), RGPD, HIPAA, …) |
 | `metrics.rpe` | `standard` | Effort perçu |
 
 Manifestes par connecteur : `src/connectors/nolio/connector.ts` et

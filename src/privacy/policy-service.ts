@@ -10,9 +10,11 @@ import { HARD_BLOCKED_ALWAYS } from "../connectors/contract.js";
  * - `scope = 'global'` : politique globale (défauts issus des manifestes).
  * - `scope = 'athlete'` : surcharge par athlète (prioritaire).
  *
- * Confidentialité par défaut (Loi 25) : tout champ
- * `sensitive_hidden_by_default` est créé à `is_exposed = 0` ; le passer à 1
- * exige un horodatage de confirmation (la modale d'avertissement UI).
+ * Confidentialité par défaut (protection des données de santé/identité —
+ * Loi 25 (Québec), RGPD, HIPAA, … sont des exemples de lois qui convergent
+ * vers le même objectif) : tout champ `sensitive_hidden_by_default` est
+ * créé à `is_exposed = 0` ; le passer à 1 exige un horodatage de
+ * confirmation (la modale d'avertissement UI).
  * Les `hard_blocked` sont structurellement inexportables : même une ligne
  * `is_exposed = 1` ne peut jamais les faire franchir le filtre.
  */
@@ -112,12 +114,12 @@ export class PolicyService {
     }
     if (input.isExposed === 1 && field.classification === "sensitive_hidden_by_default" && !input.acknowledged) {
       throw new SensitiveFieldError(
-        "Avertissement requis : ce champ est sensible (Loi 25 / données de santé). Le coach doit confirmer l'avertissement.",
+        "Avertissement requis : ce champ est sensible (données de santé). Le coach doit confirmer l'avertissement.",
       );
     }
     this.upsertPolicy(input.scope, input.scope === "athlete" ? input.athleteId ?? null : null, input.source, input.fieldKey, input.isExposed);
     if (input.isExposed === 1 && field.classification === "sensitive_hidden_by_default") {
-      // Trace de l'acquittement (audit Loi 25).
+      // Trace de l'acquittement (audit de la confirmation du coach).
       this.db.raw
         .prepare(
           `UPDATE field_exposure_policies SET acknowledged_at = ?

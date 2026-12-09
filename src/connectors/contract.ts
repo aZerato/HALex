@@ -6,8 +6,9 @@ import { z } from "zod";
  * Un connecteur est *déclaratif* : il expose un `fieldManifest` qui décrit
  * l'ensemble des champs qu'il produit et leur classification :
  *  - `hard_blocked` : PII / GPS / tokens — structurellement inexportables.
- *  - `sensitive_hidden_by_default` : masqués par défaut (Loi 25), déblocables
- *    par le coach après avertissement explicite.
+ *  - `sensitive_hidden_by_default` : masqués par défaut (exigence générique des
+ *    lois de protection des données — Loi 25 (Québec), RGPD, HIPAA, …),
+ *    déblocables par le coach après avertissement explicite.
  *  - `standard` : exposés par défaut.
  */
 
