@@ -12,19 +12,64 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
 - Formulaire dynamique généré depuis le `authSchema` du connecteur sélectionné (saisie de clé API, token OAuth, ou identifiant/mot de passe selon la plateforme).
 - Stockage chiffré immédiat (jamais réaffiché en clair dans l'UI après sauvegarde, uniquement masqué `••••••••`).
 - Boutons **Tester la connexion** et **Synchroniser maintenant**, avec affichage de la date de dernière synchro et des éventuelles erreurs.
+- **Suppression** : bouton **Supprimer** avec modale de confirmation — la cascade SQLite vide comptes, liens, séances et métriques de la connexion (`DELETE /api/v1/connections/:id`).
 
 ### Écran 2 : Référentiel des Athlètes & Liaison de Comptes (`/athletes`)
-- Création d'une fiche athlète interne :
-  - **Nom réel** (affiché uniquement dans cette UI privée)
-  - **Pseudo IA** (ex. `Faucon`) + génération automatique du code opaque (`ATH-001`, `ATH-042`...)
-  - **Notes privées coach** (jamais transmises au MCP)
-- **Association multi-comptes :**
-  - Sélection d'un compte Nolio et/ou d'un compte TrainHeroic parmi les athlètes synchronisés depuis les plateformes connectées, et rattachement à `ATH-042`.
-  - Vue d'ensemble des séances récentes par source pour vérifier que la synchronisation fonctionne.
+- **Comptes découverts — non liés (en premier)** : le bloc « A » liste,
+  par source, tous les comptes synchronisés **non rattachés** à un
+  `ATH-XXX` (`GET /api/v1/links/available`) — c'est la porte d'entrée de
+  la liaison. Chaque ligne ouvre la modale de rattachement (athlète
+  existant **ou** création immédiate de la fiche).
+- **Création d'une fiche** : uniquement **à partir d'un compte découvert** —
+  dans la modale de rattachement, l'option « + Nouvel athlète » crée la fiche
+  au moment de la liaison ; il n'y a plus de bloc de création autonome
+  (une fiche sans compte plateforme n'a pas de raison d'être).
+  - **Nom réel** : pré-rempli d'office avec le nom que la plateforme renvoie
+    (les décorations d'affichage du connecteur — « (compte personnel) »,
+    « (API fermée) » — en sont retirées) ; modifiable.
+  - **Pseudo IA** : auto-rempli au format `initiales_motcode` (ex.
+    `jpc_faucon`) — initiales TRÈS simplifiées du nom réel (1ʳᵉ lettre de
+    chaque partie) + un mot-code d'une liste locale, déterministe pour un
+    même nom ; modifiable. Le pseudo est **unique dans le référentiel**
+    (insensible à la casse) : si la suggestion est déjà prise, un suffixe
+    `_2`, `_3`, … est posé ; validation UI + refus **`409`** à l'API
+    (`POST`/`PATCH /api/v1/athletes`).
+- **Rattachement multi-sources à une fiche existante** : un compte découvert
+  (ex. Nolio) peut être rattaché à une `ATH-XXX` déjà créée qui porte d'autres
+  comptes (ex. TrainHeroic) ; la modale liste les sources déjà liées à la fiche
+  cible avant confirmation.
+- **Référentiel filtrable :**
+  - Statut : **Tous / Liés / Non liés**.
+  - Plateforme : **Toutes / Nolio / TrainHeroic** (préparation « n+ » :
+    un filtre par source connue du registre).
+  - **Nombre de plateformes liées** : 1, 2, 3+.
+  - Chaque fiche affiche **un sous-bloc par plateforme** : le libellé de la
+    source, le **prénom + nom** du compte lié (issu de `platform_accounts.external_name`),
+    et un lien **page publique ↗** si la plateforme expose une URL publique
+    (`platform_accounts.public_url`) — sinon « aucune page publique »
+    (Nolio API v2 n'en expose pas ; jamais d'URL inventée).
+  - Les séances récentes par source (14 j) restent affichées pour vérifier
+    la synchronisation.
+  - **Suppression de fiche** : bouton **Supprimer** + modale. Suppression
+    **locale HALex uniquement** — la fiche `ATH-XXX` et ses liaisons sont retirées
+    de la base (`DELETE /api/v1/athletes/:id`, cascade sur `athlete_links`) ;
+    les données Nolio / TrainHeroic ne sont **pas** touchées.
 
 ### Écran 3 : Gouvernance des Données & Confidentialité (`/privacy`)
-- **Politique globale** + **surcharge par athlète** (`ATH-042`).
-- Liste organisée par catégorie (Séances, Biométrie/Readiness, Commentaires & Santé) avec interrupteur **Exposer au LLM / MCP** (`ON` / `OFF`).
-- Les champs sensibles sont tous à `OFF` par défaut avec un badge **Masqué par défaut**.
+- **Un bloc par plateforme** : la gouvernance est groupée **par source**
+  (un bloc par plateforme, en particulier un bloc par plateforme ayant
+  une clé de connexion active — le libellé de la source + le compteur de
+  clés actives s'affichent en en-tête ; jamais de liste plate mélangée
+  nolio + trainheroic). À l'intérieur de chaque bloc, les champs du
+  manifeste de la source, sous-organisés par catégorie (Séances,
+  Biométrie/Readiness, Commentaires & Santé).
+- **Politique globale** + **surcharge par athlète** (`ATH-042`), avec
+  interrupteur **Exposer au LLM / MCP** (`ON` / `OFF`) par champ et par
+  plateforme. L'onglet **surcharge** affiche l'état **effectif de tous les
+  champs** (jamais une liste vide) : la surcharge athlète l'emporte s'il y en
+  a une, sinon le défaut global s'affiche ; un libellé indique la provenance
+  de chaque valeur (**surcharge** = ajustée pour cet athlète, **global** =
+  héritée de la politique globale).
+- Les champs sensibles sont tous à `OFF` par défaut avec un badge **Masqué par défaut** ; les champs structurels affichent **Bloqué structurellement** (sans interrupteur).
 - **Modale d'avertissement obligatoire :** passer un champ sensible à `ON` ouvre une fenêtre expliquant le risque de confidentialité (Loi 25 / données de santé ou identifiantes) et exige un clic de confirmation avant enregistrement.
 - **Prévisualisation JSON en direct (« Ce que voit l'IA ») :** panneau permettant au coach d'inspecter exactement le payload anonymisé tel qu'il sera retourné par le serveur MCP pour `ATH-042`.

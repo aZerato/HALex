@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { FieldManifestEntry, PlatformConnector, PlatformAccountRef } from "../contract.js";
-import type { RawMetric, RawWorkout } from "../contract.js";
-import { mockMetrics, mockWorkouts } from "../mock.js";
+import type { PlanInput, PlanResult, RawMetric, RawWorkout } from "../contract.js";
+import { mockMetrics, mockPlan, mockWorkouts } from "../mock.js";
 import { isMockMode } from "../../config-loader.js";
 
 /**
@@ -55,11 +55,27 @@ const thManifest: FieldManifestEntry[] = [
   },
 ];
 
+interface ThCreds {
+  client_id: string;
+  client_secret: string;
+  base_url?: string;
+}
+
 const credsSchema = z.object({
   client_id: z.string().min(1),
   client_secret: z.string().min(1),
-  base_url: z.string().min(1).default("https://api.trainheroic.com"),
+  // Le formulaire UI envoie "" pour un champ laissé vide : accepté puis
+  // normalisé vers l'URL de référence (voir effectiveBase).
+  base_url: z.union([z.string().min(1), z.literal("")]).optional(),
 });
+
+const DEFAULT_BASE = "https://api.trainheroic.com";
+
+/** `base_url` effective : celle saisie (non vide), sinon l'URL de référence. */
+function effectiveBase(creds: ThCreds): string {
+  const b = (creds.base_url ?? "").replace(/\/+$/, "");
+  return b.length > 0 ? b : DEFAULT_BASE;
+}
 
 function isMockBase(base: string): boolean {
   return isMockMode() || base.startsWith("mock://");
@@ -77,8 +93,8 @@ export const trainHeroicConnector: PlatformConnector = {
 
   async testConnection(credsRaw: Record<string, string>): Promise<void> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) return;
-    const res = await fetch(`${creds.base_url}/oauth/token`, {
+    if (isMockBase(effectiveBase(creds))) return;
+    const res = await fetch(`${effectiveBase(creds)}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -93,14 +109,14 @@ export const trainHeroicConnector: PlatformConnector = {
 
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) {
+    if (isMockBase(effectiveBase(creds))) {
       return [
         { externalId: "th-mock-1", externalName: "Lèveurs (démo)" },
         { externalId: "th-mock-2", externalName: "Athlète TH (démo 2)" },
       ];
     }
     const token = await obtainToken(creds);
-    const res = await fetch(`${creds.base_url}/api/athletes`, {
+    const res = await fetch(`${effectiveBase(creds)}/api/athletes`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /athletes`);
@@ -114,7 +130,7 @@ export const trainHeroicConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawWorkout[]> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) {
+    if (isMockBase(effectiveBase(creds))) {
       return mockWorkouts({
         source: "trainheroic",
         account: account.externalId,
@@ -124,7 +140,7 @@ export const trainHeroicConnector: PlatformConnector = {
     }
     const token = await obtainToken(creds);
     const url =
-      `${creds.base_url}/api/athletes/${encodeURIComponent(account.externalId)}/workouts` +
+      `${effectiveBase(creds)}/api/athletes/${encodeURIComponent(account.externalId)}/workouts` +
       `?start=${window.startDate}&end=${window.endDate}`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -148,7 +164,7 @@ export const trainHeroicConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawMetric[]> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) {
+    if (isMockBase(effectiveBase(creds))) {
       return mockMetrics({
         source: "trainheroic",
         account: account.externalId,
@@ -157,7 +173,7 @@ export const trainHeroicConnector: PlatformConnector = {
     }
     const token = await obtainToken(creds);
     const url =
-      `${creds.base_url}/api/athletes/${encodeURIComponent(account.externalId)}/metrics` +
+      `${effectiveBase(creds)}/api/athletes/${encodeURIComponent(account.externalId)}/metrics` +
       `?start=${window.startDate}&end=${window.endDate}`;
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -172,6 +188,26 @@ export const trainHeroicConnector: PlatformConnector = {
         free_text: r.notes ?? null,
       },
     }));
+  },
+
+  async planWorkout(
+    credsRaw: Record<string, string>,
+    account: PlatformAccountRef,
+    plan: PlanInput,
+  ): Promise<PlanResult> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase(effectiveBase(creds))) {
+      return mockPlan({ source: "trainheroic", account: account.externalId, plan });
+    }
+    // L'API publique de TrainHeroic est en lecture seule : la planification
+    // n'est pas disponible hors mode brouillon.
+    return {
+      ok: false,
+      date: plan.date,
+      name: plan.name,
+      message:
+        "TrainHeroic ne propose pas d'écriture publique : la planification n'est pas disponible pour cette source.",
+    };
   },
 };
 
@@ -199,9 +235,9 @@ interface TokenCache {
 
 let tokenCache: TokenCache | null = null;
 
-async function obtainToken(creds: { base_url: string; client_id: string; client_secret: string }): Promise<string> {
+async function obtainToken(creds: ThCreds): Promise<string> {
   if (tokenCache && tokenCache.expiresAt > Date.now() + 5000) return tokenCache.token;
-  const res = await fetch(`${creds.base_url}/oauth/token`, {
+  const res = await fetch(`${effectiveBase(creds)}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({

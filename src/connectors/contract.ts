@@ -71,12 +71,59 @@ export interface PlatformConnector {
     account: PlatformAccountRef,
     window: { startDate: string; endDate: string },
   ): Promise<RawMetric[]>;
+  /**
+   * Écriture : planifier une séance sur la plateforme.
+   * Optionnel — un connecteur qui ne l'implémente pas renvoie une erreur
+   * explicite (ex. TrainHeroic, API en lecture seule).
+   */
+  planWorkout?(
+    creds: Record<string, string>,
+    account: PlatformAccountRef,
+    plan: PlanInput,
+  ): Promise<PlanResult>;
+}
+
+/** Demande de planification (Zone 2 → Zone 1, via l'opaque ATH-XXX). */
+export interface PlanInput {
+  /** Libellé de la séance (« Sortie 12 km endurance »). */
+  name: string;
+  /** Date de la séance (YYYY-MM-DD). */
+  date: string;
+  /** Heure de départ (HH:MM), optionnel. */
+  time?: string;
+  /** Nom du sport, résolu par le connecteur vers son id opaque. */
+  sportName: string;
+  /** Durée en minutes (optionnel). */
+  durationMin?: number;
+  /** Distance en km (optionnel). */
+  distanceKm?: number;
+  /** RPE cible 0-10 (optionnel). */
+  rpe?: number;
+  /** Description libre (optionnel). */
+  description?: string;
+}
+
+/** Résultat d'une planification (sanité : jamais d'identifiant externe). */
+export interface PlanResult {
+  ok: boolean;
+  /** id de l'événement créé côté plateforme (Zone 1 — jamais exposé). */
+  externalEventId?: string;
+  date: string;
+  name: string;
+  /** Message lisible (succès ou motif du refus). */
+  message: string;
 }
 
 /** Référence compte plateforme (brut — Zone 1 uniquement). */
 export interface PlatformAccountRef {
   externalId: string;
   externalName: string;
+  /**
+   * URL publique du compte sur la plateforme (page athlète partageable).
+   * Optionnelle : une plateforme qui n'expose pas de page publique
+   * (Nolio API v2) ne la renvoie pas — le lien n'est alors pas affiché.
+   */
+  publicUrl?: string;
 }
 
 /** Séance brute normalisée (Zone 1) avant filtrage. */

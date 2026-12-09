@@ -10,6 +10,7 @@ import { openDb } from "./db/client.js";
 import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
 import { SyncOrchestrator, loadConnectionCredentials } from "./sync/orchestrator.js";
+import { Planner } from "./planner.js";
 import { registry } from "./connectors/registry.js";
 import { encryptCredentials } from "./crypto/vault.js";
 import { createHalexMcpServer } from "./mcp/server.js";
@@ -29,6 +30,7 @@ export interface AppContext {
   policy: PolicyService;
   filter: PrivacyFilter;
   sync: SyncOrchestrator;
+  planner: Planner;
 }
 
 export async function createApp(config: Config): Promise<{ app: Awaited<ReturnType<typeof buildApp>>; ctx: AppContext }> {
@@ -37,13 +39,14 @@ export async function createApp(config: Config): Promise<{ app: Awaited<ReturnTy
   policy.seedGlobalDefaults();
   const filter = new PrivacyFilter(db, policy);
   const sync = new SyncOrchestrator(db, config.masterKey);
-  const ctx: AppContext = { config, db, policy, filter, sync };
+  const planner = new Planner(db, config.masterKey);
+  const ctx: AppContext = { config, db, policy, filter, sync, planner };
   const app = await buildApp(ctx);
   return { app, ctx };
 }
 
 async function buildApp(ctx: AppContext) {
-  const { config, db, policy, filter, sync } = ctx;
+  const { config, db, policy, filter, sync, planner } = ctx;
   const app = Fastify({
     logger: { level: process.env.HALEX_LOG_LEVEL ?? "info" },
     // Logs de requêtes coupés (aucune URL / payload de PII dans les journaux).
@@ -120,9 +123,15 @@ async function buildApp(ctx: AppContext) {
 
   app.post("/api/v1/connections/:id/sync", async (req) => {
     const { id } = req.params as { id: string };
-    const creds = loadConnectionCredentials(db, config.masterKey, id);
-    const result = await sync.syncConnection(id, creds);
-    return result;
+    try {
+      const creds = loadConnectionCredentials(db, config.masterKey, id);
+      const result = await sync.syncConnection(id, creds);
+      return result;
+    } catch (e) {
+      // Une erreur de connecteur (réseau, auth, quota) ne doit pas devenir un
+      // 500 opaque : le message lisible remonte à l'UI (comme le /test).
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
   });
 
   // Comptes *synchronisés* de la connexion (IDs internes ; le nom externe
@@ -135,12 +144,41 @@ async function buildApp(ctx: AppContext) {
     return rows.map((r) => ({ id: r.id, label: r.external_name }));
   });
 
+  // Suppression d'une connexion (cascade : comptes → séances/métriques/liens).
+  app.delete("/api/v1/connections/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const exists = db.raw.prepare("SELECT id FROM platform_connections WHERE id = ?").get(id) as
+      | { id: string }
+      | undefined;
+    if (!exists) throw new Error("Connexion introuvable.");
+    db.raw.prepare("DELETE FROM platform_connections WHERE id = ?").run(id);
+    return { ok: true };
+  });
+
+  // Comptes découverts mais NON liés à aucun ATH-XXX (liaison prioritaire).
+  app.get("/api/v1/links/available", async () => {
+    return db.raw
+      .prepare(
+        `SELECT pa.id, pa.external_name, pa.source, pc.label AS connection_label
+         FROM platform_accounts pa
+         JOIN platform_connections pc ON pc.id = pa.connection_id
+         WHERE NOT EXISTS (
+           SELECT 1 FROM athlete_links l WHERE l.platform_account_id = pa.id
+         )
+         ORDER BY pa.source, pa.external_name`,
+      )
+      .all() as { id: string; external_name: string; source: string; connection_label: string }[];
+  });
+
   // --- Athlètes (référentiel privé) ----------------------------------------
   app.get("/api/v1/athletes", async () => {
     return db.raw
       .prepare(
         `SELECT a.id, a.real_name, a.alias, a.opaque_code, a.coach_notes, a.created_at,
-                COALESCE((SELECT json_group_array(json_object('source', l.source)) FROM athlete_links l WHERE l.athlete_id = a.id), '[]') AS linked
+                COALESCE((SELECT json_group_array(json_object('source', l.source)) FROM athlete_links l WHERE l.athlete_id = a.id), '[]') AS linked,
+                COALESCE((SELECT json_group_array(json_object('source', l.source, 'name', pa.external_name, 'public_url', pa.public_url))
+                          FROM athlete_links l JOIN platform_accounts pa ON pa.id = l.platform_account_id
+                          WHERE l.athlete_id = a.id), '[]') AS linked_accounts
          FROM athletes a ORDER BY a.opaque_code`,
       )
       .all() as {
@@ -151,6 +189,7 @@ async function buildApp(ctx: AppContext) {
       coach_notes: string | null;
       created_at: number;
       linked: string;
+      linked_accounts: string;
     }[];
   });
 
@@ -160,8 +199,15 @@ async function buildApp(ctx: AppContext) {
     coach_notes: z.string().optional(),
   });
 
-  app.post("/api/v1/athletes", async (req) => {
+  app.post("/api/v1/athletes", async (req, reply) => {
     const body = athleteSchema.parse(req.body);
+    // Unicité du pseudo IA dans le référentiel (insensible à la casse).
+    const dup = db.raw
+      .prepare("SELECT alias FROM athletes WHERE LOWER(TRIM(alias)) = LOWER(TRIM(?))")
+      .get(body.alias.trim()) as { alias: string } | undefined;
+    if (dup) {
+      return reply.code(409).send({ error: `Ce pseudo IA est déjà utilisé par la fiche ${dup.alias}.` });
+    }
     const id = randomUUID();
     const opaqueCode = nextOpaqueCode(db.raw);
     db.raw
@@ -170,9 +216,15 @@ async function buildApp(ctx: AppContext) {
     return { id, opaqueCode, alias: body.alias };
   });
 
-  app.patch("/api/v1/athletes/:id", async (req) => {
+  app.patch("/api/v1/athletes/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = z.object({ alias: z.string().min(1), coach_notes: z.string().nullable() }).parse(req.body);
+    const dup = db.raw
+      .prepare("SELECT id FROM athletes WHERE LOWER(TRIM(alias)) = LOWER(TRIM(?)) AND id != ?")
+      .get(body.alias.trim(), id) as { id: string } | undefined;
+    if (dup) {
+      return reply.code(409).send({ error: "Ce pseudo IA est déjà utilisé par une autre fiche du référentiel." });
+    }
     db.raw
       .prepare("UPDATE athletes SET alias = ?, coach_notes = ? WHERE id = ?")
       .run(body.alias, body.coach_notes, id);
@@ -245,8 +297,13 @@ async function buildApp(ctx: AppContext) {
     acknowledged: z.boolean().optional(),
   });
 
-  app.post("/api/v1/privacy", async (req) => {
+  app.post("/api/v1/privacy", async (req, reply) => {
     const body = exposureSchema.parse(req.body);
+    // Échouer BRUYAMMENT au lieu d'écrire une surcharge orpheline
+    // (`athlete_id` NULL) que la lecture ignorerait silencieusement.
+    if (body.scope === "athlete" && !body.athlete_id) {
+      return reply.code(400).send({ error: "athlete_id requis pour un scope athlète." });
+    }
     try {
       policy.setExposure({
         scope: body.scope,
@@ -318,7 +375,7 @@ async function buildApp(ctx: AppContext) {
           const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
           });
-          const server = createHalexMcpServer(filter);
+          const server = createHalexMcpServer(filter, planner);
           await server.connect(transport);
           transport.onclose = () => {
             const id = transport.sessionId;

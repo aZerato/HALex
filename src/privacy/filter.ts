@@ -179,6 +179,7 @@ export class PrivacyFilter {
     const startIso = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
 
     let anyExposure = false;
+    let hasRows = false;
     const metrics: SafeMetric[] = [];
     for (const src of sources) {
       const accounts = this.db.raw
@@ -197,6 +198,7 @@ export class PrivacyFilter {
           )
           .all(acc.id, startIso, endIso) as { date: string; source: string; values_json: string }[];
         for (const r of rows) {
+          hasRows = true;
           const all = JSON.parse(r.values_json) as Record<string, number | string | null>;
           const out: Record<string, number | string | null> = {};
           for (const [k, v] of Object.entries(all)) {
@@ -213,14 +215,16 @@ export class PrivacyFilter {
     }
 
     if (!anyExposure) {
-      return {
-        ok: true,
-        data: {
-          metrics: [],
-          maskedNote:
-            "Aucune métrique exposée : les champs de métriques de cet athlète sont masqués par la politique de confidentialité (masquage par défaut, Loi 25).",
-        },
-      };
+      // Deux causes distinctes, à ne pas confondre :
+      //  - `hasRows` : il y a des valeurs stockées, mais AUCUNE n'est autorisée
+      //    par la politique → ce sont bien les masques (Loi 25) qui s'appliquent.
+      //  - pas de `hasRows` : aucune donnée synchronisée (souvent : synchro à
+      //    lancer après la liaison du compte) → pas de « masqué par défaut » à
+      //    invoquer, ce serait trompeur.
+      const maskedNote = hasRows
+        ? "Aucune métrique exposée : les valeurs synchronisées sont masquées par la politique de confidentialité (masquage par défaut, Loi 25)."
+        : "Aucune métrique synchronisée pour cet athlète sur la fenêtre : lancez une synchronisation pour alimenter la base locale (le masquage n'est pas en cause).";
+      return { ok: true, data: { metrics: [], maskedNote } };
     }
     return { ok: true, data: { metrics } };
   }

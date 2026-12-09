@@ -3,29 +3,81 @@ import { api, type AthleteRow } from "../api.js";
 import { Btn, Field, Modal, Panel, Redacted, Section, inputClass } from "../ui.js";
 
 type WorkoutRow = { date: string; title: string; source: string; duration_min: number | null };
+type AvailableAccount = { id: string; external_name: string; source: string; connection_label: string };
+/** Compte plateforme lié à l'athlète (nom + éventuelle page publique). */
+type LinkedAccount = { source: string; name: string; public_url: string | null };
+type FilterMode = "all" | "linked" | "unlinked";
+type SourceFilter = "all" | "nolio" | "trainheroic";
+type CountFilter = "any" | "1" | "2" | "3+";
+
+/**
+ * Liste locale des mots-codes du pseudo IA. Le pseudo est auto-rempli au format
+ * `initiales_motcode` (ex. `jpc_faucon`) : initiales TRÈS simplifiées du nom
+ * réel (1ʳᵉ lettre de chaque partie, max 3) + un mot de cette liste —
+ * déterministe pour un même nom (stable à la réouverture). Le champ reste
+ * entièrement modifiable, et le pseudo reste opaque : il ne restitue pas le
+ * nom réel pour l'IA.
+ */
+const CODE_NAMES = [
+  "aigle", "azur", "belette", "braise", "cerf", "douve", "echo", "faucon",
+  "frelon", "grive", "hibou", "heron", "jaspe", "lynx", "loup", "martre",
+  "nacre", "ocre", "perce", "quille", "ronce", "sable", "tamarin", "vautour",
+];
+
+/** Suggestion de pseudo IA à partir du nom réel (déterministe). */
+function suggestAlias(name: string): string {
+  const clean = name.trim();
+  const initials = clean
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((p) => p.charAt(0))
+    .join("")
+    .toLowerCase();
+  let h = 0;
+  for (const ch of clean) h = (h * 31 + ch.charCodeAt(0)) % 265421;
+  return `${initials}_${CODE_NAMES[h % CODE_NAMES.length]}`;
+}
 
 /**
  * Écran 2 — Référentiel des athlètes & liaison de comptes.
+ *
+ * 1) En premier : les comptes découverts dans les plateformes mais NON liés
+ *    à un ATH-XXX (c'est la porte d'entrée « lier une personne trouvée »).
+ * 2) Le référentiel avec filtres : lié / non lié, plateforme, nombre de
+ *    plateformes liées (1, 2, 3+).
  * Nom réel uniquement dans cette UI privée ; code opaque ATH-XXX généré.
  */
 export function Athletes() {
   const [athletes, setAthletes] = useState<AthleteRow[]>([]);
-  const [realName, setRealName] = useState("");
-  const [alias, setAlias] = useState("");
-  const [notes, setNotes] = useState("");
+  const [available, setAvailable] = useState<AvailableAccount[]>([]);
   const [error, setError] = useState("");
 
-  // liaison
-  const [linking, setLinking] = useState<AthleteRow | null>(null);
-  const [accountsBySource, setAccountsBySource] = useState<Record<string, { id: string; label: string }[]>>({});
-  const [pending, setPending] = useState<Record<string, string>>({}); // source -> account id
+  // filtres du référentiel
+  const [mode, setMode] = useState<FilterMode>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [countFilter, setCountFilter] = useState<CountFilter>("any");
+
+  // liaison d'un compte découvert
+  const [linking, setLinking] = useState<AvailableAccount | null>(null);
+  const [targetAthlete, setTargetAthlete] = useState("");
+  const [newRealName, setNewRealName] = useState("");
+  const [newAlias, setNewAlias] = useState("");
+  const [pending, setPending] = useState<Record<string, string>>({});
 
   // prévision des séances
   const [workouts, setWorkouts] = useState<Record<string, WorkoutRow[]>>({});
 
+  // suppression d'une fiche (locale HALex uniquement — aucune écriture plateforme)
+  const [confirmDelete, setConfirmDelete] = useState<AthleteRow | null>(null);
+
   async function refresh() {
-    const rows = await api.get<AthleteRow[]>("/api/v1/athletes");
+    const [rows, avail] = await Promise.all([
+      api.get<AthleteRow[]>("/api/v1/athletes"),
+      api.get<AvailableAccount[]>("/api/v1/links/available"),
+    ]);
     setAthletes(rows);
+    setAvailable(avail);
     for (const a of rows) {
       void api
         .get<WorkoutRow[]>(`/api/v1/athletes/${a.id}/workouts?days=14`)
@@ -38,162 +90,369 @@ export function Athletes() {
     void refresh().catch((e) => setError((e as Error).message));
   }, []);
 
-  async function create() {
-    try {
-      await api.post("/api/v1/athletes", { real_name: realName, alias, coach_notes: notes });
-      setRealName("");
-      setAlias("");
-      setNotes("");
-      await refresh();
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  async function openLinking(acc: AvailableAccount) {
+    setLinking(acc);
+    setTargetAthlete("");
+    const name = defaultRealName(acc);
+    setNewRealName(name);
+    setNewAlias(uniqueAlias(suggestAlias(name)));
   }
 
-  async function openLinking(a: AthleteRow) {
-    setLinking(a);
-    const sources = JSON.parse(a.linked || "[]") as { source: string }[];
-    const bySource: Record<string, { id: string; label: string }[]> = {};
-    const conns = await api.get<{ id: string; source: string }[]>("/api/v1/connections");
-    for (const c of conns) {
-      if (sources.some((s) => s.source === c.source)) continue;
-      try {
-        bySource[c.source] = await api.get<{ id: string; label: string }[]>(
-          `/api/v1/connections/${c.id}/accounts`,
-        );
-      } catch {
-        /* connexion non testée / compte absent */
-      }
-    }
-    setAccountsBySource(bySource);
-  }
-
-  async function link(source: string, accountId: string) {
+  async function doLink() {
     if (!linking) return;
+    const accountId = linking.id;
     try {
-      await api.post(`/api/v1/athletes/${linking.id}/links`, { source, platform_account_id: accountId });
-      setPending((p) => ({ ...p, [source]: "" }));
+      let target: { id: string } | null = null;
+      if (targetAthlete === "__new__") {
+        if (!newRealName || !newAlias) throw new Error("Nom réel et pseudo requis pour créer l'athlète.");
+        if (athletes.some((a) => a.alias.toLowerCase() === newAlias.trim().toLowerCase())) {
+          throw new Error("Ce pseudo IA est déjà utilisé par une autre fiche du référentiel.");
+        }
+        const created = await api.post<{ id: string }>("/api/v1/athletes", { real_name: newRealName, alias: newAlias });
+        target = { id: created.id };
+      } else if (targetAthlete) {
+        target = { id: targetAthlete };
+      }
+      if (!target) throw new Error("Sélectionnez un athlète (ou créez-en un nouveau).");
+      setPending((p) => ({ ...p, [accountId]: "…" }));
+      await api.post(`/api/v1/athletes/${target.id}/links`, { source: linking.source, platform_account_id: accountId });
+      setLinking(null);
+      setTargetAthlete("");
+      setNewRealName("");
+      setNewAlias("");
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPending((p) => {
+        const n = { ...p };
+        delete n[accountId];
+        return n;
+      });
+    }
+  }
+
+  /**
+   * Valeur par défaut du « Nom réel » : le nom que la plateforme renvoie
+   * pour le compte découvert, sans les décorations d'affichage que le
+   * connecteur y appose (« (compte personnel) » / « (API fermée) ») — la
+   * fiche stocke le vrai nom de la personne (le champ reste éditiable).
+   */
+  const defaultRealName = (acc: AvailableAccount) =>
+    acc.external_name.replace(/\s*\((compte personnel|API fermée)\)\s*$/, "");
+
+  /**
+   * Rend l'alias proposé UNIQUE dans le référentiel (insensible à la casse) :
+   * si le mot-code est déjà pris, on ajoute `_2`, `_3`, … jusqu'à une case
+   * libre. La vérité finale est à l'API (refus `409`).
+   */
+  function uniqueAlias(base: string): string {
+    const taken = new Set(athletes.map((a) => a.alias.toLowerCase()));
+    let cand = base;
+    let n = 2;
+    while (taken.has(cand.toLowerCase())) {
+      cand = `${base}_${n}`;
+      n += 1;
+      if (n > 99) break;
+    }
+    return cand;
+  }
+
+  const linkedOf = (a: AthleteRow) => JSON.parse(a.linked || "[]") as { source: string }[];
+  const accountsOf = (a: AthleteRow) => JSON.parse(a.linked_accounts || "[]") as LinkedAccount[];
+
+  async function doDelete() {
+    if (!confirmDelete) return;
+    const id = confirmDelete.id;
+    setConfirmDelete(null);
+    try {
+      // Suppression LOCALE HALex : la fiche ATH-XXX + ses liaisons (cascade).
+      // Aucune écriture vers Nolio / TrainHeroic : les données de la plateforme
+      // restent intacts.
+      await api.del(`/api/v1/athletes/${id}`);
       await refresh();
     } catch (e) {
       setError((e as Error).message);
     }
   }
+
+  const filtered = athletes.filter((a) => {
+    const linked = linkedOf(a);
+    const n = linked.length;
+    if (mode === "linked" && n === 0) return false;
+    if (mode === "unlinked" && n > 0) return false;
+    if (sourceFilter !== "all" && !linked.some((s) => s.source === sourceFilter)) return false;
+    if (countFilter === "1" && n !== 1) return false;
+    if (countFilter === "2" && n !== 2) return false;
+    if (countFilter === "3+" && n < 3) return false;
+    return true;
+  });
+
+  const bySource: Record<string, AvailableAccount[]> = {};
+  for (const acc of available) (bySource[acc.source] ??= []).push(acc);
 
   return (
     <div>
       <Section index="02" title="Référentiel des athlètes" subtitle="Pseudonymisation ATH-XXX + liaison multi-comptes">
-        <div className="grid md:grid-cols-3 gap-4">
-          <Panel className="rise rise-1 md:row-span-1">
-            <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint mb-3">
-              Nouvelle fiche athlète
+        {/* 1) Comptes découverts, non liés — en premier */}
+        <Panel className="rise rise-1 mb-4">
+          <div className="flex items-baseline gap-3 mb-3">
+            <span className="font-mono text-xs text-signal">A</span>
+            <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-dim">
+              Comptes découverts dans les plateformes — non liés
             </p>
-            <div className="space-y-3">
-              <Field label="Nom réel (UI privée uniquement)">
-                <input className={inputClass} value={realName} onChange={(e) => setRealName(e.target.value)} />
-              </Field>
-              <Field label="Pseudo IA (ex. Faucon)">
-                <input className={inputClass} value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="Faucon" />
-              </Field>
-              <Field label="Notes privées coach (jamais transmises au MCP)">
-                <textarea className={inputClass} rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
-              </Field>
-              <Btn onClick={() => void create()} disabled={!realName || !alias} type="submit">
-                Créer la fiche (ATH-XXX auto)
-              </Btn>
-            </div>
-          </Panel>
-
-          <div className="md:col-span-2 space-y-3">
-            {athletes.map((a) => {
-              const linked = JSON.parse(a.linked || "[]") as { source: string }[];
-              return (
-                <Panel key={a.id} className="rise rise-2">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="flex items-baseline gap-4">
-                      <span className="font-display text-lg font-black tracking-tight">{a.alias}</span>
-                      <span className="font-mono text-xs text-signal">{a.opaque_code}</span>
-                      <span className="text-paper-faint text-sm">
-                        <Redacted text={a.real_name} />
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      {linked.length === 0 && (
-                        <span className="font-mono text-[10px] text-paper-faint tracking-[0.15em] uppercase">
-                          Aucun compte lié
-                        </span>
-                      )}
-                      {linked.map((s) => (
-                        <span key={s.source} className="font-mono text-[10px] tracking-[0.15em] uppercase text-paper-dim">
-                          {s.source}
-                        </span>
-                      ))}
-                      <Btn kind="ghost" onClick={() => void openLinking(a)}>
-                        Lier un compte
-                      </Btn>
-                    </div>
-                  </div>
-                  <div className="mt-4 border-t hairline pt-3">
-                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint mb-2">
-                      Séances récentes (14 j) — par source
-                    </p>
-                    {workouts[a.id]?.length ? (
-                      <ul className="grid sm:grid-cols-2 gap-x-6">
-                        {workouts[a.id]?.slice(0, 8).map((w, i) => (
-                          <li key={i} className="flex gap-3 font-mono text-xs text-paper-dim">
-                            <span className="text-paper-faint w-16 shrink-0">{w.date}</span>
-                            <span className="w-14 shrink-0 text-signal">{w.source}</span>
-                            <span className="truncate">{w.title}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="font-mono text-xs text-paper-faint">
-                        Aucune séance synchronisée sur 14 j (lien de comptes + synchro requis).
-                      </p>
-                    )}
-                  </div>
-                </Panel>
-              );
-            })}
+            {available.length > 0 && (
+              <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">{available.length}</span>
+            )}
           </div>
-        </div>
-      </Section>
-
-      {linking && (
-        <Modal title={`Liaison de comptes — ${linking.opaque_code}`} onClose={() => setLinking(null)}>
-          <p className="font-mono text-xs text-paper-dim mb-4">
-            Rattache un compte de plateforme au pseudonyme. La provenance (`source`) est conservée
-            sur chaque séance — jamais d'unification en blob indifférenciable.
-          </p>
-          {Object.entries(accountsBySource).length === 0 ? (
+          {available.length === 0 ? (
             <p className="font-mono text-xs text-paper-faint">
-              Aucun compte disponible : connectez d'abord une plateforme et synchronisez.
+              Aucun compte non lié. Synchronisez une plateforme pour découvrir les personnes à rattacher.
             </p>
           ) : (
-            Object.entries(accountsBySource).map(([source, list]) => (
-              <div key={source} className="mb-4">
+            Object.entries(bySource).map(([source, list]) => (
+              <div key={source} className="mb-4 last:mb-0">
                 <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-signal mb-2">{source}</p>
-                {list.map((acc) => {
-                  const isPending = pending[source] === acc.id;
-                  return (
-                    <div key={acc.id} className="flex items-center justify-between gap-3 mb-2">
-                      <span className="font-mono text-sm text-paper-dim">{acc.label}</span>
-                      {isPending ? (
-                        <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">lié</span>
-                      ) : (
-                        <Btn kind="ghost" onClick={() => void link(source, acc.id)}>
-                          Lier à {linking.opaque_code}
-                        </Btn>
-                      )}
-                    </div>
-                  );
-                })}
+                <ul className="grid sm:grid-cols-2 gap-x-6">
+                  {list.map((acc) => {
+                    const isPending = pending[acc.id] !== undefined;
+                    return (
+                      <li key={acc.id} className="flex items-center justify-between gap-3 mb-2">
+                        <span className="font-mono text-xs text-paper-dim truncate">
+                          {acc.external_name}
+                          <span className="text-paper-faint"> · {acc.connection_label}</span>
+                        </span>
+                        {isPending ? (
+                          <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">liaison…</span>
+                        ) : (
+                          <Btn kind="ghost" onClick={() => void openLinking(acc)}>
+                            Lier…
+                          </Btn>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
             ))
           )}
+        </Panel>
+
+        <div>
+            {/* Barre de filtres */}
+            <Panel>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+                <FilterGroup label="Statut">
+                  <FilterTab active={mode === "all"} onClick={() => setMode("all")}>Tous</FilterTab>
+                  <FilterTab active={mode === "linked"} onClick={() => setMode("linked")}>Liés</FilterTab>
+                  <FilterTab active={mode === "unlinked"} onClick={() => setMode("unlinked")}>Non liés</FilterTab>
+                </FilterGroup>
+                <FilterGroup label="Plateforme">
+                  <FilterTab active={sourceFilter === "all"} onClick={() => setSourceFilter("all")}>Toutes</FilterTab>
+                  <FilterTab active={sourceFilter === "nolio"} onClick={() => setSourceFilter("nolio")}>Nolio</FilterTab>
+                  <FilterTab active={sourceFilter === "trainheroic"} onClick={() => setSourceFilter("trainheroic")}>TrainHeroic</FilterTab>
+                </FilterGroup>
+                <FilterGroup label="Nb de plateformes">
+                  <FilterTab active={countFilter === "any"} onClick={() => setCountFilter("any")}>Toutes</FilterTab>
+                  <FilterTab active={countFilter === "1"} onClick={() => setCountFilter("1")}>1</FilterTab>
+                  <FilterTab active={countFilter === "2"} onClick={() => setCountFilter("2")}>2</FilterTab>
+                  <FilterTab active={countFilter === "3+"} onClick={() => setCountFilter("3+")}>3+</FilterTab>
+                </FilterGroup>
+              </div>
+            </Panel>
+
+            {filtered.length === 0 ? (
+              <Panel>
+                <p className="font-mono text-xs text-paper-faint py-4">Aucun athlète ne correspond aux filtres.</p>
+              </Panel>
+            ) : (
+              filtered.map((a) => {
+                const linked = linkedOf(a);
+                const linkedAccounts = accountsOf(a);
+                return (
+                  <Panel key={a.id} className="rise rise-2">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-baseline gap-4">
+                        <span className="font-display text-lg font-black tracking-tight">{a.alias}</span>
+                        <span className="font-mono text-xs text-signal">{a.opaque_code}</span>
+                        <span className="text-paper-faint text-sm">
+                          <Redacted text={a.real_name} />
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => setConfirmDelete(a)}
+                        className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                      >
+                        Supprimer
+                      </button>
+                    </div>
+
+                    {linked.length === 0 ? (
+                      <p className="mt-4 font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint">
+                        Aucun compte lié
+                      </p>
+                    ) : (
+                      <div className="mt-4 space-y-2">
+                        {linked.map((s) => {
+                          const acc = linkedAccounts.find((x) => x.source === s.source);
+                          return (
+                            <div key={s.source} className="border hairline px-3 py-2">
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
+                                  {s.source}
+                                </span>
+                                {acc?.public_url ? (
+                                  <a
+                                    href={acc.public_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="font-mono text-[10px] text-exposed underline-offset-2 hover:underline"
+                                  >
+                                    page publique ↗
+                                  </a>
+                                ) : (
+                                  <span className="font-mono text-[10px] text-paper-faint">aucune page publique</span>
+                                )}
+                              </div>
+                              <p className="font-mono text-sm text-paper mt-1">{acc?.name ?? "Compte"}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="mt-4 border-t hairline pt-3">
+                      <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint mb-2">
+                        Séances récentes (14 j) — par source
+                      </p>
+                      {workouts[a.id]?.length ? (
+                        <ul className="grid sm:grid-cols-2 gap-x-6">
+                          {workouts[a.id]?.slice(0, 8).map((w, i) => (
+                            <li key={i} className="flex gap-3 font-mono text-xs text-paper-dim">
+                              <span className="text-paper-faint w-16 shrink-0">{w.date}</span>
+                              <span className="w-20 shrink-0 text-signal">{w.source}</span>
+                              <span className="truncate">{w.title}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="font-mono text-xs text-paper-faint">
+                          Aucune séance synchronisée sur 14 j (lien de comptes + synchro requis).
+                        </p>
+                      )}
+                    </div>
+                  </Panel>
+                );
+              })
+            )}
+        </div>
+      </Section>
+
+      {/* Modale de liaison d'un compte découvert */}
+      {linking && (
+        <Modal title={`Lier ${linking.external_name} — ${linking.source}`} onClose={() => setLinking(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4">
+            Rattache ce compte de plateforme à un identifiant opaque. La provenance
+            <span className="text-signal"> ({linking.source})</span> est conservée sur chaque séance.
+          </p>
+          <Field label="Fiche cible">
+            <select className={inputClass} value={targetAthlete} onChange={(e) => setTargetAthlete(e.target.value)}>
+              <option value="">— Choisir —</option>
+              {athletes.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.opaque_code} · {a.alias}
+                </option>
+              ))}
+              <option value="__new__">+ Nouvel athlète (créé à partir de ce compte)…</option>
+            </select>
+          </Field>
+          {(() => {
+            const targetRow = athletes.find((a) => a.id === targetAthlete);
+            if (!targetRow) return null;
+            const targetLinked = linkedOf(targetRow);
+            return (
+              <p className="mt-2 font-mono text-[10px] leading-relaxed text-paper-dim">
+                {targetLinked.length === 0
+                  ? "Cette fiche n'a aucun compte lié pour l'instant."
+                  : `Cette fiche a déjà : ${targetLinked.map((s) => s.source).join(", ")}. ` +
+                    (targetLinked.some((s) => s.source === linking.source)
+                      ? "Le compte découvert sera ajouté à la même source."
+                      : "Le compte découvert sera la 1ʳᵉ source de ce type sur la fiche.")}
+              </p>
+            );
+          })()}
+          {targetAthlete === "__new__" && (
+            <div className="mt-3 space-y-3">
+              <Field
+                label="Nom réel (UI privée uniquement)"
+                hint="Pré-rempli d'office depuis la plateforme — modifiable."
+              >
+                <input className={inputClass} value={newRealName} onChange={(e) => setNewRealName(e.target.value)} />
+              </Field>
+              <Field
+                label="Pseudo IA"
+                hint="Auto-rempli : initiales du nom réel + mot-code — modifiable, unique dans le référentiel."
+              >
+                <input className={inputClass} value={newAlias} onChange={(e) => setNewAlias(e.target.value)} placeholder="ex. jpc_faucon" />
+              </Field>
+            </div>
+          )}
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setLinking(null)}>Annuler</Btn>
+            <Btn onClick={() => void doLink()} disabled={targetAthlete === ""}>
+              Lier le compte
+            </Btn>
+          </div>
         </Modal>
       )}
+
+      {/* Modale de suppression d'une fiche du référentiel */}
+      {confirmDelete && (
+        <Modal title="Supprimer la fiche" onClose={() => setConfirmDelete(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-3">
+            Supprimer la fiche <span className="text-paper">{confirmDelete.alias}</span> ({confirmDelete.opaque_code}) ?
+          </p>
+          <p className="text-signal font-mono text-xs leading-relaxed mb-5">
+            Suppression <span className="text-paper">locale HALex uniquement</span> : la fiche et ses
+            liaisons de comptes sont retirées de la base. Les données Nolio / TrainHeroic
+            ne sont <span className="text-paper">PAS</span> touchées (aucune suppression côté plateforme).
+          </p>
+          <div className="flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setConfirmDelete(null)}>
+              Annuler
+            </Btn>
+            <Btn kind="danger" onClick={() => void doDelete()}>
+              Supprimer la fiche
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
       {error && <p className="max-w-6xl mx-auto px-6 font-mono text-xs text-signal">{error}</p>}
     </div>
+  );
+}
+
+function FilterGroup({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{label}</span>
+      <div className="flex border hairline">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function FilterTab({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      className={
+        "font-mono text-[10px] tracking-[0.12em] uppercase px-3 py-1 transition-colors " +
+        (active ? "text-ink-950 bg-signal" : "text-paper-dim hover:text-paper")
+      }
+    >
+      {children}
+    </button>
   );
 }

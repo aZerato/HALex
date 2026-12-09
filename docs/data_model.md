@@ -43,6 +43,7 @@
 * `connection_id` — FK → `platform_connections.id` (ON DELETE CASCADE)
 * `external_id` — TEXT — identifiant externe brut (Zone 1, jamais exposé)
 * `external_name` — TEXT — nom brut retourné par la plateforme (Zone 1)
+* `public_url` — TEXT NULL — page publique du compte s'il existe (ex. profil partageable). `NULL` quand la plateforme n'en expose pas (Nolio API v2). Colonne ajoutée par `ALTER TABLE` idempotent (`ensureColumn`) car `CREATE TABLE IF NOT EXISTS` ne retouche pas les bases existantes.
 * `source` — TEXT
 * `last_synced_at` — INTEGER
 

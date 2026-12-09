@@ -5,7 +5,7 @@
  * données — indispensable aux tests et au démo local.
  */
 
-import type { RawMetric, RawWorkout } from "./contract.js";
+import type { PlanInput, PlanResult, RawMetric, RawWorkout } from "./contract.js";
 
 function hashSeed(input: string): number {
   let h = 0x811c9dc5;
@@ -137,4 +137,25 @@ export function mockMetrics(opts: MockWindow): RawMetric[] {
     }
   }
   return out;
+}
+
+export interface MockPlanWindow {
+  source: string;
+  account: string;
+  plan: PlanInput;
+}
+
+/** Planification simulée : déterministe (id dérivé de la graine). */
+export function mockPlan(opts: MockPlanWindow): PlanResult {
+  const { source, account, plan } = opts;
+  const seed = hashSeed("plan:" + source + ":" + account + ":" + plan.date + ":" + plan.name + ":" + plan.sportName);
+  const rand = mulberry32(seed);
+  const suffix = Math.floor(rand() * 9000 + 1000);
+  return {
+    ok: true,
+    externalEventId: `${source}-plan-${suffix}`,
+    date: plan.date,
+    name: plan.name,
+    message: `Séance planifiée (${source}) pour le ${plan.date}.`,
+  };
 }

@@ -4,6 +4,7 @@ import { openDb } from "./db/client.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
 import { createHalexMcpServer } from "./mcp/server.js";
+import { Planner } from "./planner.js";
 
 /**
  * Point d'entrée dédié MCP STDIO (lancement local par Claude Desktop /
@@ -19,10 +20,11 @@ async function main(): Promise<void> {
   const policy = new PolicyService(db);
   policy.seedGlobalDefaults();
   const filter = new PrivacyFilter(db, policy);
-  const server = createHalexMcpServer(filter);
+  const planner = new Planner(db, config.masterKey);
+  const server = createHalexMcpServer(filter, planner);
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error("[halex] Serveur MCP prêt sur STDIO (outils de lecture seule).");
+  console.error("[halex] Serveur MCP prêt sur STDIO (lecture + planification documentée).");
 }
 
 main().catch((e) => {

@@ -54,6 +54,7 @@ function applySchema(raw: Database.Database): void {
       connection_id TEXT NOT NULL REFERENCES platform_connections(id) ON DELETE CASCADE,
       external_id TEXT NOT NULL,
       external_name TEXT NOT NULL,
+      public_url TEXT,
       source TEXT NOT NULL,
       last_synced_at INTEGER
     );
@@ -109,6 +110,26 @@ function applySchema(raw: Database.Database): void {
     CREATE UNIQUE INDEX IF NOT EXISTS uq_policy_scope_source_field
       ON field_exposure_policies(scope, athlete_id, source, field_key);
   `);
+
+  // HALex v3 n'a pas de moteur de migrations : les tables existantes ne sont
+  // pas retouchées par `CREATE TABLE IF NOT EXISTS`. On garantit les colonnes
+  // ajoutées a posteriori par `ALTER TABLE` idempotent.
+  ensureColumn(raw, "platform_accounts", "public_url", "TEXT");
+
+  // Invariant : une surcharge « athlete » est toujours rattachée à un
+  // athlète. Nettoie les orphelines (`athlete_id IS NULL` dans le scope
+  // athlète) qu'une ancienne latence client (POST /privacy sans `athlete_id`,
+  // écarté en silence par le parse Zod) a pu créer — sans effet sur les
+  // surcharges réelles.
+  raw.exec(`DELETE FROM field_exposure_policies WHERE scope = 'athlete' AND athlete_id IS NULL`);
+}
+
+/** Ajoute `column` à `table` si elle n'existe pas (idempotent). */
+function ensureColumn(raw: Database.Database, table: string, column: string, def: string): void {
+  const cols = raw.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === column)) {
+    raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+  }
 }
 
 export { schema };

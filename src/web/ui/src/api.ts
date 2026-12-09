@@ -10,9 +10,13 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // `content-type: application/json` UNIQUEMENT s'il y a un corps : un corps
+  // vide + content-type fait échouer le parseur Fastify (400
+  // FST_ERR_CTP_EMPTY_JSON_BODY), notamment sur les DELETE.
+  const hasBody = typeof init?.body === "string";
   const res = await fetch(path, {
-    headers: { "content-type": "application/json" },
     ...init,
+    headers: hasBody ? { "content-type": "application/json" } : {},
   });
   if (!res.ok) {
     let message = `Erreur ${res.status}`;
@@ -59,6 +63,7 @@ export type AthleteRow = {
   opaque_code: string;
   coach_notes: string | null;
   linked: string; // JSON string [{source}]
+  linked_accounts: string; // JSON string [{source, name, public_url}]
 };
 
 export type FieldState = {

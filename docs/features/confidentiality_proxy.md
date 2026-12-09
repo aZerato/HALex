@@ -12,6 +12,16 @@ Un connecteur est *déclaratif* et implémente :
 * `listAccounts(creds)` — comptes/athlètes visibles pour la liaison.
 * `fetchWorkouts(creds, account, window)` — séances brutes (Zone 1).
 * `fetchMetrics(creds, account, window)` — métriques brutes (Zone 1).
+* `planWorkout?(creds, account, plan)` — **écriture optionnelle** :
+  planifier une séance sur la plateforme. C'est l'**unique écriture** du
+  système, et elle n'est atteignable que depuis l'outil MCP
+  `halex_plan_workout` (exception documentée — voir `mcp.md` §3.5) ou la
+  synthèse du `Planner` (`src/planner.ts`). Le `Planner` résout l'opaque
+  `ATH-XXX` vers les comptes **liés** (Zone 1), déchiffre les credentials
+  (Zone 1) et ne remonte en Zone 2 que l'opaque + le pseudo + le
+  récapitulatif de la demande : jamais d'identifiant externe, jamais de
+  nom réel. Un connecteur sans implémentation renvoie un motif de refus
+  explicite (ex. TrainHeroic, API publique en lecture seule).
 
 **Registre extensible** (`src/connectors/registry.ts`) : ajouter une source =
 créer `src/connectors/<source>/connector.ts` et l'enregistrer — aucun autre
@@ -20,6 +30,43 @@ point d'entrée à modifier.
 **Mode brouillon** (`HALEX_MOCK_CONNECTORS=true` ou `base_url = mock://…`) :
 fixtures déterministes (graine = hash de l'identifiant du compte, voir
 `src/connectors/mock.ts`), zéro réseau — développement et tests sans comptes.
+
+### 2bis. Nolio — API v2 (réelle)
+* **Base & normalisation :** `base_url` acceptée telle quelle — racine
+  d'hôte (`https://www.nolio.io`) ou préfixe complet
+  (`https://www.nolio.io/api/v2[/]`) ; un **champ vide** (le formulaire UI
+  envoie `""`) retombe sur l'URL de référence
+  (`https://www.nolio.io/api/v2`). Le connecteur produit toujours
+  `<host>/api/v2<chemin>`. Les routes exigent la **barre finale**.
+* **Auth :** Personal Access Token (`nolio_sk_…`) en
+  `Authorization: Bearer <PAT>` (pas de client_id/secret OAuth — l'API
+  refuse le flux OAuth par `403 pat_required`).
+* **Routes lues :** `GET /me/` (identité du coach), `GET /me/athletes/`
+  (athlètes coachés, drapeau `has_api_access`), `GET /real/trainings/`
+  (paramètre `?athlete=usr_…` pour un athlète géré, **omis** pour le compte
+  propre), `GET /metrics/items/` + `GET /metrics/values/` (valeurs
+  quotidiennes), `GET /sports/` (catalogue global, pour résoudre le
+  `sport: spt_…` à l'écriture).
+* **Écriture :** `POST /planned/trainings/` — corps
+  `PlannedTrainingCreateRequest` : `name`, `date_start` (YYYY-MM-DD),
+  `sport` (`spt_…`), `athletes: [usr_…]` (jamais `?athlete=` sur un
+  create), `duration:{value,unit:min|h}`, `distance:{value,unit:km}`,
+  `time` (HH:MM), `rpe` (0-10), `description`. Le compte propre n'est nommé
+  par aucune liste. Réponse `201 {id: ptrn_…}`.
+* **Pagination :** keyset — `limit` (max 100) + `starting_after` (id de la
+  dernière ligne) + `has_more` ; le connecteur parcourt toutes les pages
+  (plafond 50).
+* **Enveloppe d'erreur :** `{"error":{code,message}}` (codes
+  `permission_denied`, `missing_scope`, `athlete_api_access_denied`,
+  `coach_access_not_granted`, `team_scope_forbidden`, `bad_request`,
+  `validation_error`, `throttled`, `pat_required`, `wrong_api_version`) —
+  reformulée en message lisible, **sans jamais propager de secret**.
+* **Quotas :** 2 500 ops/h, 8 000/j ; un `429 throttled` est retenté en
+  honorant `Retry-After` (2 retents, attente plafonnée à 60 s).
+* **Métriques :** chaque `item` (`mti_…`) est résolu vers une **clé
+  canonique du manifeste** (`hrv_rmssd`, `resting_hr`, `sleep_quality`,
+  `fatigue`, `body_weight`, `rpe`) par nom/clé ; un item inconnu est
+  écarté (confidentialité par défaut : jamais de clé inattendue exposée).
 
 ---
 
@@ -58,17 +105,41 @@ fixtures déterministes (graine = hash de l'identifiant du compte, voir
   économiser le contexte LLM, même si `workouts.detail` est exposé.
 * `workouts.comments` et `metrics.*` ne franchissent que si la politique
   effective (surcharge athlète → global) l'autorise.
+* Prévisualisation métriques — le vide renvoyé distingue **deux causes** :
+  - **aucune valeur synchronisée** pour l'athlète (souvent : synchro à lancer
+    après la liaison du compte) → message « Aucune métrique synchronisée …
+    lancez une synchronisation » (le masquage n'est pas invoqué, ce serait
+    trompeur) ;
+  - des valeurs **synchronisées** mais aucune autorisée par la politique →
+    message « masquées par la politique (masquage par défaut, Loi 25) ».
 
 ## 5. Surface API Privée (Zone 1 — `127.0.0.1` uniquement)
 * `GET/POST /api/v1/connections` — créer (chiffré) / lister les connexions
   (les credentials reviennent masqués `••••`).
 * `POST /api/v1/connections/:id/test|sync` — tester la connexion /
-  synchroniser.
+  synchroniser. Les deux renvoient `{ ok: false, error }` (HTTP 200) en cas
+  d'échec — jamais un 500 opaque : le message lisible (réseau, auth, quota)
+  remonte à l'UI.
+* `DELETE /api/v1/connections/:id` — supprimer une connexion : cascade
+  SQLite (`ON DELETE CASCADE`) qui vide ses comptes, liens, séances et
+  métriques ; l'UI propose une modale de confirmation.
+* `GET /api/v1/links/available` — comptes **découverts mais non liés** à
+  aucun `ATH-XXX` (porte d'entrée de la liaison ; alimente l'écran
+  référentiel, « comptes trouvés » en premier).
 * `GET /api/v1/connections/:id/accounts` — comptes **synchronisés** (IDs
   internes + libellé) pour la liaison.
 * `GET/POST /api/v1/athletes` — référentiel privé (nom réel + `ATH-XXX` auto).
 * `POST /api/v1/athletes/:id/links` — rattacher un compte synchronisé.
 * `GET/POST /api/v1/privacy` — lire / changer la politique
-  (`scope=global|athlete`).
+  (`scope=global|athlete`). En lecture, `scope=athlete` renvoie l'état
+  **effectif de TOUS les champs** de toutes les sources (la surcharge
+  athlète l'emporte s'il y en a une, sinon le défaut global — jamais une
+  liste partielle), avec `effectiveScope` qui indique la provenance
+  (« athlete » = surcharge explicite, « global » = hérité). En écriture,
+  `scope=athlete` **exige** `athlete_id` (refus `409`/`400` sinon) : une
+  surcharge sans athlète serait une ligne orpheline (`athlete_id NULL`) que
+  la lecture ignorerait silencieusement — le serveur refuse donc de bruyant.
+  L'interrupteur est bidirectionnel : exposer **et** re-masquer une surcharge
+  persiste l'état (le passage `OFF` ne demande pas d'acquittement).
 * `GET /api/v1/preview` — prévisualisation exacte du payload anonymisé
   retourné par le MCP (même pare-feu).

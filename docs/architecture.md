@@ -36,6 +36,16 @@
                                 │
                                 ▼
                [ Claude / Hermes Agent / LLM Local ]
+                                 │
+        ┌─────────────────────────────────────────────────────────┐
+        │ Écriture documentée (unique) : halex_plan_workout        │
+        │   LLM → Zone 2 (opaque + demande) → Zone 1 : Planner     │
+        │   résout ATH-XXX → comptes liés + déchiffre (Zone 1)    │
+        │   → plateforme (Nolio POST /planned/trainings/).         │
+        │   Réponse : opaque + récapitulatif, jamais d'ID externe │
+        │   ni de nom réel. Les autres écritures restent hors MCP  │
+        │   (UI Coach / API privée 127.0.0.1).                    │
+        └─────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -65,6 +75,7 @@ halex/
 ├── src/
 │   ├── index.ts                      # Point d'entrée principal (App Web/API + MCP HTTP optionnel)
 │   ├── app.ts                        # Assemblage Fastify : UI statique + API privées + /mcp
+│   ├── planner.ts                    # Planification : résolution opaque→comptes liés (écriture, Zone 1)
 │   ├── mcp-stdio.ts                  # Point d'entrée dédié MCP STDIO (stdout strictement JSON-RPC)
 │   ├── config.ts                     # Chargement & validation Zod (.env, HALEX_MASTER_KEY)
 │   ├── config-loader.ts              # Accès paresseux au config partagé
@@ -85,19 +96,22 @@ halex/
 │   │   ├── policy-service.ts         # Règles globales et par athlète + audit Loi 25
 │   │   └── filter.ts                 # Pare-feu : pseudonymisation + allowlist avant Zone 2
 │   ├── mcp/
-│   │   ├── server.ts                 # Définition des outils MCP (lecture seule, Zone 2)
+│   │   ├── server.ts                 # Définition des outils MCP (lecture + planification documentée)
 │   │   ├── format.ts                 # Réponses MCP (texte JSON / erreurs)
 │   │   └── tools/
 │   │       ├── athletes.ts            # halex_list_athletes
 │   │       ├── workouts.ts            # halex_get_workouts (par source, summaryOnly)
-│   │       └── metrics.ts             # halex_get_metrics + halex_get_privacy_manifest
+│   │       ├── metrics.ts             # halex_get_metrics + halex_get_privacy_manifest
+│   │       └── plans.ts               # halex_plan_workout (seule écriture, exception documentée)
 │   └── web/
 │       └── ui/                       # Application Coach (React + Vite + Tailwind)
 ├── tests/
 │   ├── vault.test.ts                 # AES-256-GCM : roundtrip, IV, refus clé erronée
 │   ├── privacy-filter.test.ts        # Tests stricts anti-fuite PII / GPS / champs masqués
 │   ├── connectors.test.ts            # Tests de normalisation par connecteur
-│   └── sync.test.ts                  # Pipeline synchro complet (mock) + idempotence
+│   ├── sync.test.ts                  # Pipeline synchro complet (mock) + idempotence
+│   └── nolio-v2.test.ts              # Intégration API v2 réelle (émulation HTTP locale 127.0.0.1)
+├── e2e-e2e.ts                        # E2E bout-en-bout (mock) : UI, liaison, MCP plan, cascade suppression
 ├── .env.example
 ├── package.json
 └── tsconfig.json

@@ -101,22 +101,23 @@ export class SyncOrchestrator {
     };
   }
 
-  private upsertAccount(connectionId: string, source: string, acc: { externalId: string; externalName: string }): void {
+  private upsertAccount(connectionId: string, source: string, acc: { externalId: string; externalName: string; publicUrl?: string }): void {
     const raw = this.db.raw;
     const existing = raw
       .prepare("SELECT id FROM platform_accounts WHERE connection_id = ? AND external_id = ?")
       .get(connectionId, acc.externalId) as { id: string } | undefined;
+    const publicUrl = acc.publicUrl ?? null;
     if (existing) {
       raw
-        .prepare("UPDATE platform_accounts SET external_name = ?, last_synced_at = ? WHERE id = ?")
-        .run(acc.externalName, Date.now(), existing.id);
+        .prepare("UPDATE platform_accounts SET external_name = ?, public_url = ?, last_synced_at = ? WHERE id = ?")
+        .run(acc.externalName, publicUrl, Date.now(), existing.id);
     } else {
       raw
         .prepare(
-          `INSERT INTO platform_accounts (id, connection_id, external_id, external_name, source, last_synced_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO platform_accounts (id, connection_id, external_id, external_name, public_url, source, last_synced_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(randomUUID(), connectionId, acc.externalId, acc.externalName, source, Date.now());
+        .run(randomUUID(), connectionId, acc.externalId, acc.externalName, publicUrl, source, Date.now());
     }
   }
 

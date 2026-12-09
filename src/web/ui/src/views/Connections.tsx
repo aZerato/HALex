@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type ConnectionRow, type ConnectorInfo } from "../api.js";
-import { Btn, Field, Masked, Panel, Section, Status, inputClass } from "../ui.js";
+import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from "../ui.js";
 
 /**
  * Écran 1 — Connexions plateformes.
@@ -16,6 +16,7 @@ export function Connections() {
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<ConnectionRow | null>(null);
 
   async function refresh() {
     try {
@@ -78,17 +79,41 @@ export function Connections() {
     setBusy("sync:" + id);
     setResult((r) => ({ ...r, [id]: "Synchronisation…" }));
     try {
-      const r = await api.post<{ source: string; accounts: number; workouts: number; metrics: number }>(
+      const r = await api.post<{ ok?: boolean; error?: string; source: string; workouts: number; metrics: number }>(
         `/api/v1/connections/${id}/sync`,
         {},
       );
-      setResult((prev) => ({
-        ...prev,
-        [id]: `Synchro OK — ${r.workouts} séances · ${r.metrics} métriques`,
-      }));
+      if (r.ok === false) {
+        setResult((prev) => ({ ...prev, [id]: r.error ?? "Échec de la synchronisation" }));
+      } else {
+        setResult((prev) => ({
+          ...prev,
+          [id]: `Synchro OK — ${r.workouts} séances · ${r.metrics} métriques`,
+        }));
+      }
       await refresh();
     } catch (e) {
       setResult((prev) => ({ ...prev, [id]: (e as Error).message }));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove() {
+    if (!confirmDelete) return;
+    const id = confirmDelete.id;
+    setConfirmDelete(null);
+    setBusy("del:" + id);
+    try {
+      await api.del(`/api/v1/connections/${id}`);
+      setResult((r) => {
+        const next = { ...r };
+        delete next[id];
+        return next;
+      });
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       setBusy(null);
     }
@@ -158,6 +183,9 @@ export function Connections() {
                     <Btn onClick={() => void sync(c.id)} disabled={busy !== null}>
                       {busy === "sync:" + c.id ? "Synchronisation…" : "Synchroniser maintenant"}
                     </Btn>
+                    <Btn kind="danger" onClick={() => setConfirmDelete(c)} disabled={busy !== null}>
+                      Supprimer
+                    </Btn>
                   </div>
                   <p className="mt-3 font-mono text-[10px] text-paper-faint tracking-[0.12em]">
                     {c.last_sync_at
@@ -185,6 +213,27 @@ export function Connections() {
           </p>
         )}
       </Section>
+
+      {confirmDelete && (
+        <Modal title="Supprimer la connexion" onClose={() => setConfirmDelete(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4">
+            Supprimer <span className="text-paper">{confirmDelete.label}</span> ({confirmDelete.source}) ?
+            <br />
+            <span className="text-signal">
+              Les comptes, séances et métriques synchronisés depuis cette connexion seront
+              également supprimés de la base locale.
+            </span>
+          </p>
+          <div className="flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setConfirmDelete(null)}>
+              Annuler
+            </Btn>
+            <Btn kind="danger" onClick={() => void remove()}>
+              Confirmer la suppression
+            </Btn>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

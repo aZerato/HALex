@@ -14,7 +14,8 @@
     "dev:ui": "vite --config src/web/ui/vite.config.ts",
     "build": "vite build --config src/web/ui/vite.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "tsx e2e-e2e.ts"
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",

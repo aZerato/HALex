@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type AthleteRow, type FieldState } from "../api.js";
+import { api, type AthleteRow, type ConnectionRow, type FieldState } from "../api.js";
 import { Btn, Modal, Panel, Section } from "../ui.js";
 
 type Category = "workouts" | "metrics" | "comments";
@@ -11,8 +11,12 @@ const CATEGORIES: { id: Category; label: string }[] = [
 
 /**
  * Écran 3 — Gouvernance des données & confidentialité.
- * Politique globale + surcharge par athlète ; masquage par défaut (Loi 25) ;
- * modale d'avertissement obligatoire ; prévisualisation live « Ce que voit l'IA ».
+ *
+ * Un bloc PAR PLATEFORME (un par source avec une clé) : pas de liste plate
+ * mélangée nolio + trainheroic. À l'intérieur de chaque bloc, les champs du
+ * manifeste de la source, groupés par catégorie. Politique globale +
+ * surcharge par athlète ; masquage par défaut (Loi 25) ; modale
+ * d'avertissement obligatoire ; prévisualisation live « Ce que voit l'IA ».
  */
 export function Privacy() {
   const [scope, setScope] = useState<"global" | "athlete">("global");
@@ -24,6 +28,10 @@ export function Privacy() {
   const [previewView, setPreviewView] = useState<"workouts" | "metrics" | "athletes" | "manifest">("workouts");
   const [error, setError] = useState("");
 
+  // Référentiel des plateformes (pour l'ordre + les libellés des blocs).
+  const [sources, setSources] = useState<{ id: string; label: string }[]>([]);
+  const [connections, setConnections] = useState<ConnectionRow[]>([]);
+
   async function refresh() {
     const url =
       scope === "global" ? "/api/v1/privacy?scope=global" : `/api/v1/privacy?scope=athlete&athlete_id=${athleteId}`;
@@ -32,10 +40,15 @@ export function Privacy() {
   }
 
   useEffect(() => {
-    api
-      .get<AthleteRow[]>("/api/v1/athletes")
-      .then((rows) => {
+    Promise.all([
+      api.get<AthleteRow[]>("/api/v1/athletes"),
+      api.get<{ id: string; label: string }[]>("/api/v1/connectors"),
+      api.get<ConnectionRow[]>("/api/v1/connections"),
+    ])
+      .then(([rows, cons, conns]) => {
         setAthletes(rows);
+        setSources(cons);
+        setConnections(conns);
         const first = rows[0];
         if (first) setAthleteId(first.id);
       })
@@ -47,18 +60,34 @@ export function Privacy() {
     void refresh().catch((e) => setError((e as Error).message));
   }, [scope, athleteId]);
 
-  const grouped = useMemo(() => {
-    const g: Record<Category, FieldState[]> = { workouts: [], metrics: [], comments: [] };
-    for (const s of states) g[s.category]?.push(s);
-    return g;
+  const bySource = useMemo(() => {
+    const m: Record<string, FieldState[]> = {};
+    for (const s of states) (m[s.source] ??= []).push(s);
+    return m;
   }, [states]);
+
+  const connCount = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const c of connections) m[c.source] = (m[c.source] ?? 0) + 1;
+    return m;
+  }, [connections]);
+
+  // Ordre stable des blocs : ordre du registre, sources inconnues en fin.
+  const orderedSources = useMemo(() => {
+    const known = sources.map((s) => s.id);
+    const unknown = Object.keys(bySource).filter((id) => !known.includes(id));
+    return [...known, ...unknown];
+  }, [sources, bySource]);
 
   async function toggle(f: FieldState, on: boolean) {
     if (on && f.classification === "sensitive_hidden_by_default") {
       setPendingModal(f);
       return;
     }
-    await apply({ scope, athleteId, source: f.source, field_key: f.fieldKey, is_exposed: on ? 1 : 0 });
+    // `athlete_id` (snake_case, comme `confirmSensitive`) : une clé camelCase
+    // serait écartée en silence par le parse Zod serveur, et l'écriture
+    // atterrit sur une ligne orpheline (athlete_id NULL) sans effet.
+    await apply({ scope, athlete_id: scope === "athlete" ? athleteId : undefined, source: f.source, field_key: f.fieldKey, is_exposed: on ? 1 : 0 });
   }
 
   async function apply(body: Record<string, unknown>) {
@@ -107,13 +136,11 @@ export function Privacy() {
 
   const previewAthlete = athletes.find((a) => a.id === athleteId);
 
+  const sourceLabel = (id: string) => sources.find((s) => s.id === id)?.label ?? id;
+
   return (
     <div>
-      <Section
-        index="03"
-        title="Gouvernance des données & confidentialité"
-        subtitle="Masquage par défaut · Loi 25"
-      >
+      <Section index="03" title="Gouvernance des données & confidentialité" subtitle="Un bloc par plateforme · Loi 25">
         <div className="flex items-center gap-3 mb-6">
           <button
             onClick={() => setScope("global")}
@@ -150,55 +177,83 @@ export function Privacy() {
 
         <div className="grid lg:grid-cols-2 gap-4">
           <div className="space-y-4">
-            {CATEGORIES.map((cat) => (
-              <Panel key={cat.id} className="rise">
-                <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-signal mb-3">
-                  {cat.label}
-                </p>
-                {grouped[cat.id].length === 0 ? (
-                  <p className="font-mono text-xs text-paper-faint">Aucun champ dans cette catégorie.</p>
-                ) : (
-                  <ul>
-                    {grouped[cat.id].map((f) => (
-                      <li key={f.source + f.fieldKey} className="flex items-center justify-between gap-3 py-2 border-b hairline last:border-0">
-                        <div>
-                          <p className="text-sm text-paper">{f.label}</p>
-                          <p className="font-mono text-[10px] text-paper-faint">
-                            {f.source} · {f.fieldKey}
-                          </p>
-                          {f.classification === "sensitive_hidden_by_default" && (
-                            <span className={"stamp stamp-in mt-1 " + (f.isExposed ? "text-exposed" : "text-warn")}>
-                              Masqué par défaut
-                            </span>
-                          )}
-                          {f.classification === "hard_blocked" && (
-                            <span className="stamp stamp-in mt-1 text-signal">Bloqué structurellement</span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-3">
-                          {f.classification !== "hard_blocked" && (
-                            <button
-                              className="toggle"
-                              role="switch"
-                              aria-checked={f.isExposed === 1}
-                              aria-label={`Exposer ${f.fieldKey}`}
-                              onClick={() => void toggle(f, f.isExposed !== 1)}
-                            />
-                          )}
-                          <span className="font-mono text-[10px] w-12 text-right">
-                            {f.isExposed ? (
-                                  <span className="text-exposed">EXPOSÉ</span>
-                                ) : (
-                                  <span className="text-paper-faint">MASQUÉ</span>
+            {orderedSources.map((src) => {
+              const fields = bySource[src] ?? [];
+              if (fields.length === 0) return null;
+              return (
+                <Panel key={src} className="rise">
+                  <div className="flex items-baseline gap-3 mb-4">
+                    <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-signal">
+                      {sourceLabel(src)}
+                    </p>
+                    {(connCount[src] ?? 0) > 0 ? (
+                      <span className="font-mono text-[10px] tracking-[0.12em] uppercase text-exposed">
+                        {connCount[src]} clé{(connCount[src] ?? 0) > 1 ? "s" : ""} active{(connCount[src] ?? 0) > 1 ? "s" : ""}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10px] tracking-[0.12em] uppercase text-warn">
+                        aucune clé
+                      </span>
+                    )}
+                  </div>
+                  {CATEGORIES.map((cat) => {
+                    const list = fields.filter((f) => f.category === cat.id);
+                    if (list.length === 0) return null;
+                    return (
+                      <div key={cat.id} className="mb-4 last:mb-0">
+                        <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim mb-2">
+                          {cat.label}
+                        </p>
+                        <ul>
+                          {list.map((f) => (
+                            <li
+                              key={f.fieldKey}
+                              className="flex items-center justify-between gap-3 py-2 border-b hairline last:border-0"
+                            >
+                              <div>
+                                <p className="text-sm text-paper">{f.label}</p>
+                                <p className="font-mono text-[10px] text-paper-faint">
+                                  {f.fieldKey}
+                                  <span className={f.effectiveScope === "athlete" ? "text-exposed" : ""}>
+                                    {f.effectiveScope === "athlete" ? " · surcharge" : " · global"}
+                                  </span>
+                                </p>
+                                {f.classification === "sensitive_hidden_by_default" && (
+                                  <span className={"stamp stamp-in mt-1 " + (f.isExposed ? "text-exposed" : "text-warn")}>
+                                    Masqué par défaut
+                                  </span>
                                 )}
-                          </span>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Panel>
-            ))}
+                                {f.classification === "hard_blocked" && (
+                                  <span className="stamp stamp-in mt-1 text-signal">Bloqué structurellement</span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3">
+                                {f.classification !== "hard_blocked" && (
+                                  <button
+                                    className="toggle"
+                                    role="switch"
+                                    aria-checked={f.isExposed === 1}
+                                    aria-label={`Exposer ${f.fieldKey} (${src})`}
+                                    onClick={() => void toggle(f, f.isExposed !== 1)}
+                                  />
+                                )}
+                                <span className="font-mono text-[10px] w-12 text-right">
+                                  {f.isExposed ? (
+                                    <span className="text-exposed">EXPOSÉ</span>
+                                  ) : (
+                                    <span className="text-paper-faint">MASQUÉ</span>
+                                  )}
+                                </span>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })}
+                </Panel>
+              );
+            })}
           </div>
 
           <Panel className="rise rise-2 h-fit lg:sticky lg:top-6">
@@ -235,8 +290,11 @@ export function Privacy() {
       {pendingModal && (
         <Modal title="Avertissement — champ sensible (Loi 25)" onClose={() => setPendingModal(null)}>
           <p className="text-sm text-paper-dim leading-relaxed">
-            Vous allez exposer le champ <span className="text-paper font-mono">{pendingModal.fieldKey}</span> (
-            {pendingModal.label}) à l'agent IA / MCP.
+            Vous allez exposer le champ{" "}
+            <span className="text-paper font-mono">
+              {pendingModal.fieldKey} — {sourceLabel(pendingModal.source)}
+            </span>{" "}
+            ({pendingModal.label}) à l'agent IA / MCP.
           </p>
           <p className="mt-3 text-sm text-paper-dim leading-relaxed">
             {pendingModal.riskNote ??

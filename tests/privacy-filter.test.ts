@@ -202,7 +202,25 @@ describe("pare-feu — métriques", () => {
     });
     const res = filter.getMetrics({ opaqueCode: "ATH-042", source: "trainheroic", days: 14 });
     expect(res.data!.metrics).toHaveLength(0);
-    expect(res.data!.maskedNote).toContain("masqués par la politique");
+    expect(res.data!.maskedNote).toContain("masquées par la politique");
+  });
+
+  it("aucune donnée synchronisée : message distinct du masquage (pas de fausse note de politique)", () => {
+    // ath-2 liée à acc-2 (aucune métrique stockée) : le message ne doit PAS
+    // invoquer « masqués par la politique » — la politique peut bien exposer,
+    // il n'y a juste aucune valeur synchronisée.
+    const raw = db.raw;
+    raw
+      .prepare("INSERT INTO athletes (id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("ath-2", "Autre Personne", "Choucas", "ATH-043", null, Date.now());
+    raw
+      .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, ?, ?, ?)")
+      .run("link-2", "ath-2", "trainheroic", "acc-2", Date.now());
+    const res = filter.getMetrics({ opaqueCode: "ATH-043", source: "trainheroic", days: 90 });
+    expect(res.ok).toBe(true);
+    expect(res.data!.metrics).toHaveLength(0);
+    expect(res.data!.maskedNote).toContain("Aucune métrique synchronisée");
+    expect(res.data!.maskedNote).not.toContain("masqués par la politique");
   });
 
   it("aucune clé inconnue ne peut fuiter (allowlist stricte)", () => {

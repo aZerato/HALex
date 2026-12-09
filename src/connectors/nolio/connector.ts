@@ -1,88 +1,217 @@
 import { z } from "zod";
-import type { FieldManifestEntry, RawMetric, RawWorkout } from "../contract.js";
+import type { FieldManifestEntry, RawMetric, RawWorkout, PlanInput, PlanResult } from "../contract.js";
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
-import { mockWorkouts, mockMetrics } from "../mock.js";
+import { mockWorkouts, mockMetrics, mockPlan } from "../mock.js";
 import { isMockMode } from "../../config-loader.js";
 
 /**
- * Connecteur Nolio.
+ * Connecteur Nolio — API v2 (https://www.nolio.io/api/v2/).
  *
- * Auth : clé API (`api_key`) + URL de base. En mode `mock://` (développement
- * local sans compte réel), aucune requête réseau n'est émise : des fixtures
- * déterministes sont produites à partir de l'identifiant du compte.
+ * Auth : Personal Access Token (`nolio_sk_…`) envoyé en `Authorization: Bearer`.
+ * Les routes exigent une barre finale ; la pagination est keyset
+ * (`limit` + `starting_after` + `has_more`). L'identité du coach est sur
+ * `/me/` ; les athlètes coachés sur `/me/athletes/`. Les lectures de séances
+ * sont sur `/real/trainings/` (paramètre `?athlete=usr_…` pour un athlète
+ * géré, omis pour le compte propre), les métriques sur `/metrics/values/`.
+ *
+ * Écriture : `POST /planned/trainings/` planifie une séance (le corps porte
+ * `athletes: [usr_…]`, jamais `?athlete=` sur un create). Le sport est un id
+ * opaque du catalogue `spt_…`, résolu via `GET /sports/`.
+ *
+ * En mode `mock://` : fixtures déterministes, zéro réseau.
  */
 
 const nolioManifest: FieldManifestEntry[] = [
-  {
-    key: "workouts.summary",
-    label: "Résumé de séance (distance / allures / durée)",
-    category: "workouts",
-    classification: "standard",
-  },
-  {
-    key: "workouts.detail",
-    label: "Détail de séance (blocs / séries)",
-    category: "workouts",
-    classification: "standard",
-  },
+  { key: "workouts.summary", label: "Résumé de séance (distance / allures / durée)", category: "workouts", classification: "standard" },
+  { key: "workouts.detail", label: "Détail de séance (blocs / séries)", category: "workouts", classification: "standard" },
   {
     key: "workouts.comments",
     label: "Commentaires libres de l'athlète",
     category: "comments",
     classification: "sensitive_hidden_by_default",
-    riskNote:
-      "Texte libre pouvant contenir des informations de santé ou d'identité (Loi 25).",
+    riskNote: "Texte libre pouvant contenir des informations de santé ou d'identité (Loi 25).",
   },
-  {
-    key: "metrics.hrv_rmssd",
-    label: "Variabilité FC (HRV RMSSD)",
-    category: "metrics",
-    classification: "sensitive_hidden_by_default",
-    riskNote: "Biométrie de récupération — donnée de santé (Loi 25).",
-  },
-  {
-    key: "metrics.resting_hr",
-    label: "FC au repos",
-    category: "metrics",
-    classification: "sensitive_hidden_by_default",
-    riskNote: "Donnée physiologique — donnée de santé (Loi 25).",
-  },
-  {
-    key: "metrics.sleep_quality",
-    label: "Qualité de sommeil",
-    category: "metrics",
-    classification: "sensitive_hidden_by_default",
-    riskNote: "Donnée physiologique — donnée de santé (Loi 25).",
-  },
-  {
-    key: "metrics.fatigue",
-    label: "Fatigue générale",
-    category: "metrics",
-    classification: "sensitive_hidden_by_default",
-    riskNote: "Donnée physiologique — donnée de santé (Loi 25).",
-  },
-  {
-    key: "metrics.rpe",
-    label: "RPE (effort perçu)",
-    category: "metrics",
-    classification: "standard",
-  },
-  {
-    key: "metrics.body_weight",
-    label: "Poids corporel",
-    category: "metrics",
-    classification: "sensitive_hidden_by_default",
-    riskNote: "Donnée physiologique — donnée de santé (Loi 25).",
-  },
+  { key: "metrics.hrv_rmssd", label: "Variabilité FC (HRV RMSSD)", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Biométrie de récupération — donnée de santé (Loi 25)." },
+  { key: "metrics.resting_hr", label: "FC au repos", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
+  { key: "metrics.sleep_quality", label: "Qualité de sommeil", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
+  { key: "metrics.fatigue", label: "Fatigue générale", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
+  { key: "metrics.rpe", label: "RPE (effort perçu)", category: "metrics", classification: "standard" },
+  { key: "metrics.body_weight", label: "Poids corporel", category: "metrics", classification: "sensitive_hidden_by_default", riskNote: "Donnée physiologique — donnée de santé (Loi 25)." },
 ];
 
-const credsSchema = z.object({
+interface NolioCreds {
+  api_key: string;
+  base_url?: string;
+}
+
+const nolioCredsSchema = z.object({
   api_key: z.string().min(1),
-  base_url: z.string().min(1).default("https://api.nolio.co"),
+  // Le formulaire UI envoie "" pour un champ laissé vide : c'est accepté,
+  // puis normalisé vers l'URL de référence (voir effectiveBase).
+  base_url: z.union([z.string().min(1), z.literal("")]).optional(),
 });
 
-function isMockBase(base: string): boolean {
-  return isMockMode() || base.startsWith("mock://");
+const DEFAULT_BASE = "https://www.nolio.io/api/v2";
+
+/** `base_url` effective : celle saisie (non vide), sinon l'URL de référence. */
+function effectiveBase(creds: NolioCreds): string {
+  const b = (creds.base_url ?? "").replace(/\/+$/, "");
+  return b.length > 0 ? b : DEFAULT_BASE;
+}
+
+function isMockBase(creds: NolioCreds): boolean {
+  return isMockMode() || effectiveBase(creds).startsWith("mock://");
+}
+
+/**
+ * URL v2 : normalise le `base_url` saisi (racine d'hôte `https://www.nolio.io`
+ * OU préfixe complet `https://www.nolio.io/api/v2[/]`), produit toujours
+ * `<host>/api/v2<chemin>` — les routes exigent la barre finale, le préfixe
+ * `/api/v2` est obligatoire.
+ */
+function urlOf(creds: NolioCreds, path: string): string {
+  const root = effectiveBase(creds);
+  const base = root.endsWith("/api/v2") ? root : root + "/api/v2";
+  return base + path;
+}
+
+/**
+ * Requête v2. Le corps d'erreur est `{"error":{code,message}}` ; on le
+ * reformule sans jamais propager de secret.
+ *
+ * Quotas Nolio (2 500 ops/h, 8 000/j) : un `429 throttled` est retenté en
+ * honorant `Retry-After` (2 retents max, attente plafonnée à 60 s).
+ */
+async function nolioFetch(creds: NolioCreds, path: string, init?: RequestInit): Promise<Response> {
+  const url = urlOf(creds, path);
+  let res: Response;
+  for (let attempt = 0; ; attempt++) {
+    res = await fetch(url, {
+      headers: {
+        authorization: `Bearer ${creds.api_key}`,
+        "content-type": "application/json",
+        accept: "application/json",
+        ...init?.headers,
+      },
+      ...init,
+    });
+    if (res.status !== 429 || attempt >= 2) break;
+    const ra = Number(res.headers.get("retry-after") ?? "");
+    const waitSec = Number.isFinite(ra) && ra > 0 ? Math.min(ra, 60) : 5;
+    await new Promise((r) => setTimeout(r, waitSec * 1000));
+  }
+  if (!res.ok) {
+    let code = "";
+    let message: string | undefined;
+    try {
+      const body = (await res.json()) as { error?: { code?: string; message?: string } };
+      if (body?.error) {
+        code = body.error.code ?? "";
+        message = body.error.message;
+      }
+    } catch {
+      /* corps d'erreur non JSON : on ne propage rien. */
+    }
+    throw new Error(`Nolio ${code || `HTTP ${res.status}`} — ${message ?? `réponse inattendue sur ${path}`}`);
+  }
+  return res;
+}
+
+interface Page<T> {
+  data: T[];
+  has_more: boolean;
+}
+
+/**
+ * Parcours complet d'une collection paginée (`limit` max 100 par page,
+ * curseur `starting_after` sur l'id de la dernière ligne).
+ */
+async function listAll<T>(
+  creds: NolioCreds,
+  path: string,
+  opts: { athlete?: string | null; from?: string; to?: string; extra?: Record<string, string> } = {},
+): Promise<T[]> {
+  const out: T[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page++) {
+    const params = new URLSearchParams();
+    params.set("limit", "100");
+    if (opts.athlete) params.set("athlete", opts.athlete);
+    if (opts.from) params.set("date_from", opts.from);
+    if (opts.to) params.set("date_to", opts.to);
+    if (cursor) params.set("starting_after", cursor);
+    for (const [k, v] of Object.entries(opts.extra ?? {})) params.set(k, v);
+    const res = await nolioFetch(creds, `${path}?${params.toString()}`);
+    const data = (await res.json()) as Page<T>;
+    out.push(...data.data);
+    if (!data.has_more || data.data.length === 0) break;
+    const last = data.data[data.data.length - 1] as { id?: string };
+    if (!last?.id) break;
+    cursor = last.id;
+  }
+  return out;
+}
+
+/** `?athlete=` omis pour le compte propre, sinon id opaque `usr_…`. */
+function athleteParam(account: PlatformAccountRef): string | null {
+  return account.externalId === "self" ? null : account.externalId;
+}
+
+interface MeRow {
+  id: string;
+  first_name?: string;
+  last_name?: string;
+}
+interface AthleteRow {
+  id: string;
+  name: string;
+  has_api_access?: boolean;
+}
+interface RealTrainingRow {
+  id: string;
+  name: string;
+  date_start: string;
+  duration?: { value: number; unit: string };
+  distance?: { value: number; unit: string };
+  elevation_gain?: { value: number; unit: string };
+  sport?: string;
+  source?: string | null;
+  debrief?: { rpe?: number | null; comment?: string | null };
+}
+interface MetricValueRow {
+  id: string;
+  item: string;
+  date_start: string;
+  value: number | null;
+  unit?: string;
+  description?: string | null;
+}
+interface MetricItemRow {
+  id: string;
+  key?: string;
+  name: string;
+  unit?: string;
+}
+interface SportRow {
+  id: string;
+  name: string;
+  slug?: string;
+}
+
+/**
+ * Correspondance des `item` `mti_…` vers nos clés canoniques.
+ * Uniquement les clés du manifeste : une valeur inconnue ne franchit jamais
+ * (confidentialité par défaut).
+ */
+function canonicalKeyFor(item: { key?: string; name: string }): string | null {
+  const s = `${item.key ?? ""} ${item.name}`.toLowerCase();
+  if (/hrv|rmssd|variab/.test(s)) return "hrv_rmssd";
+  if (/resting|repos/.test(s)) return "resting_hr";
+  if (/sleep|sommeil/.test(s)) return "sleep_quality";
+  if (/fatigue/.test(s)) return "fatigue";
+  if (/weight|poids/.test(s)) return "body_weight";
+  if (/rpe|effort perçu/.test(s)) return "rpe";
+  return null;
 }
 
 export const nolioConnector: PlatformConnector = {
@@ -90,33 +219,37 @@ export const nolioConnector: PlatformConnector = {
   label: "Nolio",
   fieldManifest: nolioManifest,
   authSchema: [
-    { name: "api_key", label: "Clé API", type: "apiKey", required: true },
-    { name: "base_url", label: "URL de l'API", type: "text", required: false },
+    { name: "api_key", label: "Token personnel (nolio_sk_…)", type: "apiKey", required: true },
+    { name: "base_url", label: "URL de l'API (défaut : https://www.nolio.io/api/v2/)", type: "text", required: false },
   ],
 
   async testConnection(credsRaw: Record<string, string>): Promise<void> {
-    const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) return;
-    const res = await fetch(`${creds.base_url}/api/v1/ping`, {
-      headers: { Authorization: `Bearer ${creds.api_key}` },
-    });
-    if (!res.ok) throw new Error(`Nolio a répondu ${res.status}`);
+    const creds = nolioCredsSchema.parse(credsRaw);
+    if (isMockBase(creds)) return;
+    await nolioFetch(creds, "/me/");
   },
 
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
-    const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) {
+    const creds = nolioCredsSchema.parse(credsRaw);
+    if (isMockBase(creds)) {
       return [
-        { externalId: "nolio-mock-1", externalName: "Athlète Nolio (démo)" },
-        { externalId: "nolio-mock-2", externalName: "Athlète Nolio (démo 2)" },
+        { externalId: "self", externalName: "Compte personnel (démo)" },
+        { externalId: "usr_demo1", externalName: "Athlète Nolio (démo)" },
       ];
     }
-    const res = await fetch(`${creds.base_url}/api/v1/athletes`, {
-      headers: { Authorization: `Bearer ${creds.api_key}` },
-    });
-    if (!res.ok) throw new Error(`Nolio a répondu ${res.status} sur /athletes`);
-    const data = (await res.json()) as { id: string; name: string }[];
-    return data.map((a) => ({ externalId: String(a.id), externalName: a.name }));
+    const refs: PlatformAccountRef[] = [];
+    try {
+      const me = (await (await nolioFetch(creds, "/me/")).json()) as MeRow;
+      const name = [me.first_name, me.last_name].filter(Boolean).join(" ") || "Compte personnel";
+      refs.push({ externalId: "self", externalName: `${name} (compte personnel)` });
+    } catch {
+      throw new Error("Nolio : impossible de récupérer le compte personnel (/me/).");
+    }
+    const athletes = await listAll<AthleteRow>(creds, "/me/athletes/");
+    for (const a of athletes) {
+      refs.push({ externalId: a.id, externalName: a.has_api_access === false ? `${a.name} (API fermée)` : a.name });
+    }
+    return refs;
   },
 
   async fetchWorkouts(
@@ -124,32 +257,35 @@ export const nolioConnector: PlatformConnector = {
     account: PlatformAccountRef,
     window: { startDate: string; endDate: string },
   ): Promise<RawWorkout[]> {
-    const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) {
-      return mockWorkouts({
-        source: "nolio",
-        account: account.externalId,
-        window,
-        profile: "endurance",
-      });
+    const creds = nolioCredsSchema.parse(credsRaw);
+    if (isMockBase(creds)) {
+      return mockWorkouts({ source: "nolio", account: account.externalId, window, profile: "endurance" });
     }
-    const url =
-      `${creds.base_url}/api/v1/athletes/${encodeURIComponent(account.externalId)}/workouts` +
-      `?start=${window.startDate}&end=${window.endDate}`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${creds.api_key}` },
+    const rows = await listAll<RealTrainingRow>(creds, "/real/trainings/", {
+      athlete: athleteParam(account),
+      from: window.startDate,
+      to: window.endDate,
     });
-    if (!res.ok) throw new Error(`Nolio a répondu ${res.status} sur /workouts`);
-    const rows = (await res.json()) as NolioWorkoutRow[];
-    return rows.map((r) => ({
-      externalWorkoutId: r.id,
-      date: r.date,
-      title: r.title,
-      summary: { type: "run", distance_km: r.distance_km, duration_min: r.duration_min, pace: r.pace },
-      detail: r.blocks ? { blocks: r.blocks } : null,
-      durationMin: r.duration_min ?? null,
-      rawAthleteLabel: r.athlete_label,
-    }));
+    return rows.map((r) => {
+      const durSec = r.duration?.value ?? 0;
+      const durationMin = durSec > 0 ? Math.round(durSec / 60) : null;
+      const rpe = r.debrief?.rpe ?? null;
+      return {
+        externalWorkoutId: r.id,
+        date: r.date_start,
+        title: r.name,
+        summary: {
+          type: "training",
+          distance_km: r.distance?.value ?? null,
+          duration_min: durationMin,
+          elevation_gain_m: r.elevation_gain?.value ?? null,
+          rpe,
+        },
+        detail: null,
+        durationMin,
+        comments: r.debrief?.comment ? r.debrief.comment : undefined,
+      };
+    });
   },
 
   async fetchMetrics(
@@ -157,55 +293,74 @@ export const nolioConnector: PlatformConnector = {
     account: PlatformAccountRef,
     window: { startDate: string; endDate: string },
   ): Promise<RawMetric[]> {
-    const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(creds.base_url)) {
-      return mockMetrics({
-        source: "nolio",
-        account: account.externalId,
-        window,
-      });
+    const creds = nolioCredsSchema.parse(credsRaw);
+    if (isMockBase(creds)) {
+      return mockMetrics({ source: "nolio", account: account.externalId, window });
     }
-    const url =
-      `${creds.base_url}/api/v1/athletes/${encodeURIComponent(account.externalId)}/metrics` +
-      `?start=${window.startDate}&end=${window.endDate}`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${creds.api_key}` },
+    const athlete = athleteParam(account);
+    const [items, values] = await Promise.all([
+      listAll<MetricItemRow>(creds, "/metrics/items/", { athlete }),
+      listAll<MetricValueRow>(creds, "/metrics/values/", { athlete, from: window.startDate, to: window.endDate }),
+    ]);
+    const keyById = new Map<string, string | null>(items.map((i) => [i.id, canonicalKeyFor(i)]));
+    const byDate = new Map<string, Record<string, number | string | null>>();
+    for (const v of values) {
+      const key = v.value == null ? null : keyById.get(v.item);
+      if (!key) continue; // inconnu → jamais exposé
+      const bucket = byDate.get(v.date_start) ?? {};
+      bucket[key] = v.value as number | null;
+      byDate.set(v.date_start, bucket);
+    }
+    return [...byDate.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, valuesMap]) => ({ date, values: valuesMap }));
+  },
+
+  async planWorkout(
+    credsRaw: Record<string, string>,
+    account: PlatformAccountRef,
+    plan: PlanInput,
+  ): Promise<PlanResult> {
+    const creds = nolioCredsSchema.parse(credsRaw);
+    if (isMockBase(creds)) {
+      return mockPlan({ source: "nolio", account: account.externalId, plan });
+    }
+    const sport = await resolveSport(creds, plan.sportName);
+    if (!sport) {
+      return { ok: false, date: plan.date, name: plan.name, message: `Sport « ${plan.sportName} » introuvable dans le catalogue Nolio.` };
+    }
+    const body: Record<string, unknown> = {
+      name: plan.name,
+      date_start: plan.date,
+      sport: sport,
+    };
+    if (plan.time) body.time = plan.time;
+    if (plan.description) body.description = plan.description;
+    if (plan.durationMin) body.duration = { value: plan.durationMin, unit: "min" };
+    if (plan.distanceKm) body.distance = { value: plan.distanceKm, unit: "km" };
+    if (plan.rpe != null) body.rpe = plan.rpe;
+    // Le compte propre n'est nommé ni par `athletes` ni par `group`.
+    if (account.externalId !== "self") body.athletes = [account.externalId];
+    const res = await nolioFetch(creds, "/planned/trainings/", {
+      method: "POST",
+      body: JSON.stringify(body),
     });
-    if (!res.ok) throw new Error(`Nolio a répondu ${res.status} sur /metrics`);
-    const rows = (await res.json()) as NolioMetricRow[];
-    return rows.map((r) => ({
-      date: r.date,
-      values: {
-        hrv_rmssd: r.hrv_rmssd ?? null,
-        resting_hr: r.resting_hr ?? null,
-        sleep_quality: r.sleep_quality ?? null,
-        fatigue: r.fatigue ?? null,
-        rpe: r.rpe ?? null,
-        body_weight: r.body_weight ?? null,
-        free_text: r.free_text ?? null,
-      },
-    }));
+    const data = (await res.json()) as { id: string };
+    return {
+      ok: true,
+      externalEventId: data.id,
+      date: plan.date,
+      name: plan.name,
+      message: `Séance planifiée sur Nolio pour le ${plan.date}.`,
+    };
   },
 };
 
-interface NolioWorkoutRow {
-  id: string;
-  date: string;
-  title: string;
-  distance_km: number;
-  duration_min: number;
-  pace: string;
-  blocks?: Record<string, unknown>[];
-  athlete_label?: string;
-}
-
-interface NolioMetricRow {
-  date: string;
-  hrv_rmssd?: number;
-  resting_hr?: number;
-  sleep_quality?: number;
-  fatigue?: number;
-  rpe?: number;
-  body_weight?: number;
-  free_text?: string;
+/** Résout un nom de sport vers son id opaque `spt_…` (catalogue global). */
+async function resolveSport(creds: NolioCreds, sportName: string): Promise<string | null> {
+  const sports = await listAll<SportRow>(creds, "/sports/");
+  const target = sportName.trim().toLowerCase();
+  const hit = sports.find((s) => s.name.toLowerCase() === target || (s.slug ?? "").toLowerCase() === target)
+    ?? sports.find((s) => s.name.toLowerCase().includes(target));
+  return hit?.id ?? null;
 }

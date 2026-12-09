@@ -60,15 +60,18 @@ export class PolicyService {
   }
 
   private upsertPolicy(scope: "global" | "athlete", athleteId: string | null, source: string, fieldKey: string, isExposed: 0 | 1): void {
+    if (scope === "athlete" && !athleteId) {
+      throw new Error("athlete_id requis pour un scope athlète.");
+    }
     const raw = this.db.raw;
+    // `IS` = « is not distinct from » : correspondance exacte, NULL (global)
+    // ou UUID (surcharge) — pas de branchement conditionnel fragile.
     const existing = raw
       .prepare(
         `SELECT id FROM field_exposure_policies
-         WHERE scope = ? AND source = ? AND field_key = ? AND (
-            CASE WHEN ? THEN athlete_id = ? ELSE athlete_id IS NULL END
-         )`,
+         WHERE scope = ? AND source = ? AND field_key = ? AND athlete_id IS ?`,
       )
-      .get(scope, source, fieldKey, scope === "athlete" ? 1 : 0, athleteId) as { id: string } | undefined;
+      .get(scope, source, fieldKey, athleteId) as { id: string } | undefined;
     if (existing) {
       raw
         .prepare("UPDATE field_exposure_policies SET is_exposed = ?, updated_at = ? WHERE id = ?")
@@ -97,6 +100,9 @@ export class PolicyService {
     isExposed: 0 | 1;
     acknowledged?: boolean;
   }): void {
+    if (input.scope === "athlete" && !input.athleteId) {
+      throw new Error("athlete_id requis pour un scope athlète.");
+    }
     const field = this.allFieldDefs().find((f) => f.key === input.fieldKey);
     if (!field) throw new Error(`Champ inconnu : ${input.fieldKey}`);
     if (field.classification === "hard_blocked") {
@@ -170,15 +176,17 @@ export class PolicyService {
   listForView(input: { scope: "global" | "athlete"; athleteId?: string }): FieldState[] {
     if (input.scope === "athlete") {
       if (!input.athleteId) throw new Error("athleteId requis pour un scope athlète.");
-      const rows = this.db.raw
-        .prepare(
-          `SELECT source, field_key, is_exposed, scope
-           FROM field_exposure_policies
-           WHERE scope = 'athlete' AND athlete_id = ?
-           ORDER BY source, field_key`,
-        )
-        .all(input.athleteId) as PolicyRow[];
-      return rows.map((r) => this.toFieldState(r));
+      // Vue par athlète = état EFFECTIF de TOUS les champs de toutes les
+      // sources : la surcharge athlète l'emporte s'il y en a une, sinon le
+      // défaut global s'affiche (le coach voit l'intégralité des réglages et
+      // peut les ajuster sans partir d'une liste vide).
+      const out: FieldState[] = [];
+      for (const source of registry.list().map((c) => c.id)) {
+        for (const f of this.fieldsForSource(source)) {
+          out.push(this.effectiveState(input.athleteId, source, f.key));
+        }
+      }
+      return out;
     }
     const rows = this.db.raw
       .prepare(`SELECT source, field_key, is_exposed, scope
