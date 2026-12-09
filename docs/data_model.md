@@ -1,4 +1,4 @@
-# Modèle de Données — HALex v3
+# Modèle de Données — HALex
 
 ## 1. Principes de Conception
 * **Base unique locale :** toutes les données résident dans un fichier SQLite unique
@@ -43,7 +43,6 @@
 * `connection_id` — FK → `platform_connections.id` (ON DELETE CASCADE)
 * `external_id` — TEXT — identifiant externe brut (Zone 1, jamais exposé)
 * `external_name` — TEXT — nom brut retourné par la plateforme (Zone 1)
-* `public_url` — TEXT NULL — page publique du compte s'il existe (ex. profil partageable). `NULL` quand la plateforme n'en expose pas (Nolio API v2). Colonne ajoutée par `ALTER TABLE` idempotent (`ensureColumn`) car `CREATE TABLE IF NOT EXISTS` ne retouche pas les bases existantes.
 * `source` — TEXT
 * `last_synced_at` — INTEGER
 
@@ -106,6 +105,22 @@
 **Graine initiale :** `PolicyService.seedGlobalDefaults()` crée, à chaque
 démarrage, les lignes `global` de chaque manifeste de connecteur —
 `standard` → 1, tout le reste → 0 (confidentialité par défaut).
+
+### `passthrough_audit` — Traçabilité du passthrough natif (Zone 1)
+* `id` — TEXT PK (UUID)
+* `source` — TEXT — source de la requête
+* `athlete_id` — TEXT NULL — UUID interne de l'athlète ciblé
+  (`NULL` = compte propre du coach)
+* `method` — TEXT — `GET|POST|PATCH|DELETE`
+* `path` — TEXT — chemin de l'API (tronqué à 500)
+* `status` — INTEGER — statut HTTP de la plateforme
+* `ok` — INTEGER (0/1)
+* `created_at` — INTEGER
+* index `idx_passthrough_audit_created` sur `created_at`
+
+Journal d'audit, pas un référentiel : pas de FK, pas de cascade. Le **corps**
+de la requête n'est jamais conservé (il peut porter du texte libre) ; la
+réponse non plus (épurée avant Zone 2, jamais persistée).
 
 ---
 

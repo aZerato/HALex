@@ -135,9 +135,9 @@ let thConnId = "";
   ok(ath2.opaqueCode === "ATH-002", `fiche ATH-002 générée : ${ath2.opaqueCode}`);
   await post(`/api/v1/athletes/${ath2.id}/links`, { source: "nolio", platform_account_id: accounts[0].id });
   const rows2 = (await get("/api/v1/athletes")) as { opaque_code: string; linked_accounts: string }[];
-  const accs2 = JSON.parse(rows2.find((a) => a.opaque_code === "ATH-002")!.linked_accounts) as { source: string; name: string; public_url: string | null }[];
+  const accs2 = JSON.parse(rows2.find((a) => a.opaque_code === "ATH-002")!.linked_accounts) as { source: string; name: string }[];
   ok(accs2.length === 1 && accs2[0].source === "nolio" && accs2[0].name.length > 0, "linked_accounts : nom par plateforme présent (prénom + nom)");
-  ok(accs2[0].public_url === null || accs2[0].public_url === undefined, "linked_accounts : aucune URL publique inventée (Nolio n'en expose pas)");
+  ok("public_url" in accs2[0] === false, "linked_accounts : notion « page publique » retirée (champ absent)");
 }
 
 // 4. MCP HTTP (client officiel du SDK) : tools list + plan (écriture documentée).
@@ -161,6 +161,57 @@ let thConnId = "";
   const planJson = JSON.parse(planRes.content[0].text) as { results: { source: string; ok: boolean }[]; alias: string };
   ok(!planRes.isError && planJson.alias === "Faucon" && planJson.results.every((r) => r.ok), "plan MCP : ATH-001 planifié sur nolio (mock)");
   ok(!/usr_|nolio_sk|Thierry/.test(planRes.content[0].text), "plan MCP : aucun identifiant externe ni PII dans le résultat");
+  await client.close();
+}
+
+// 4d. MCP passthrough natif (halex_platform_call) : HALex = couche d'anonymisation,
+//     l'agent pilote l'API native ; la cible est imposée, la réponse épurée.
+{
+  const transport = new StreamableHTTPClientTransport(new URL(base + "/mcp"));
+  const client = new Client({ name: "e2e-pt", version: "0" });
+  await client.connect(transport);
+  ok((await client.listTools()).tools.some((t) => t.name === "halex_platform_call"), "outil halex_platform_call présent");
+  const call = (args: Record<string, unknown>) =>
+    client.callTool({ name: "halex_platform_call", arguments: args }) as Promise<{ content: { text: string }[]; isError: boolean }>;
+  // 1) ATH-001 → nolio : écriture corps natif complet ; la tentative d'usurpation
+  //    (`athletes: ["usr_EVEN"]`) doit être ré-écrasée par le compte lié.
+  const res = await call({
+    source: "nolio",
+    athleteId: "ATH-001",
+    method: "POST",
+    path: "/planned/trainings/",
+    body: {
+      name: "Intervalle 3 × 8 min",
+      date_start: "2026-12-20",
+      sport: "spt_mock",
+      athletes: ["usr_EVEN"],
+      workout: [{ kind: "step", targets: [{ type: "raw", value: "4:15", unit: "/km" }] }],
+    },
+  });
+  ok(!res.isError, "passthrough MCP : POST /planned/trainings/ exécuté");
+  const pt = JSON.parse(res.content[0].text) as any;
+  ok(pt.target === "ATH-001" && pt.status === 200, "passthrough : réponse statutée (opaque + statut)");
+  ok(Array.isArray(pt.data.echo_body.athletes) && pt.data.echo_body.athletes[0] === "ATH-001", "passthrough : cible IMPOSÉE par HALex (pas d'usurpation `usr_EVEN`)");
+  ok(pt.data.sample.profile.first_name === "[masqué]" && pt.data.sample.profile.email === "[masqué]", "passthrough : PII du profil épurée");
+  ok(pt.data.sample.profile.token === "[masqué]", "passthrough : token épuré");
+  ok(pt.data.sample.athletes[0].id === "ATH-001" && pt.data.sample.athletes[0].name === "Faucon", "passthrough : référence d'athlète → opaque + pseudo (1er lien prioritaire)");
+  ok(pt.data.sample.track === "[masqué]", "passthrough : trace GPS épurée");
+  ok(pt.data.sample.metrics_values[0].value === null, "passthrough : métrique sensible (HRV) masquée par la politique");
+  ok(pt.data.sample.metrics_values[1].value === 6, "passthrough : métrique standard (RPE) conservée");
+  ok(pt.data.sample.workout.name === "Intervalle 3 × 8 min", "passthrough : `name` de ressource (séance) conservé");
+  ok(Array.isArray(pt.privacy?.masked) && pt.privacy.masked.length > 0, "passthrough : catégories masquées remontées");
+  ok(!/usr_|nolio_sk|Prénom Démo|Nom Démo/.test(res.content[0].text), "passthrough : aucun id externe ni PII dans le texte");
+  // 2) Compte propre (athleteId omis) + refus : le self ne cible pas un géré.
+  const selfRes = await call({ source: "nolio", method: "GET", path: "/me/" });
+  const selfJson = JSON.parse(selfRes.content[0].text) as any;
+  ok(!selfRes.isError && selfJson.target === "compte propre (self)", "passthrough : compte propre du coach (athleteId omis)");
+  const badSelf = await call({
+    source: "nolio",
+    method: "POST",
+    path: "/planned/trainings/",
+    body: { name: "X", date_start: "2026-12-21", sport: "spt_mock", athletes: ["usr_demo1"] },
+  });
+  ok(/retirer `athletes`/.test(badSelf.content[0].text), "passthrough : self ne peut pas cibler un athlète géré (refus explicite)");
   await client.close();
 }
 

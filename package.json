@@ -2,7 +2,7 @@
   "name": "halex",
   "version": "3.0.0",
   "private": true,
-  "description": "HALex v3 — Sas de confidentialité & agrégation multi-plateformes pour coach sportif (agrégation Nolio/TrainHeroic, pseudonymisation ATH-XXX, pare-feu Loi 25, serveur MCP anonymisé).",
+  "description": "HALex — Sas de confidentialité & agrégation multi-plateformes pour coach sportif (agrégation Nolio/TrainHeroic, pseudonymisation ATH-XXX, pare-feu, serveur MCP anonymisé).",
   "type": "module",
   "engines": {
     "node": ">=20"

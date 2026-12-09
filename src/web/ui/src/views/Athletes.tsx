@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, type AthleteRow } from "../api.js";
-import { Btn, Field, Modal, Panel, Redacted, Section, inputClass } from "../ui.js";
+import { Btn, Field, Modal, Panel, Section, inputClass } from "../ui.js";
 
 type WorkoutRow = { date: string; title: string; source: string; duration_min: number | null };
 type AvailableAccount = { id: string; external_name: string; source: string; connection_label: string };
-/** Compte plateforme lié à l'athlète (nom + éventuelle page publique). */
-type LinkedAccount = { source: string; name: string; public_url: string | null };
+/** Compte plateforme lié à l'athlète (nom du compte). */
+type LinkedAccount = { source: string; name: string };
 type FilterMode = "all" | "linked" | "unlinked";
 type SourceFilter = "all" | "nolio" | "trainheroic";
 type CountFilter = "any" | "1" | "2" | "3+";
@@ -275,9 +275,6 @@ export function Athletes() {
                       <div className="flex items-baseline gap-4">
                         <span className="font-display text-lg font-black tracking-tight">{a.alias}</span>
                         <span className="font-mono text-xs text-signal">{a.opaque_code}</span>
-                        <span className="text-paper-faint text-sm">
-                          <Redacted text={a.real_name} />
-                        </span>
                       </div>
                       <button
                         onClick={() => setConfirmDelete(a)}
@@ -297,23 +294,9 @@ export function Athletes() {
                           const acc = linkedAccounts.find((x) => x.source === s.source);
                           return (
                             <div key={s.source} className="border hairline px-3 py-2">
-                              <div className="flex items-center justify-between gap-3">
-                                <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
-                                  {s.source}
-                                </span>
-                                {acc?.public_url ? (
-                                  <a
-                                    href={acc.public_url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="font-mono text-[10px] text-exposed underline-offset-2 hover:underline"
-                                  >
-                                    page publique ↗
-                                  </a>
-                                ) : (
-                                  <span className="font-mono text-[10px] text-paper-faint">aucune page publique</span>
-                                )}
-                              </div>
+                              <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
+                                {s.source}
+                              </span>
                               <p className="font-mono text-sm text-paper mt-1">{acc?.name ?? "Compte"}</p>
                             </div>
                           );

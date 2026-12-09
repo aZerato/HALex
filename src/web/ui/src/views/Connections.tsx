@@ -162,8 +162,8 @@ export function Connections() {
               const connector = connectors.find((x) => x.id === c.source);
               return (
                 <Panel key={c.id} className="rise rise-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-baseline gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-3 min-w-0">
                       <span className="font-display font-bold">{connector?.label ?? c.source}</span>
                       <span className="font-mono text-[10px] text-paper-faint">{c.label}</span>
                     </div>
@@ -176,7 +176,7 @@ export function Connections() {
                       )}
                     </div>
                   </div>
-                  <div className="mt-3 flex items-center gap-4">
+                  <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2">
                     <Btn kind="ghost" onClick={() => void test(c.id)} disabled={busy !== null}>
                       {busy === "test:" + c.id ? "Test…" : "Tester la connexion"}
                     </Btn>

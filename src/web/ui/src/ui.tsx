@@ -44,14 +44,6 @@ export function Masked({ value, length = 10 }: { value: string; length?: number 
   );
 }
 
-export function Redacted({ text }: { text: string }) {
-  return (
-    <span className="redaction inline-block px-2 align-middle">
-      {text}
-    </span>
-  );
-}
-
 export function Modal({
   title,
   children,
@@ -120,7 +112,7 @@ export function Btn({
   disabled?: boolean;
   type?: "button" | "submit";
 }) {
-  const base = "font-mono text-xs tracking-[0.15em] uppercase px-4 py-2 border transition-colors cursor-pointer";
+  const base = "font-mono text-xs tracking-[0.15em] uppercase px-4 py-2 border transition-colors cursor-pointer whitespace-nowrap";
   const look =
     kind === "primary"
       ? "border-signal text-signal hover:bg-signal hover:text-ink-950"

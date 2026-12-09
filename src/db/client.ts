@@ -7,7 +7,7 @@ import * as schema from "./schema.js";
 /**
  * Ouverture du fichier SQLite local + création idempotente des tables.
  *
- * HALex v3 est un agrégateur : le schéma est appliqué directement
+ * HALex est un agrégateur : le schéma est appliqué directement
  * (CREATE TABLE IF NOT EXISTS) sans moteur de migrations, afin de rester
  * 100% autonome (aucune dépendance externe). Le driver Drizzle est
  * `better-sqlite3` (synchron, natif).
@@ -54,7 +54,6 @@ function applySchema(raw: Database.Database): void {
       connection_id TEXT NOT NULL REFERENCES platform_connections(id) ON DELETE CASCADE,
       external_id TEXT NOT NULL,
       external_name TEXT NOT NULL,
-      public_url TEXT,
       source TEXT NOT NULL,
       last_synced_at INTEGER
     );
@@ -109,12 +108,31 @@ function applySchema(raw: Database.Database): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS uq_policy_scope_source_field
       ON field_exposure_policies(scope, athlete_id, source, field_key);
+
+    CREATE TABLE IF NOT EXISTS passthrough_audit (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      athlete_id TEXT,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      status INTEGER,
+      ok INTEGER NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_passthrough_audit_created ON passthrough_audit(created_at);
   `);
 
-  // HALex v3 n'a pas de moteur de migrations : les tables existantes ne sont
-  // pas retouchées par `CREATE TABLE IF NOT EXISTS`. On garantit les colonnes
-  // ajoutées a posteriori par `ALTER TABLE` idempotent.
-  ensureColumn(raw, "platform_accounts", "public_url", "TEXT");
+  // HALex n'a pas de moteur de migrations : les tables existantes ne sont
+  // pas retouchées par `CREATE TABLE IF NOT EXISTS`. Migrations a posteriori :
+  // `ALTER TABLE` idempotent.
+  //
+  // Notion « page publique » retirée : aucune source (Nolio API v2 comprise)
+  // n'expose d'URL de compte partageable — la colonne `public_url` des bases
+  // existantes est purgée.
+  const accountCols = raw.prepare("PRAGMA table_info(platform_accounts)").all() as { name: string }[];
+  if (accountCols.some((c) => c.name === "public_url")) {
+    raw.exec("ALTER TABLE platform_accounts DROP COLUMN public_url");
+  }
 
   // Invariant : une surcharge « athlete » est toujours rattachée à un
   // athlète. Nettoie les orphelines (`athlete_id IS NULL` dans le scope
@@ -122,14 +140,6 @@ function applySchema(raw: Database.Database): void {
   // écarté en silence par le parse Zod) a pu créer — sans effet sur les
   // surcharges réelles.
   raw.exec(`DELETE FROM field_exposure_policies WHERE scope = 'athlete' AND athlete_id IS NULL`);
-}
-
-/** Ajoute `column` à `table` si elle n'existe pas (idempotent). */
-function ensureColumn(raw: Database.Database, table: string, column: string, def: string): void {
-  const cols = raw.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  if (!cols.some((c) => c.name === column)) {
-    raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
-  }
 }
 
 export { schema };

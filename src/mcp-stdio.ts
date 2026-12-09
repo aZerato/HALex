@@ -5,6 +5,7 @@ import { PolicyService } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
 import { createHalexMcpServer } from "./mcp/server.js";
 import { Planner } from "./planner.js";
+import { PassthroughGateway } from "./passthrough.js";
 
 /**
  * Point d'entrée dédié MCP STDIO (lancement local par Claude Desktop /
@@ -21,10 +22,11 @@ async function main(): Promise<void> {
   policy.seedGlobalDefaults();
   const filter = new PrivacyFilter(db, policy);
   const planner = new Planner(db, config.masterKey);
-  const server = createHalexMcpServer(filter, planner);
+  const gateway = new PassthroughGateway(db, config.masterKey, policy);
+  const server = createHalexMcpServer(filter, planner, gateway);
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error("[halex] Serveur MCP prêt sur STDIO (lecture + planification documentée).");
+  console.error("[halex] Serveur MCP prêt sur STDIO (lecture + planification + passthrough natif).");
 }
 
 main().catch((e) => {

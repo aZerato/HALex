@@ -28,10 +28,10 @@ export default function App() {
           </div>
           <div className="hidden md:block text-right">
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
-              Zone 1 — Cœur privé · 127.0.0.1
+              Protégé les données des athlètes
             </p>
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-dim mt-1">
-              Loi 25 · Masquage par défaut
+              Favoriser la confiance
             </p>
           </div>
         </div>
@@ -66,10 +66,7 @@ export default function App() {
       <footer className="border-t hairline">
         <div className="max-w-6xl mx-auto px-6 py-4 flex justify-between">
           <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
-            HALex v3 — auto-hébergé · SQLite local
-          </p>
-          <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
-            Pare-feu : <span className="text-exposed">actif</span>
+            HALex — auto-hébergé · SQLite local
           </p>
         </div>
       </footer>

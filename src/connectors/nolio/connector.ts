@@ -1,7 +1,15 @@
 import { z } from "zod";
-import type { FieldManifestEntry, RawMetric, RawWorkout, PlanInput, PlanResult } from "../contract.js";
+import type {
+  FieldManifestEntry,
+  PassthroughRequest,
+  PassthroughResponse,
+  RawMetric,
+  RawWorkout,
+  PlanInput,
+  PlanResult,
+} from "../contract.js";
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
-import { mockWorkouts, mockMetrics, mockPlan } from "../mock.js";
+import { mockWorkouts, mockMetrics, mockPlan, mockPassthrough } from "../mock.js";
 import { isMockMode } from "../../config-loader.js";
 
 /**
@@ -354,6 +362,54 @@ export const nolioConnector: PlatformConnector = {
       message: `Séance planifiée sur Nolio pour le ${plan.date}.`,
     };
   },
+
+  /**
+   * Passthrough natif : la requête traverse l'API v2 telle quelle (toutes
+   * les fonctionnalités — structure `workout` avec cibles pace/zone/RPE,
+   * récurrence, `dry_run`, …). La cible est déjà imposée par le gateway
+   * (`src/passthrough.ts`) ; la réponse est épurée AVANT Zone 2
+   * (`src/privacy/scrub.ts`).
+   */
+  async passthroughCall(
+    credsRaw: Record<string, string>,
+    account: PlatformAccountRef,
+    req: PassthroughRequest,
+  ): Promise<PassthroughResponse> {
+    const creds = nolioCredsSchema.parse(credsRaw);
+    if (isMockBase(creds)) {
+      return mockPassthrough({ source: "nolio", account: account.externalId, req });
+    }
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(req.params ?? {})) params.set(k, v);
+    const qs = params.toString();
+    const init: RequestInit | undefined =
+      req.body !== undefined
+        ? { method: req.method, body: JSON.stringify(req.body) }
+        : req.method === "GET"
+          ? undefined
+          : { method: req.method };
+    const res = await nolioFetch(creds, `${req.path}${qs ? `?${qs}` : ""}`, init);
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text; // corps non JSON : renvoyé en l'état (épuré ensuite).
+      }
+    }
+    // Une lecture brute des valeurs de métriques passe la politique par
+    // champ : catalogue d'items → clés canoniques (même règle que
+    // `fetchMetrics`) ; l'épureur masque les valeurs non exposées.
+    let meta: PassthroughResponse["meta"];
+    if (req.path.startsWith("/metrics/values/")) {
+      const items = await listAll<MetricItemRow>(creds, "/metrics/items/");
+      meta = { metricKeyById: Object.fromEntries(items.map((i) => [i.id, canonicalKeyFor(i)])) };
+    }
+    return { status: res.status, data, meta };
+  },
+
+  sensitiveIdPrefixes: ["usr_"],
 };
 
 /** Résout un nom de sport vers son id opaque `spt_…` (catalogue global). */

@@ -44,10 +44,10 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
     un filtre par source connue du registre).
   - **Nombre de plateformes liées** : 1, 2, 3+.
   - Chaque fiche affiche **un sous-bloc par plateforme** : le libellé de la
-    source, le **prénom + nom** du compte lié (issu de `platform_accounts.external_name`),
-    et un lien **page publique ↗** si la plateforme expose une URL publique
-    (`platform_accounts.public_url`) — sinon « aucune page publique »
-    (Nolio API v2 n'en expose pas ; jamais d'URL inventée).
+    source et le **prénom + nom** du compte lié (issu de
+    `platform_accounts.external_name`). Il n'y a **pas de « page publique »** :
+    aucune source (Nolio API v2 comprise) n'expose d'URL de compte partageable,
+    et le schéma ne porte pas de colonne à cet effet.
   - Les séances récentes par source (14 j) restent affichées pour vérifier
     la synchronisation.
   - **Suppression de fiche** : bouton **Supprimer** + modale. Suppression

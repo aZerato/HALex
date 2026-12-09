@@ -184,7 +184,7 @@ describe("pare-feu — séances", () => {
 });
 
 describe("pare-feu — métriques", () => {
-  it("masquage par défaut (Loi 25) : seules les clés standard traversent", () => {
+  it("masquage par défaut : seules les clés standard traversent", () => {
     const res = filter.getMetrics({ opaqueCode: "ATH-042", source: "trainheroic", days: 14 });
     expect(res.ok).toBe(true);
     const m = res.data!.metrics[0]!;

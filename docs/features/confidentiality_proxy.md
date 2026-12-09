@@ -13,15 +13,26 @@ Un connecteur est *déclaratif* et implémente :
 * `fetchWorkouts(creds, account, window)` — séances brutes (Zone 1).
 * `fetchMetrics(creds, account, window)` — métriques brutes (Zone 1).
 * `planWorkout?(creds, account, plan)` — **écriture optionnelle** :
-  planifier une séance sur la plateforme. C'est l'**unique écriture** du
-  système, et elle n'est atteignable que depuis l'outil MCP
-  `halex_plan_workout` (exception documentée — voir `mcp.md` §3.5) ou la
-  synthèse du `Planner` (`src/planner.ts`). Le `Planner` résout l'opaque
-  `ATH-XXX` vers les comptes **liés** (Zone 1), déchiffre les credentials
-  (Zone 1) et ne remonte en Zone 2 que l'opaque + le pseudo + le
-  récapitulatif de la demande : jamais d'identifiant externe, jamais de
-  nom réel. Un connecteur sans implémentation renvoie un motif de refus
-  explicite (ex. TrainHeroic, API publique en lecture seule).
+  planifier une séance sur la plateforme. Elle n'est atteignable que
+  depuis l'outil MCP `halex_plan_workout` (exception documentée — voir
+  `mcp.md` §3.5) ou la synthèse du `Planner` (`src/planner.ts`). Le
+  `Planner` résout l'opaque `ATH-XXX` vers les comptes **liés** (Zone 1),
+  déchiffre les credentials (Zone 1) et ne remonte en Zone 2 que
+  l'opaque + le pseudo + le récapitulatif de la demande : jamais
+  d'identifiant externe, jamais de nom réel. Un connecteur sans
+  implémentation renvoie un motif de refus explicite (ex. TrainHeroic,
+  API publique en lecture seule).
+* `passthroughCall?(creds, account, req)` — **passthrough natif**
+  (optionnel) : exécute une requête **brute** de l'API plateforme —
+  TOUTES les fonctionnalités de l'API sont atteignables (ex. Nolio :
+  `POST /planned/trainings/` avec la structure `workout` complète,
+  `PATCH`/`DELETE` sur `ptrn_…`, `GET /sports/`, …). Le connecteur
+  renvoie la réponse **brute** (Zone 1) + `meta` (`metricKeyById` :
+  catalogue d'items → clés canoniques, pour la politique par champ). Le
+  connecteur ne fait AUCUN filtrage : c'est l'épureur
+  (`src/privacy/scrub.ts`) que le gateway appelle **avant** Zone 2.
+  `sensitiveIdPrefixes` (ex. `["usr_"]` pour Nolio) déclare les
+  préfixes des ids d'athlète que l'épureur ré-écrit vers l'opaque.
 
 **Registre extensible** (`src/connectors/registry.ts`) : ajouter une source =
 créer `src/connectors/<source>/connector.ts` et l'enregistrer — aucun autre
@@ -112,6 +123,36 @@ fixtures déterministes (graine = hash de l'identifiant du compte, voir
     trompeur) ;
   - des valeurs **synchronisées** mais aucune autorisée par la politique →
     message « masquées par la politique (masquage par défaut, Loi 25) ».
+* **Passthrough natif** (`halex_platform_call`) — la réponse **brute** de
+  la plateforme passe par l'épureur (`src/privacy/scrub.ts`), JSON
+  récursif, jamais mutatif :
+  - masquage **systématique** des clés `hard_blocked` : identité
+    (e-mail, prénoms/noms, DOB, adresse, téléphone), GPS
+    (`lat`/`lng`/`coordinates`/`track`/`polyline`/`trace`), secrets
+    (`token`/`api_key`/`access_token`/`refresh_token`/`client_secret`/
+    `password`/`secret`) ;
+  - **références d'athlète** : un id `usr_…` (préfixe déclaré dans
+    `sensitiveIdPrefixes`) devient `ATH-XXX` + pseudo si le compte est
+    lié (**1er lien prioritaire** si le compte est rattaché à plusieurs
+    fiches), sinon le placeholder `[compte externe non lié]` — id d'objet
+    **et** chaînes brutes (les réponses échoisent `athletes: ["usr_…"]`) ;
+    le `name` d'une référence d'athlète → pseudo/masqué, le `name` d'une
+    autre ressource (séance, sport, groupe) est conservé ;
+  - **valeurs de métriques** : l'id `item` est résolu vers la clé
+    canonique (`meta.metricKeyById`) et la valeur est nulle si la politique
+    effective (surcharge athlète → global) ne l'expose pas ; un item
+    inconnu du manifeste passe (la gouvernance ne porte que sur les clés
+    déclarées) ;
+  - **plafond de contexte** : réponse > 120 000 caractères → tronquée
+    avec note + aperçu (affiner : `limit`, dates, `starting_after`).
+* **Imposition de la cible** (gateway `src/passthrough.ts`) : l'agent ne
+  nomme jamais un compte — `params.athlete` forcé à l'id externe du
+  compte lié (retiré pour le compte propre) ; `body.athletes` forcé à
+  `[<id lié>]` pour un ATH-XXX ; `body.group` refusé pour un ATH-XXX
+  (réservé au compte propre) ; `athletes` refusé depuis le compte propre.
+* **Audit du passthrough** : chaque appel est tracé dans
+  `passthrough_audit` (source, UUID interne de l'athlète, méthode,
+  chemin, statut — **jamais le corps**, qui peut porter du texte libre).
 
 ## 5. Surface API Privée (Zone 1 — `127.0.0.1` uniquement)
 * `GET/POST /api/v1/connections` — créer (chiffré) / lister les connexions

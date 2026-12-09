@@ -4,8 +4,8 @@
 **HALex** est une application locale / auto-hébergée conçue comme un **sas de confidentialité et d'agrégation multi-plateformes** pour coach sportif :
 1. **Zéro changement pour les athlètes :** ils continuent d'utiliser leurs plateformes habituelles (**Nolio**, **TrainHeroic**, et d'autres sources à venir).
 2. **Unification des comptes sous pseudonyme :** dans l'interface privée HALex, le coach relie les comptes externes d'un athlète sous un identifiant opaque (`ATH-042`) et un pseudo (*Faucon*).
-3. **Pare-feu de confidentialité (conformité Loi 25 Québec) :** les données personnelles identifiantes (PII), traces GPS et secrets API sont bloqués structurellement. Les champs sensibles (commentaires libres, poids, santé/biométrie) sont **masqués par défaut** et déblocables champ par champ par le coach avec avertissement explicite.
-4. **Exposition MCP & API anonymisée :** un agent IA (**Claude**, **Hermes Agent**, ou un **LLM local**) interroge HALex par pseudo et par source (ex. *« les séances TrainHeroic de ATH-042 »*) sans jamais accéder à l'identité réelle.
+3. **Pare-feu de confidentialité :** les données personnelles identifiantes (PII), traces GPS et secrets API sont bloqués structurellement. Les champs sensibles (commentaires libres, poids, santé/biométrie) sont **masqués par défaut** et déblocables champ par champ par le coach avec avertissement explicite.
+4. **Exposition MCP & API anonymisée :** un agent IA (**Claude**, **Hermes Agent**, ou un **LLM local**) interroge HALex par pseudo et par source (ex. *« les séances TrainHeroic de ATH-042 »*) sans jamais accéder à l'identité réelle. HALex est **juste là pour l'anonymisation** : au-delà des lectures gouvernées, le passthrough natif (`halex_platform_call`) laisse l'agent piloter l'API **complète** des plateformes (structure d'entraînement, pace/zone/RPE, récurrence, `dry_run`…) — la cible est imposée par HALex, la réponse est épurée avant de franchir.
 
 ---
 
@@ -37,15 +37,18 @@
                                 ▼
                [ Claude / Hermes Agent / LLM Local ]
                                  │
-        ┌─────────────────────────────────────────────────────────┐
-        │ Écriture documentée (unique) : halex_plan_workout        │
-        │   LLM → Zone 2 (opaque + demande) → Zone 1 : Planner     │
-        │   résout ATH-XXX → comptes liés + déchiffre (Zone 1)    │
-        │   → plateforme (Nolio POST /planned/trainings/).         │
-        │   Réponse : opaque + récapitulatif, jamais d'ID externe │
-        │   ni de nom réel. Les autres écritures restent hors MCP  │
-        │   (UI Coach / API privée 127.0.0.1).                    │
-        └─────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────┐
+│ Écritures documentées (exceptions à la lecture seule)             │
+│ • halex_plan_workout : planification ciblée (corps normalisé) —   │
+│   Planner : ATH-XXX → comptes liés + déchiffre en Zone 1.         │
+│ • halex_platform_call : PASSTHROUGH NATIF — l'agent pilote l'API  │
+│   complète (workout, pace/zone/RPE, récurrence, dry_run) ; le     │
+│   gateway impose la cible, la réponse est ÉPURÉE (PII/GPS/tokens/ │
+│   politique) avant Zone 2 ; chaque appel est audité               │
+│   (passthrough_audit).                                            │
+│ Jamais d'ID externe, de nom réel ni de secret ; les autres        │
+│ écritures restent hors MCP (UI Coach / API 127.0.0.1).            │
+└───────────────────────────────────────────────────────────────────┘
 ```
 
 ---

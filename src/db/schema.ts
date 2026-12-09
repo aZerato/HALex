@@ -6,7 +6,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 /**
- * Schéma Drizzle SQLite — HALex v3.
+ * Schéma Drizzle SQLite — HALex.
  *
  * Principe de séparation des zones :
  * - ZONE 1 (cœur privé) : tables `athletes`, `athlete_links`, `platform_connections`,

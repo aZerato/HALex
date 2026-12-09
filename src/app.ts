@@ -11,6 +11,7 @@ import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js"
 import { PrivacyFilter } from "./privacy/filter.js";
 import { SyncOrchestrator, loadConnectionCredentials } from "./sync/orchestrator.js";
 import { Planner } from "./planner.js";
+import { PassthroughGateway } from "./passthrough.js";
 import { registry } from "./connectors/registry.js";
 import { encryptCredentials } from "./crypto/vault.js";
 import { createHalexMcpServer } from "./mcp/server.js";
@@ -31,6 +32,7 @@ export interface AppContext {
   filter: PrivacyFilter;
   sync: SyncOrchestrator;
   planner: Planner;
+  gateway: PassthroughGateway;
 }
 
 export async function createApp(config: Config): Promise<{ app: Awaited<ReturnType<typeof buildApp>>; ctx: AppContext }> {
@@ -40,13 +42,14 @@ export async function createApp(config: Config): Promise<{ app: Awaited<ReturnTy
   const filter = new PrivacyFilter(db, policy);
   const sync = new SyncOrchestrator(db, config.masterKey);
   const planner = new Planner(db, config.masterKey);
-  const ctx: AppContext = { config, db, policy, filter, sync, planner };
+  const gateway = new PassthroughGateway(db, config.masterKey, policy);
+  const ctx: AppContext = { config, db, policy, filter, sync, planner, gateway };
   const app = await buildApp(ctx);
   return { app, ctx };
 }
 
 async function buildApp(ctx: AppContext) {
-  const { config, db, policy, filter, sync, planner } = ctx;
+  const { config, db, policy, filter, sync, planner, gateway } = ctx;
   const app = Fastify({
     logger: { level: process.env.HALEX_LOG_LEVEL ?? "info" },
     // Logs de requêtes coupés (aucune URL / payload de PII dans les journaux).
@@ -176,7 +179,7 @@ async function buildApp(ctx: AppContext) {
       .prepare(
         `SELECT a.id, a.real_name, a.alias, a.opaque_code, a.coach_notes, a.created_at,
                 COALESCE((SELECT json_group_array(json_object('source', l.source)) FROM athlete_links l WHERE l.athlete_id = a.id), '[]') AS linked,
-                COALESCE((SELECT json_group_array(json_object('source', l.source, 'name', pa.external_name, 'public_url', pa.public_url))
+                COALESCE((SELECT json_group_array(json_object('source', l.source, 'name', pa.external_name))
                           FROM athlete_links l JOIN platform_accounts pa ON pa.id = l.platform_account_id
                           WHERE l.athlete_id = a.id), '[]') AS linked_accounts
          FROM athletes a ORDER BY a.opaque_code`,
@@ -375,7 +378,7 @@ async function buildApp(ctx: AppContext) {
           const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
           });
-          const server = createHalexMcpServer(filter, planner);
+          const server = createHalexMcpServer(filter, planner, gateway);
           await server.connect(transport);
           transport.onclose = () => {
             const id = transport.sessionId;

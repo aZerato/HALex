@@ -63,7 +63,7 @@ export type AthleteRow = {
   opaque_code: string;
   coach_notes: string | null;
   linked: string; // JSON string [{source}]
-  linked_accounts: string; // JSON string [{source, name, public_url}]
+  linked_accounts: string; // JSON string [{source, name}]
 };
 
 export type FieldState = {

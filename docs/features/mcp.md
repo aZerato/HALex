@@ -15,19 +15,26 @@ Exposer au LLM (**Claude**, **Hermes Agent**, ou un **LLM local**) un ensemble d
 ---
 
 ## 3. Catalogue des Outils MCP
-Le serveur est **lecture seule par conception** ; l'**unique** exception est
-`halex_plan_workout` (§3.5), explicitement documentée conformément à la
-règle AGENTS « read/query only unless explicitly documented otherwise ».
-Cette exception est scellée :
-* elle ne cible que les comptes **liés** à l'opaque demandé (jamais de
-  compte hors référentiel, jamais d'identifiant saisi par l'agent) ;
+Le serveur est **lecture seule par conception**, à l'exception de **deux**
+surfaces d'écriture explicitement documentées, conformément à la règle
+AGENTS « read/query only unless explicitly documented otherwise » :
+* `halex_plan_workout` (§3.5) — planification **ciblée** (corps normalisé) ;
+* `halex_platform_call` (§3.6) — **passthrough natif** : HALex est juste là
+  pour l'anonymisation, l'agent pilote l'API complète de la plateforme.
+
+Les deux sont scellées de la même façon :
+* elles ne ciblent que les comptes **liés** à l'opaque demandé (ou le compte
+  propre du coach) — jamais de compte hors référentiel, jamais d'identifiant
+  saisi par l'agent : `?athlete=`, `body.athletes`, `body.group` sont
+  **imposés** par le gateway (`src/passthrough.ts`) ;
 * la résolution opaque → comptes + le déchiffrement des credentials se font
-  en Zone 1 (`src/planner.ts`) ;
-* la réponse ne contient que l'opaque, le pseudo et le récapitulatif de la
-  demande — **jamais** d'identifiant externe, de nom réel ni de secret.
+  en Zone 1 (`src/planner.ts`, `src/passthrough.ts`) ;
+* les réponses ne contiennent que l'opaque, le pseudo, le statut et la
+  donnée **épurée** — **jamais** d'identifiant externe, de nom réel, de GPS
+  ni de secret.
 Toutes les autres écritures (suppression de données, changement de
-politique, création d'athlète) restent hors MCP : elles ne passent que par
-l'UI Coach / API privée `127.0.0.1`.
+politique, création de fiche, gestion des connexions) restent hors MCP :
+elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 
 ### `halex_list_athletes`
 - **Description :** Liste les athlètes suivis sous leur identifiant opaque et leur pseudo, ainsi que les plateformes reliées.
@@ -87,7 +94,60 @@ l'UI Coach / API privée `127.0.0.1`.
   connecteur (Nolio : `POST /api/v2/planned/trainings/`).
 - **Sortie :** `{athleteId, alias, results: [{source, ok, message}]}` —
   opaque + pseudo + récapitulatif ; une source en échec ne bloque pas les
-  autres. Opaque inconnu → erreur sans révéler d'identité.
+  autres. Opaque inconnu → erreur sans révéler d'identité. 
+
+### `halex_platform_call` — passthrough natif (exception d'écriture documentée)
+- **Principe :** HALex est **juste là pour l'anonymisation**. L'agent
+  compose la requête **native** de la plateforme (corps complet, tel que
+  documenté par l'API de la plateforme), et le gateway
+  (`src/passthrough.ts`) :
+  1. résout `ATH-XXX` → compte lié (Zone 1) — ou **compte propre du coach**
+     si `athleteId` est omis (scope `/me/`) ;
+  2. **impose la cible** : `params.athlete` forcé à l'id externe du compte
+     lié (retiré pour le compte propre) ; `body.athletes` forcé à
+     `[<id lié>]` pour un ATH-XXX ; `body.group` refusé pour un ATH-XXX
+     (réservé au compte propre) ; `athletes` refusé depuis le compte propre —
+     l'agent ne peut ni viser ni fuiter un autre compte ;
+  3. exécute la requête (`PlatformConnector.passthroughCall`) ;
+  4. **épure la réponse** (`src/privacy/scrub.ts`) : PII/GPS/secrets
+     masqués systématiquement, références d'athlètes ré-écrites vers
+     l'opaque (ou placeholder si le compte n'est pas lié), valeurs de
+     métriques filtrées par la politique par champ ;
+  5. trace l'appel dans `passthrough_audit` (jamais le corps).
+- **Entrées :**
+  - `source` (`"nolio"` | `"trainheroic"`)
+  - `athleteId` (optionnel — omis = compte propre du coach)
+  - `method` (`"GET"` | `"POST"` | `"PATCH"` | `"DELETE"`)
+  - `path` (ex. `/planned/trainings/` — barre finale Nolio)
+  - `params` (optionnel — `limit`, `date_from`, `with_description_html`…)
+  - `body` (corps JSON **natif**, tel que documenté par l'API)
+- **Sortie :** `{ source, target, status, data, privacy?: { masked } }` —
+  `data` est la réponse de la plateforme **épurée** ; `privacy.masked`
+  liste les catégories épurées. Réponse > 120 000 caractères → réponse
+  tronquée (note + aperçu) : affiner la requête (`limit`, dates,
+  `starting_after`).
+- **Fonctionnalités natives accessibles (Nolio API v2) :**
+  - `POST /planned/trainings/` avec la **structure `workout` complète** —
+    nœuds `step` / `repeat` / `exercise` / `superset` / `emom` /
+    `for_time` / `amrap`, cibles `raw` (pace `"4:15"` unit `"/km"`,
+    watts, RIR), `zone`, `metric` (% d'une métrique), `rpe` : le
+    wrapper ciblé `halex_plan_workout` ne porte que les champs
+    normalisés (pas de structure d'intervalles ni de cibles d'allure) ;
+    avec le passthrough, le découpage 10'/15'/5' et les cibles
+    pace/zone/RPE transitent directement dans le corps natif ;
+  - `PATCH` / `DELETE` `/planned/trainings/{id}/` (renvoyer `revision`
+    via `If-Match`), `dry_run: true` pour valider un corps **sans écrire** ;
+  - catalogues `GET /sports/`, `GET /library/exercises/`,
+    `GET /metrics/items/` ; récurrence (`recurrence`) ;
+  - tout endpoint de l'API v2, à l'épreuve du pare-feu (la cible reste
+    imposée, la réponse reste épurée).
+- **TrainHeroic :** passthrough non implémenté (API publique non
+  documentée) — refus explicite ; les lectures passent par
+  `halex_get_workouts` / `halex_get_metrics` sur les données
+  synchronisées.
+- **Éthique d'écriture :** le coach est le seul à autoriser ; chaque
+  passthrough est audité (`passthrough_audit`) ; le pare-feu s'applique
+  aux lectures **comme** aux écritures.
 
 ---
 
@@ -96,3 +156,4 @@ l'UI Coach / API privée `127.0.0.1`.
 - *« Donne-moi les séances TrainHeroic de ATH-042 sur les 2 dernières semaines. »* → appelle `halex_get_workouts(athleteId: "ATH-042", source: "trainheroic", ...)`.
 - *« Compare la charge muscu (TrainHeroic) et le volume course (Nolio) de Faucon ce mois-ci. »* → appelle `halex_get_workouts(athleteId: "ATH-042", source: "all", ...)`.
 - *« Ajoute une sortie de 10 km d'endurance pour Faucon jeudi à 7h, RPE 5. »* → appelle `halex_plan_workout(athleteId: "ATH-042", source: "all", name: "Sortie 10 km endurance", date: <jeudi>, time: "07:00", sportName: "Course", distanceKm: 10, rpe: 5)` ; l'agent relaie le `results` (quelle source a reçu la séance, ou pourquoi elle a été refusée).
+- *« Programme un intervalle 10' / 15' / 5' avec allure pour Faucon jeudi »* → appelle `halex_platform_call(source: "nolio", athleteId: "ATH-042", method: "POST", path: "/planned/trainings/", body: { name, date_start, sport, workout: [ {kind:"step", targets:[{type:"zone"}]}, {kind:"repeat", times:4, steps:[…]}, … ] })` : le corps natif (nœuds `workout`, cibles pace/zone) transite **intact** à part la cible imposée par HALex ; pour valider le corps d'abord : `dry_run: true` dans le corps.

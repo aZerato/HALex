@@ -81,6 +81,53 @@ export interface PlatformConnector {
     account: PlatformAccountRef,
     plan: PlanInput,
   ): Promise<PlanResult>;
+  /**
+   * Passthrough natif : exécute une requête brute de l'API plateforme
+   * (TOUTES les fonctionnalités de l'API sont atteignables — ex. Nolio :
+   * `POST /planned/trainings/` avec la structure `workout` complète,
+   * `PATCH`/`DELETE` sur `ptrn_…`, `GET /sports/`, …).
+   *
+   * HALex ne fait que : (1) résoudre l'opaque → compte lié + injecter les
+   * credentials (Zone 1), (2) IMPOSER la cible (`athlete`/`athletes`/`group`),
+   * (3) épurer la réponse (`src/privacy/scrub.ts`) avant Zone 2.
+   * Optionnel — un connecteur qui ne l'implémente pas renvoie un refus
+   * explicite (ex. TrainHeroic, API publique non documentée).
+   */
+  passthroughCall?(
+    creds: Record<string, string>,
+    account: PlatformAccountRef,
+    req: PassthroughRequest,
+  ): Promise<PassthroughResponse>;
+  /**
+   * Préfixes des ids d'athlète de la plateforme (ex. `["usr_"]` pour Nolio) :
+   * l'épureur du passthrough ré-écrit toute référence à ces préfixes vers
+   * l'opaque (si le compte est lié) ou un placeholder (sinon).
+   */
+  readonly sensitiveIdPrefixes?: string[];
+}
+
+/** Requête de passthrough natif (l'agent compose le payload NATIF). */
+export interface PassthroughRequest {
+  method: "GET" | "POST" | "PATCH" | "DELETE";
+  /** Chemin de l'API, ex. `/planned/trainings/` (barre finale Nolio). */
+  path: string;
+  /** Paramètres de requête (le paramètre `athlete` est imposé par HALex). */
+  params?: Record<string, string>;
+  /** Corps JSON natif (le champ `athletes` est imposé par HALex). */
+  body?: unknown;
+}
+
+/** Réponse de passthrough (BRUTE — Zone 1 ; épurée AVANT Zone 2). */
+export interface PassthroughResponse {
+  status: number;
+  data: unknown;
+  /** Métadonnées de gouvernance (clés métriques pour la politique par champ). */
+  meta?: PassthroughResponseMeta;
+}
+
+export interface PassthroughResponseMeta {
+  /** Id d'item métrique → clé canonique du manifeste (`null` = inconnu). */
+  metricKeyById?: Record<string, string | null>;
 }
 
 /** Demande de planification (Zone 2 → Zone 1, via l'opaque ATH-XXX). */
@@ -118,12 +165,6 @@ export interface PlanResult {
 export interface PlatformAccountRef {
   externalId: string;
   externalName: string;
-  /**
-   * URL publique du compte sur la plateforme (page athlète partageable).
-   * Optionnelle : une plateforme qui n'expose pas de page publique
-   * (Nolio API v2) ne la renvoie pas — le lien n'est alors pas affiché.
-   */
-  publicUrl?: string;
 }
 
 /** Séance brute normalisée (Zone 1) avant filtrage. */

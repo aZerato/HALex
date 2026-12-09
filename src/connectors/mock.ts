@@ -159,3 +159,60 @@ export function mockPlan(opts: MockPlanWindow): PlanResult {
     message: `Séance planifiée (${source}) pour le ${plan.date}.`,
   };
 }
+
+export interface MockPassthroughWindow {
+  source: string;
+  /** Id externe du compte ciblé (celui imposé par le gateway). */
+  account: string;
+  req: { method: string; path: string; params?: Record<string, string>; body?: unknown };
+}
+
+/**
+ * Passthrough simulé : réponse déterministe SANS aléa, avec un échantillon
+ * de PII/GPS/secret + la référence d'athlète du compte imposé — elle prouve
+ * (E2E) que l'épureur masque tout avant Zone 2.
+ */
+export function mockPassthrough(opts: MockPassthroughWindow): {
+  status: number;
+  data: unknown;
+  meta?: { metricKeyById?: Record<string, string | null> };
+} {
+  return {
+    status: 200,
+    data: {
+      mock: true,
+      source: opts.source,
+      method: opts.req.method,
+      path: opts.req.path,
+      echo_body: opts.req.body ?? null,
+      sample: {
+        profile: {
+          first_name: "Prénom Démo",
+          last_name: "Nom Démo",
+          email: "demo@nolio.mock",
+          date_of_birth: "1990-01-01",
+          phone: "01 23 45 67 89",
+          token: "nolio_sk_ne_jamais_expose",
+        },
+        athletes: [{ id: opts.account, name: "Athlète lié (brut)", email: "athlete@nolio.mock" }],
+        workout: {
+          name: "Intervalle 3 × 8 min",
+          sport: "spt_mock",
+          duration: { value: 3600, unit: "s" },
+        },
+        track: {
+          coordinates: [
+            [45.18, 5.72],
+            [45.19, 5.73],
+          ],
+          distance: { value: 10, unit: "km" },
+        },
+        metrics_values: [
+          { item: "mti_mock_hrv", value: 52, date_start: "2026-12-01" },
+          { item: "mti_mock_rpe", value: 6, date_start: "2026-12-01" },
+        ],
+      },
+    },
+    meta: { metricKeyById: { mti_mock_hrv: "hrv_rmssd", mti_mock_rpe: "rpe" } },
+  };
+}
