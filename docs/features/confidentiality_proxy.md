@@ -103,6 +103,36 @@ BROUILLON / OFFICIELLE.
   `fatigue`, `body_weight`, `rpe`) par nom/clé ; un item inconnu est
   écarté (confidentialité par défaut : jamais de clé inattendue exposée).
 
+### 2ter. TrainHeroic — API (réelle, SDK officiel)
+* **SDK, pas de backend :** les appels passent par le SDK officiel
+  `@trainheroic-unofficial/js` (même monorepo que le DTO du brouillon) —
+  pas de backend intermédiaire, pas de client HTTP maison. HALex n'ajoute
+  que **l'anonymisation** par-dessus (ATH-XXX, gouvernance, pare-feu).
+* **Auth :** **e-mail + mot de passe** — TrainHeroic ne délivre **pas**
+  de clé API : `POST /auth` → `session_id` (en-tête `session-token`),
+  sessions ~1–2 h, **re-login automatique** sur 401/403 (pas de refresh
+  token). Le client SDK est mis en cache par (e-mail, mot de passe) — le
+  secret n'est jamais en clé de cache, et `HALEX_MASTER_KEY` chiffre les
+  credentials au repos comme toute autre source.
+* **Comptes à lier :** `/v5/athletes` (roster coach — `fetchCoachRoster`) ;
+  compte **personnel** non coach → repli sur l'utilisateur lui-même
+  (`GET /user/simple`).
+* **Lectures :** historique d'un athlète de roster via
+  `/3.0/coach/athlete/programworkout/range/{athleteId}`
+  (`fetchCoachAthleteWorkouts`), repli sur l'historique propre
+  (`/3.0/athlete/programworkout/range`) sur **4xx** ; sur **5xx** l'erreur
+  remonte (jamais de mélange de comptes). `presentAthleteWorkouts` fond
+  la copie prescrite et la copie enregistrée en une vue : blocs →
+  exercices (`prescribed`/`performed`, unités), `rpe`, notes.
+* **Champs réels :** `metrics.rpe` (RPE de séance) ; **pas** de flux
+  quotidien `free_text` ni `body_weight` (non produits sur le chemin réel
+  — le texte libre de l'athlète passe par `workouts.comments` = notes de
+  séance + notes par exercice, sensible masqué par défaut ; le `detail`
+  n'emporte que du structurel et des notes **coach**).
+* **Écriture :** passthrough non implémenté (refus explicite) ;
+  `planWorkout` non câblée sur la source réelle (le SDK sait écrire —
+  calendrier, à venir) — **brouillon uniquement** pour l'instant.
+
 ---
 
 ## 2. Règles de Confidentialité par Défaut

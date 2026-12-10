@@ -93,7 +93,7 @@ halex/
 │   │   ├── mock.ts                   # Fixtures déterministes (semis du brouillon)
 │   │   ├── mock-state.ts             # État brouillon en mémoire : gérable (ajout/suppr.), éphémère
 │   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
-│   │   └── trainheroic/              # Connecteur TrainHeroic (OAuth client credentials)
+│   │   └── trainheroic/              # Connecteur TrainHeroic (SDK officiel @trainheroic-unofficial — e-mail + mot de passe)
 │   ├── sync/
 │   │   └── orchestrator.ts           # Synchronisation manuelle / planifiée vers SQLite
 │   ├── privacy/

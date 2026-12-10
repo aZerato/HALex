@@ -1,5 +1,17 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { FieldManifestEntry, PlatformConnector, PlatformAccountRef } from "../contract.js";
+import {
+  TrainHeroicClient,
+  TrainHeroicHttpError,
+  fetchAthleteWorkouts,
+  fetchCoachAthleteWorkouts,
+  fetchCoachRoster,
+  loginTrainHeroic,
+  presentAthleteWorkouts,
+  type AthleteWorkoutView,
+  type ProgramWorkout,
+} from "@trainheroic-unofficial/js";
+import type { FieldManifestEntry, PlatformAccountRef, PlatformConnector } from "../contract.js";
 import type { PlanInput, PlanResult, RawMetric, RawWorkout } from "../contract.js";
 import { mockPlannedWorkout } from "../mock.js";
 import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
@@ -8,10 +20,17 @@ import { isMockSource } from "../../config-loader.js";
 /**
  * Connecteur TrainHeroic.
  *
- * Auth : client credentials OAuth2 (`client_id` + `client_secret`), ou clé API
- * directe. En brouillon (clé `HALEX_MOCK_TRAINHEROIC` — autorité UNIQUE) :
- * fausse API en mémoire — état gérable (les écritures d'agent
- * y sont appliquées), éphémère (perdu au redémarrage), zéro réseau.
+ * **API réelle via le SDK officiel** `@trainheroic-unofficial/js` — pas de
+ * backend intermédiaire, pas d'OAuth maison : TrainHeroic ne délivre PAS
+ * de clé API, l'auth est **e-mail + mot de passe** (`POST /auth` →
+ * `session_id`, en-tête `session-token`) ; le SDK gère la session (~1–2 h,
+ * re-login automatique sur 401/403). HALex n'ajoute que
+ * **l'anonymisation** par-dessus (ATH-XXX, gouvernance des champs,
+ * pare-feu Zone 2).
+ *
+ * En brouillon (clé `HALEX_MOCK_TRAINHEROIC` — autorité UNIQUE) : fausse
+ * API en mémoire — état gérable (les écritures d'agent y sont appliquées),
+ * éphémère (perdu au redémarrage), zéro réseau.
  */
 
 const thManifest: FieldManifestEntry[] = [
@@ -59,30 +78,110 @@ const thManifest: FieldManifestEntry[] = [
 ];
 
 interface ThCreds {
-  client_id: string;
-  client_secret: string;
-  base_url?: string;
+  email: string;
+  password: string;
 }
 
 const credsSchema = z.object({
-  client_id: z.string().min(1),
-  client_secret: z.string().min(1),
-  // Le formulaire UI envoie "" pour un champ laissé vide : accepté puis
-  // normalisé vers l'URL de référence (voir effectiveBase).
-  base_url: z.union([z.string().min(1), z.literal("")]).optional(),
+  email: z.string().min(1),
+  password: z.string().min(1),
 });
-
-const DEFAULT_BASE = "https://api.trainheroic.com";
-
-/** `base_url` effective : celle saisie (non vide), sinon l'URL de référence. */
-function effectiveBase(creds: ThCreds): string {
-  const b = (creds.base_url ?? "").replace(/\/+$/, "");
-  return b.length > 0 ? b : DEFAULT_BASE;
-}
 
 /** Brouillon : l'autorité UNIQUE est la clé env `HALEX_MOCK_TRAINHEROIC`. */
 function isMockBase(): boolean {
   return isMockSource("trainheroic");
+}
+
+/**
+ * Un client SDK par (e-mail, mot de passe) : le SDK met la session en cache
+ * pour la vie du client et se re-authentifie une fois sur 401/403 — on
+ * n'épase pas le mot de passe à chaque appel. La clé du cache est un hash
+ * (jamais le secret lui-même).
+ */
+const clients = new Map<string, TrainHeroicClient>();
+
+function clientFor(creds: ThCreds): TrainHeroicClient {
+  const key = createHash("sha256").update(`${creds.email}:${creds.password}`).digest("hex");
+  let client = clients.get(key);
+  if (!client) {
+    client = new TrainHeroicClient(creds.email, creds.password);
+    clients.set(key, client);
+  }
+  return client;
+}
+
+/**
+ * Séances d'un compte, en forme native du SDK (`presentAthleteWorkouts` —
+ * copie prescrite + copie enregistrée fondues en une vue) :
+ *  - compte de roster d'un coach → vue coach (`/3.0/coach/athlete/…`) ;
+ *  - 4xx (« pas au roster » / compte personnel) → repli historique propre ;
+ *  - 5xx → erreur remontée (jamais de mélange de comptes).
+ */
+async function readRealWorkouts(
+  creds: ThCreds,
+  account: PlatformAccountRef,
+  window: { startDate: string; endDate: string },
+): Promise<AthleteWorkoutView[]> {
+  const client = clientFor(creds);
+  let raw: ProgramWorkout[];
+  try {
+    raw = await fetchCoachAthleteWorkouts(client, Number(account.externalId), window.startDate, window.endDate);
+  } catch (e) {
+    const status = e instanceof TrainHeroicHttpError ? e.status : 0;
+    if (status > 0 && status >= 500) throw e;
+    raw = await fetchAthleteWorkouts(client, window.startDate, window.endDate);
+  }
+  return presentAthleteWorkouts(raw);
+}
+
+/**
+ * Vue SDK → séance brute normalisée (Zone 1). Le texte libre de l'athlète
+ * (notes de séance + notes par exercice) ne passe QUE par `comments`
+ * (sensible, masqué par défaut) — le `detail` n'emporte que du structurel
+ * et des notes COACH (`instruction`).
+ */
+function toRawWorkout(v: AthleteWorkoutView, rawName: string): RawWorkout {
+  const exerciseCount = v.blocks.reduce((n, b) => n + b.exercises.length, 0);
+  const mainLift = v.blocks[0]?.exercises[0]?.title ?? null;
+  const texts: string[] = [];
+  if (v.notes) texts.push(v.notes);
+  for (const b of v.blocks) {
+    for (const e of b.exercises) {
+      if (e.notes) texts.push(`${e.title} : ${e.notes}`);
+    }
+  }
+  return {
+    externalWorkoutId: v.id != null ? String(v.id) : `th-${v.date}-${v.title}`,
+    date: v.date,
+    title: v.title,
+    summary: {
+      type: "strength",
+      main_lift: mainLift,
+      duration_min: null,
+      exercise_count: exerciseCount,
+    },
+    detail:
+      v.blocks.length > 0
+        ? {
+            blocks: v.blocks.map((b) => ({
+              title: b.title,
+              instruction: b.instruction,
+              is_test: b.isTest,
+              exercises: b.exercises.map((e) => ({
+                id: e.exerciseId,
+                title: e.title,
+                instruction: e.instruction,
+                units: e.units,
+                prescribed: e.prescribed,
+                performed: e.performed,
+              })),
+            })),
+          }
+        : null,
+    durationMin: null,
+    ...(texts.length > 0 ? { comments: texts.join("\n") } : {}),
+    rawAthleteLabel: rawName,
+  };
 }
 
 export const trainHeroicConnector: PlatformConnector = {
@@ -90,26 +189,18 @@ export const trainHeroicConnector: PlatformConnector = {
   label: "TrainHeroic",
   fieldManifest: thManifest,
   authSchema: [
-    { name: "client_id", label: "Client ID", type: "apiKey", required: true },
-    { name: "client_secret", label: "Client Secret", type: "password", required: true },
-    { name: "base_url", label: "URL de l'API", type: "text", required: false },
+    { name: "email", label: "E-mail", type: "text", required: true },
+    { name: "password", label: "Mot de passe", type: "password", required: true },
   ],
   isMockConnection: () => isMockBase(),
 
   async testConnection(credsRaw: Record<string, string>): Promise<void> {
     const creds = credsSchema.parse(credsRaw);
     if (isMockBase()) return;
-    const res = await fetch(`${effectiveBase(creds)}/oauth/token`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        client_id: creds.client_id,
-        client_secret: creds.client_secret,
-        grant_type: "client_credentials",
-        scope: "workouts:read athletes:read",
-      }),
-    });
-    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /oauth/token`);
+    const session = await loginTrainHeroic(creds.email, creds.password);
+    if (!session) {
+      throw new Error("TrainHeroic a refusé la connexion (e-mail / mot de passe).");
+    }
   },
 
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
@@ -120,13 +211,32 @@ export const trainHeroicConnector: PlatformConnector = {
         { externalId: "th-mock-2", externalName: "Athlète TH (démo 2)" },
       ];
     }
-    const token = await obtainToken(creds);
-    const res = await fetch(`${effectiveBase(creds)}/api/athletes`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /athletes`);
-    const data = (await res.json()) as { user_id: string; name: string }[];
-    return data.map((a) => ({ externalId: String(a.user_id), externalName: a.name }));
+    const client = clientFor(creds);
+    // Compte coach : le roster (/v5/athletes) — les comptes à lier.
+    try {
+      const roster = await fetchCoachRoster(client);
+      if (roster.length > 0) {
+        return roster.map((a) => ({
+          externalId: String(a.id),
+          externalName: a.name ?? `Athlète ${a.id}`,
+        }));
+      }
+    } catch {
+      // Pas un compte coach (ou dérive API) → repli personnel ci-dessous.
+    }
+    // Compte personnel : l'utilisateur lui-même.
+    const res = await client.request<{
+      id: number | string;
+      firstName?: string;
+      lastName?: string;
+      username?: string;
+    }>("GET", "/user/simple");
+    const me = res.data;
+    const name =
+      [me.firstName, me.lastName].filter(Boolean).join(" ").trim() ||
+      me.username ||
+      `Compte ${String(me.id)}`;
+    return [{ externalId: String(me.id), externalName: name }];
   },
 
   async fetchWorkouts(
@@ -139,24 +249,8 @@ export const trainHeroicConnector: PlatformConnector = {
       // Fausse API : état brouillon partagé (les ajouts d'Hermes y figurent).
       return readWorkouts("trainheroic", account.externalId, "strength", window);
     }
-    const token = await obtainToken(creds);
-    const url =
-      `${effectiveBase(creds)}/api/athletes/${encodeURIComponent(account.externalId)}/workouts` +
-      `?start=${window.startDate}&end=${window.endDate}`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /workouts`);
-    const rows = (await res.json()) as ThWorkoutRow[];
-    return rows.map((r) => ({
-      externalWorkoutId: r.workout_id,
-      date: r.date,
-      title: r.title,
-      summary: { type: "strength", exercises: r.exercise_count, duration_min: r.duration_min },
-      detail: r.exercises ? { exercises: r.exercises } : null,
-      durationMin: r.duration_min ?? null,
-      rawAthleteLabel: r.athlete_label,
-    }));
+    const views = await readRealWorkouts(creds, account, window);
+    return views.map((v) => toRawWorkout(v, account.externalName));
   },
 
   async fetchMetrics(
@@ -168,23 +262,18 @@ export const trainHeroicConnector: PlatformConnector = {
     if (isMockBase()) {
       return readMetrics("trainheroic", account.externalId, "strength", window);
     }
-    const token = await obtainToken(creds);
-    const url =
-      `${effectiveBase(creds)}/api/athletes/${encodeURIComponent(account.externalId)}/metrics` +
-      `?start=${window.startDate}&end=${window.endDate}`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /metrics`);
-    const rows = (await res.json()) as ThMetricRow[];
-    return rows.map((r) => ({
-      date: r.date,
-      values: {
-        rpe: r.rpe ?? null,
-        body_weight: r.body_weight ?? null,
-        free_text: r.notes ?? null,
-      },
-    }));
+    // Réel : le RPE par séance est la seule métrique canonique avec un
+    // équivalent quotidien dans l'API TH. Pas de flux quotidien
+    // `free_text` (le texte libre vit dans les notes de séance →
+    // `workouts.comments`) ni de `body_weight` (pas de flux poids vérifié)
+    // : ces clés ne sont pas produites sur le chemin réel.
+    const views = await readRealWorkouts(creds, account, window);
+    return views
+      .filter((v) => v.rpe != null)
+      .map((v) => ({
+        date: v.date,
+        values: { rpe: v.rpe, body_weight: null, free_text: null },
+      }));
   },
 
   async planWorkout(
@@ -206,58 +295,14 @@ export const trainHeroicConnector: PlatformConnector = {
         message: `Séance ajoutée au brouillon TrainHeroic pour le ${plan.date} (visible après synchronisation).`,
       };
     }
-    // L'API publique de TrainHeroic est en lecture seule : la planification
-    // n'est pas disponible hors mode brouillon.
+    // Le SDK sait écrire (calendriers), mais la planification HALex n'est
+    // pas encore câblée sur la source réelle : brouillon uniquement.
     return {
       ok: false,
       date: plan.date,
       name: plan.name,
       message:
-        "TrainHeroic ne propose pas d'écriture publique : la planification n'est pas disponible pour cette source.",
+        "Planification TrainHeroic : pas encore câblée sur la source réelle (SDK) — disponible en mode brouillon.",
     };
   },
 };
-
-interface ThWorkoutRow {
-  workout_id: string;
-  date: string;
-  title: string;
-  exercise_count: number;
-  duration_min: number;
-  exercises?: Record<string, unknown>[];
-  athlete_label?: string;
-}
-
-interface ThMetricRow {
-  date: string;
-  rpe?: number;
-  body_weight?: number;
-  notes?: string;
-}
-
-interface TokenCache {
-  token: string;
-  expiresAt: number;
-}
-
-let tokenCache: TokenCache | null = null;
-
-async function obtainToken(creds: ThCreds): Promise<string> {
-  if (tokenCache && tokenCache.expiresAt > Date.now() + 5000) return tokenCache.token;
-  const res = await fetch(`${effectiveBase(creds)}/oauth/token`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      client_id: creds.client_id,
-      client_secret: creds.client_secret,
-      grant_type: "client_credentials",
-      scope: "workouts:read athletes:read",
-    }),
-  });
-  if (!res.ok) throw new Error(`TrainHeroic a répondu ${res.status} sur /oauth/token`);
-  const data = (await res.json()) as { access_token: string; expires_in: number };
-  tokenCache = { token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 };
-  return data.access_token;
-}
-
-

@@ -80,7 +80,8 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 - **Description :** Traduit une demande d'entraînement en écriture vers les
   plateformes **liées** de l'athlète désigné (ex. *« ajoute une sortie de
   10 km pour Faucon »* → planifiée sur Nolio ; TrainHeroic renvoie un motif
-  de refus explicite, API publique en lecture seule).
+  de refus explicite : la planification n'est pas encore câblée sur la
+  source réelle (SDK) — brouillon uniquement).
 - **Entrées :**
   - `athleteId` (`string`, ex. `"ATH-042"`)
   - `source` (`"nolio"` | `"trainheroic"` | `"all"`, défaut `all`)
@@ -141,8 +142,9 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
     `GET /metrics/items/` ; récurrence (`recurrence`) ;
   - tout endpoint de l'API v2, à l'épreuve du pare-feu (la cible reste
     imposée, la réponse reste épurée).
-- **TrainHeroic :** passthrough non implémenté (API publique non
-  documentée) — refus explicite ; les lectures passent par
+- **TrainHeroic :** passthrough non implémenté (pas d'API publique
+  documentée — les appels passent par le SDK officiel
+  `@trainheroic-unofficial`) — refus explicite ; les lectures passent par
   `halex_get_workouts` / `halex_get_metrics` sur les données
   synchronisées.
 - **Éthique d'écriture :** le coach est le seul à autoriser ; chaque

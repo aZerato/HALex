@@ -121,7 +121,7 @@ let thConnId = "";
   const thConn = (await post("/api/v1/connections", {
     source: "trainheroic",
     label: "TrainHeroic E2E",
-    credentials: { client_id: "id", client_secret: "secret", base_url: "mock://th" },
+    credentials: { email: "mock@th.mock", password: "mock", base_url: "mock://th" },
   })) as { id: string };
   thConnId = thConn.id;
   const thSync = (await post(`/api/v1/connections/${thConn.id}/sync`, {})) as { accounts: number };
@@ -352,7 +352,7 @@ ok(conns2.length === 0, "aucune connexion résiduelle");
 //    hors brouillon.
 {
   const cMock = (await post("/api/v1/connections", { source: "nolio", label: "Nolio — Brouillon", credentials: { api_key: "mock", base_url: "mock://nolio" } })) as { id: string };
-  const cMockTh = (await post("/api/v1/connections", { source: "trainheroic", label: "TrainHeroic — Brouillon", credentials: { client_id: "mock", client_secret: "mock", base_url: "mock://th" } })) as { id: string };
+  const cMockTh = (await post("/api/v1/connections", { source: "trainheroic", label: "TrainHeroic — Brouillon", credentials: { email: "mock@th.mock", password: "mock", base_url: "mock://th" } })) as { id: string };
   ok(cMock.id.length > 0 && cMockTh.id.length > 0, "deux instances : connexions brouillon acceptées quand les clés sont ON (instance mock)");
   const inst1 = (await get("/api/v1/instance")) as { instance: string };
   ok(inst1.instance === "mock", "deux instances : /api/v1/instance = mock (clés ON)");
