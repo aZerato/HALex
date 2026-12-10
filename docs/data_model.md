@@ -12,7 +12,7 @@
 * **Source préservée :** aucune unification en blob indifférenciable. Chaque
   séance et chaque métrique conserve sa provenance native (`source` =
   `"nolio"`, `"trainheroic"`, …) via `athlete_links` → `platform_accounts`.
-* **Identifiants chiffrés au repos :** `platform_connections.credentials_ciphertext`
+* **Identifiants chiffrés :** `platform_connections.credentials_ciphertext`
   contient uniquement le ciphertext AES-256-GCM (préfixe `v1:`) — jamais le
   plaintext (voir `src/crypto/vault.ts`).
 

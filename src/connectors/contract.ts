@@ -54,6 +54,13 @@ export interface PlatformConnector {
   readonly authSchema: AuthField[];
   /** Vérifie la connexion (token/secret) sans side-effect lourd. */
   testConnection(creds: Record<string, string>): Promise<void>;
+  /**
+   * La connexion (credentials) est-elle en BROUILLON (fausse API en mémoire) ?
+   * L'UI distingue visuellement les connexions brouillon des OFFICIELLES ; la
+   * logique fait foi du connecteur (clé d'activation par source OU
+   * `base_url` `mock://…`).
+   */
+  isMockConnection?(creds: Record<string, string>): boolean;
   /** Récupère la liste des comptes/athlètes visibles pour la liaison. */
   listAccounts(
     creds: Record<string, string>,

@@ -4,8 +4,12 @@ import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from ".
 
 /**
  * Écran 1 — Connexions plateformes.
- * Formulaire dynamique issu de l'`authSchema` du connecteur ; les credentials
- * sont chiffrés (AES-256-GCM) et jamais réaffichés (masquage ••••).
+ * Une carte par plateforme, tampon BROUILLON (clé d'activation par source)
+ * ou OFFICIELLE. En brouillon : aucune connexion réelle n'est possible —
+ * pas de saisie d'identifiants, le bouton « Activer le brouillon » crée la
+ * connexion `mock://` (credentials fictifs). En officiel : formulaire
+ * dynamique issu de l'`authSchema` (credentials chiffrés AES-256-GCM,
+ * jamais réaffichés — masquage ••••).
  */
 export function Connections() {
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
@@ -41,6 +45,28 @@ export function Connections() {
     setSelected(id);
     const c = connectors.find((x) => x.id === id);
     setForm(Object.fromEntries(c?.authSchema.map((f) => [f.name, ""] as const) ?? []));
+  }
+
+  /** Brouillon : crée la connexion `mock://<source>` (credentials fictifs). */
+  async function activateMock(sourceId: string) {
+    const c = connectors.find((x) => x.id === sourceId);
+    if (!c) return;
+    setBusy("mock:" + sourceId);
+    try {
+      const credentials = Object.fromEntries(
+        c.authSchema.map((f) => [f.name, f.name === "base_url" ? `mock://${sourceId}` : "mock"] as const),
+      );
+      await api.post("/api/v1/connections", {
+        source: sourceId,
+        label: `${c.label} — Brouillon`,
+        credentials,
+      });
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function save() {
@@ -121,25 +147,68 @@ export function Connections() {
 
   return (
     <div>
-      <Section index="01" title="Connexions plateformes" subtitle="Identifiants chiffrés au repos (AES-256-GCM)">
+      <Section index="01" title="Connexions plateformes" subtitle="Identifiants chiffrés">
         <div className="grid md:grid-cols-2 gap-4">
-          <Panel className="rise rise-1">
-            <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint mb-3">
-              Nouvelle connexion
-            </p>
-            <div className="space-y-3">
-              <Field label="Source (registre des connecteurs)">
-                <select className={inputClass} value={selected} onChange={(e) => pickConnector(e.target.value)}>
-                  <option value="">— Choisir —</option>
-                  {connectors.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+          <div className="space-y-3">
+            {connectors.map((c) => {
+              const hasConn = connections.some((r) => r.source === c.id);
+              return (
+                <Panel key={c.id} className="rise rise-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-display font-bold">{c.label}</span>
+                    <span
+                      className={`stamp ${c.mockActive ? "text-warn" : "text-exposed"}`}
+                      title={
+                        c.mockActive
+                          ? "Clé d'activation brouillon : aucune requête réseau ne sort de HALex"
+                          : "API réelle de la plateforme"
+                      }
+                    >
+                      {c.mockActive ? "Brouillon" : "Officielle"}
+                    </span>
+                  </div>
+                  <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
+                    {c.mockActive
+                      ? "Fausse API en mémoire : zéro réseau, état éphémère (perdu au redémarrage). Aucune connexion réelle."
+                      : "API réelle : identifiants chiffrés (AES-256-GCM), jamais réaffichés."}
+                  </p>
+                  <div className="mt-3">
+                    {c.mockActive ? (
+                      <Btn kind="ghost" disabled={hasConn || busy !== null} onClick={() => void activateMock(c.id)}>
+                        {hasConn ? "Brouillon actif" : "Activer le brouillon"}
+                      </Btn>
+                    ) : (
+                      <Btn kind="ghost" disabled={busy !== null} onClick={() => pickConnector(c.id)}>
+                        {hasConn ? "Ajouter une connexion" : "Configurer la connexion"}
+                      </Btn>
+                    )}
+                  </div>
+                </Panel>
+              );
+            })}
+            {current && !current.mockActive && (
+              <Panel className="rise rise-1">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
+                    Connexion {current.label}
+                  </p>
+                  <button className="font-mono text-[10px] text-paper-faint hover:text-paper" onClick={() => setSelected("")}>
+                    Annuler
+                  </button>
+                </div>
+                <div className="space-y-3">
               {current?.authSchema.map((f) => (
-                <Field key={f.name} label={f.label} hint={f.type === "password" || f.type === "apiKey" ? "Chiffré, jamais réaffiché" : undefined}>
+                <Field
+                  key={f.name}
+                  label={f.label}
+                  hint={
+                    f.type === "password" || f.type === "apiKey"
+                      ? "Chiffré, jamais réaffiché"
+                      : f.name === "base_url"
+                        ? "Vide = URL de référence — « mock://… » force le brouillon sur cette connexion"
+                        : undefined
+                  }
+                >
                   <input
                     className={inputClass}
                     type={f.type === "password" ? "password" : "text"}
@@ -151,11 +220,13 @@ export function Connections() {
               <Field label="Libellé">
                 <input className={inputClass} value={label} onChange={(e) => setLabel(e.target.value)} placeholder={current?.label} />
               </Field>
-              <Btn onClick={save} disabled={!current || busy !== null} type="submit">
+              <Btn onClick={save} disabled={busy !== null} type="submit">
                 {busy === "save" ? "Enregistrement…" : "Enregistrer (chiffré)"}
               </Btn>
-            </div>
-          </Panel>
+                </div>
+              </Panel>
+            )}
+          </div>
 
           <div className="space-y-3">
             {connections.map((c) => {
@@ -166,6 +237,16 @@ export function Connections() {
                     <div className="flex items-baseline gap-3 min-w-0">
                       <span className="font-display font-bold">{connector?.label ?? c.source}</span>
                       <span className="font-mono text-[10px] text-paper-faint">{c.label}</span>
+                      <span
+                        className={`stamp ${c.mock ? "text-warn" : "text-exposed"}`}
+                        title={
+                          c.mock
+                            ? "Brouillon : fausse API en mémoire (aucune requête réseau) — l'état est éphémère, perdu au redémarrage"
+                            : "Connexion officielle : API réelle de la plateforme"
+                        }
+                      >
+                        {c.mock ? "Brouillon" : "Officielle"}
+                      </span>
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="font-mono text-xs" title="Credentials masqués (AES-256-GCM)">

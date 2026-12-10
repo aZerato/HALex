@@ -9,8 +9,9 @@ import type {
   PlanResult,
 } from "../contract.js";
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
-import { mockWorkouts, mockMetrics, mockPlan, mockPassthrough } from "../mock.js";
-import { isMockMode } from "../../config-loader.js";
+import { mockPassthrough, mockPlannedWorkout } from "../mock.js";
+import { addWorkout, readMetrics, readWorkouts, removeWorkout } from "../mock-state.js";
+import { isMockSource } from "../../config-loader.js";
 
 /**
  * Connecteur Nolio — API v2 (https://www.nolio.io/api/v2/).
@@ -26,7 +27,9 @@ import { isMockMode } from "../../config-loader.js";
  * `athletes: [usr_…]`, jamais `?athlete=` sur un create). Le sport est un id
  * opaque du catalogue `spt_…`, résolu via `GET /sports/`.
  *
- * En mode `mock://` : fixtures déterministes, zéro réseau.
+ * En brouillon (clé `HALEX_MOCK_NOLIO` ou `base_url` `mock://…`) : fausse
+ * API en mémoire — état gérable (les écritures d'agent y sont appliquées),
+ * éphémère (perdu au redémarrage), zéro réseau.
  */
 
 const nolioManifest: FieldManifestEntry[] = [
@@ -68,7 +71,7 @@ function effectiveBase(creds: NolioCreds): string {
 }
 
 function isMockBase(creds: NolioCreds): boolean {
-  return isMockMode() || effectiveBase(creds).startsWith("mock://");
+  return isMockSource("nolio") || effectiveBase(creds).startsWith("mock://");
 }
 
 /**
@@ -230,6 +233,7 @@ export const nolioConnector: PlatformConnector = {
     { name: "api_key", label: "Token personnel (nolio_sk_…)", type: "apiKey", required: true },
     { name: "base_url", label: "URL de l'API (défaut : https://www.nolio.io/api/v2/)", type: "text", required: false },
   ],
+  isMockConnection: (credsRaw: Record<string, string>) => isMockBase(nolioCredsSchema.parse(credsRaw)),
 
   async testConnection(credsRaw: Record<string, string>): Promise<void> {
     const creds = nolioCredsSchema.parse(credsRaw);
@@ -267,7 +271,8 @@ export const nolioConnector: PlatformConnector = {
   ): Promise<RawWorkout[]> {
     const creds = nolioCredsSchema.parse(credsRaw);
     if (isMockBase(creds)) {
-      return mockWorkouts({ source: "nolio", account: account.externalId, window, profile: "endurance" });
+      // Fausse API : état brouillon partagé (les ajouts d'Hermes y figurent).
+      return readWorkouts("nolio", account.externalId, "endurance", window);
     }
     const rows = await listAll<RealTrainingRow>(creds, "/real/trainings/", {
       athlete: athleteParam(account),
@@ -303,7 +308,7 @@ export const nolioConnector: PlatformConnector = {
   ): Promise<RawMetric[]> {
     const creds = nolioCredsSchema.parse(credsRaw);
     if (isMockBase(creds)) {
-      return mockMetrics({ source: "nolio", account: account.externalId, window });
+      return readMetrics("nolio", account.externalId, "endurance", window);
     }
     const athlete = athleteParam(account);
     const [items, values] = await Promise.all([
@@ -331,7 +336,17 @@ export const nolioConnector: PlatformConnector = {
   ): Promise<PlanResult> {
     const creds = nolioCredsSchema.parse(credsRaw);
     if (isMockBase(creds)) {
-      return mockPlan({ source: "nolio", account: account.externalId, plan });
+      // Écriture brouillon : la séance entre dans l'état partagé — visible
+      // à la synchronisation suivante (façon « la fausse API est modifiée »).
+      const w = mockPlannedWorkout({ source: "nolio", account: account.externalId, plan });
+      addWorkout("nolio", account.externalId, "endurance", w);
+      return {
+        ok: true,
+        externalEventId: w.externalWorkoutId,
+        date: plan.date,
+        name: plan.name,
+        message: `Séance ajoutée au brouillon Nolio pour le ${plan.date} (visible après synchronisation).`,
+      };
     }
     const sport = await resolveSport(creds, plan.sportName);
     if (!sport) {
@@ -377,7 +392,34 @@ export const nolioConnector: PlatformConnector = {
   ): Promise<PassthroughResponse> {
     const creds = nolioCredsSchema.parse(credsRaw);
     if (isMockBase(creds)) {
-      return mockPassthrough({ source: "nolio", account: account.externalId, req });
+      // Écriture NATIVE (Hermes) : l'effet est appliqué au brouillon, puis la
+      // réponse simulée est renvoyée (épurée avant Zone 2 par le gateway).
+      let created: RawWorkout | null = null;
+      if (req.method === "POST" && req.path.startsWith("/planned/trainings/")) {
+        const b = (req.body ?? {}) as Record<string, unknown>;
+        created = mockPlannedWorkout({
+          source: "nolio",
+          account: account.externalId,
+          plan: {
+            name: String(b.name ?? "Séance"),
+            date: String(b.date_start ?? new Date().toISOString().slice(0, 10)),
+            sportName: String(b.sport ?? "Course"),
+            rpe: typeof b.rpe === "number" ? b.rpe : undefined,
+          },
+        });
+        addWorkout("nolio", account.externalId, "endurance", created);
+      } else if (req.method === "DELETE") {
+        const m = req.path.match(/\/planned\/trainings\/([^\/?]+)\/?/);
+        const id = m?.[1];
+        if (id) removeWorkout("nolio", account.externalId, "endurance", id);
+      }
+      // Le POST renvoie l'événement CRÉÉ (id lisible Zone 2 : l'agent peut
+      // ensuite `DELETE /planned/trainings/<id>/`) + le payload d'échantillon
+      // (PII/GPS/secrets) qui prouve l'épure avant Zone 2.
+      const base = mockPassthrough({ source: "nolio", account: account.externalId, req });
+      return created
+        ? { ...base, data: { id: created.externalWorkoutId, ...(base.data as Record<string, unknown>) } }
+        : base;
     }
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(req.params ?? {})) params.set(k, v);

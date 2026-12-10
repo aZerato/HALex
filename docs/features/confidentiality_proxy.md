@@ -38,9 +38,19 @@ Un connecteur est *déclaratif* et implémente :
 créer `src/connectors/<source>/connector.ts` et l'enregistrer — aucun autre
 point d'entrée à modifier.
 
-**Mode brouillon** (`HALEX_MOCK_CONNECTORS=true` ou `base_url = mock://…`) :
-fixtures déterministes (graine = hash de l'identifiant du compte, voir
-`src/connectors/mock.ts`), zéro réseau — développement et tests sans comptes.
+**Mode brouillon** (clés par connecteur `HALEX_MOCK_NOLIO` /
+`HALEX_MOCK_TRAINHEROIC`, ou `base_url = mock://…` par connexion) : fausse API **en mémoire**
+(`src/connectors/mock.ts` + `mock-state.ts`), zéro réseau — développement et
+tests sans comptes. L'état est **gable** : une écriture d'agent
+(`halex_plan_workout`, ou passthrough `POST`/`DELETE` Nolio) modifie la
+fausse API ; la synchro suivante ingère l'ajout (le POST mock renvoie
+l'id de l'événement créé, lisible Zone 2, pour le `DELETE` suivant).
+**Éphémère** : rien n'est persisté — un redémarrage re-sème les fixtures
+déterministes (graine = hash de l'identifiant du compte) et les ajouts
+disparaissent. La fausse API TrainHeroic reproduit les objets du DTO
+`trainheroic-unofficial` (blocs → exercices référencés par `id` de
+bibliothèque, `primaryUnit`/`secondaryUnit`). L'UI et
+`GET /api/v1/connections` marquent les connexions BROUILLON / OFFICIELLE.
 
 ### 2bis. Nolio — API v2 (réelle)
 * **Base & normalisation :** `base_url` acceptée telle quelle — racine

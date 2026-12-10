@@ -11,7 +11,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 // Hérmétique : le chemin réseau réel (pas les fixtures `mock://`).
-process.env.HALEX_MOCK_CONNECTORS = "false";
+process.env.HALEX_MOCK_NOLIO = "false";
 
 const { registry } = await import("../src/connectors/registry.js");
 const connector = registry.get("nolio");

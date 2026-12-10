@@ -75,21 +75,34 @@ async function buildApp(ctx: AppContext) {
       id: c.id,
       label: c.label,
       authSchema: c.authSchema,
+      // Brouillon actif pour cette source (clé d'activation par connecteur) :
+      // le formulaire le signale. Les connexions `mock://…` sans clé env sont
+      // détectées ligne par ligne dans la liste des connexions.
+      mockActive: config.mock?.[c.id as "nolio" | "trainheroic"] ?? false,
     }));
   });
 
   // --- Connexions plateformes (Zone 1) ------------------------------------
   app.get("/api/v1/connections", async () => {
+    // Le drapeau `mock` distingue visuellement les connexions BROUILLON
+    // (fausse API en mémoire) des OFFICIELLES : même logique que le
+    // connecteur (clé d'activation par source OU `base_url` `mock://…`).
     return db.raw
       .prepare("SELECT id, source, label, last_sync_at, last_sync_error, created_at FROM platform_connections ORDER BY created_at")
-      .all() as {
-      id: string;
-      source: string;
-      label: string;
-      last_sync_at: number | null;
-      last_sync_error: string | null;
-      created_at: number;
-    }[];
+      .all()
+      .map((row) => {
+        const r = row as {
+          id: string;
+          source: string;
+          label: string;
+          last_sync_at: number | null;
+          last_sync_error: string | null;
+          created_at: number;
+        };
+        const connector = registry.get(r.source as "nolio" | "trainheroic");
+        const creds = loadConnectionCredentials(db, config.masterKey, r.id);
+        return { ...r, mock: connector.isMockConnection?.(creds) ?? false };
+      });
   });
 
   const connectionSchema = z.object({

@@ -12,8 +12,9 @@ import path from "node:path";
  * - `HALEX_PORT` : port HTTP de l'UI Coach & API locale (défaut 3400).
  * - `HALEX_HOST` : bind par défaut `127.0.0.1` (auto-hébergement locale).
  * - `HALEX_MCP_HTTP_ENABLED` : expose-t-on `/mcp` en Streamable HTTP ?
- * - `HALEX_MOCK_CONNECTORS` : mode brouillon des connecteurs (fixtures locales,
- *   aucun appel réseau) — utile pour développer sans comptes réels.
+ * - `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` : clés d'activation
+ *   INDÉPENDANTE du brouillon par connecteur (fausse API en mémoire, zéro
+ *   réseau) — pour développer/tester sans compte réel.
  */
 
 const envSchema = z.object({
@@ -24,9 +25,8 @@ const envSchema = z.object({
   HALEX_MCP_HTTP_ENABLED: z
     .enum(["true", "false"])
     .default("false"),
-  HALEX_MOCK_CONNECTORS: z
-    .enum(["true", "false"])
-    .default("false"),
+  HALEX_MOCK_NOLIO: z.enum(["true", "false"]).default("false"),
+  HALEX_MOCK_TRAINHEROIC: z.enum(["true", "false"]).default("false"),
 });
 
 export interface Config {
@@ -35,7 +35,12 @@ export interface Config {
   port: number;
   host: string;
   mcpHttpEnabled: boolean;
-  mockConnectors: boolean;
+  /**
+   * Brouillon PAR CONNECTEUR (clé d'activation indépendante par source).
+   * `loadConfig` le calcule ; une app test peut l'omettre (les connecteurs
+   * lisent l'environnement via `isMockSource`).
+   */
+  mock?: { nolio: boolean; trainheroic: boolean };
 }
 
 function parseEnvFile(file: string): Record<string, string> {
@@ -98,7 +103,8 @@ export function loadConfig(cwd: string = process.cwd()): Config {
       `HALEX_PORT=${env.HALEX_PORT}`,
       `HALEX_HOST=${env.HALEX_HOST}`,
       `HALEX_MCP_HTTP_ENABLED=${env.HALEX_MCP_HTTP_ENABLED}`,
-      `HALEX_MOCK_CONNECTORS=${env.HALEX_MOCK_CONNECTORS}`,
+      `HALEX_MOCK_NOLIO=${env.HALEX_MOCK_NOLIO}`,
+      `HALEX_MOCK_TRAINHEROIC=${env.HALEX_MOCK_TRAINHEROIC}`,
       "",
     ];
     fs.writeFileSync(envFile, lines.join("\n"), { mode: 0o600 });
@@ -114,6 +120,9 @@ export function loadConfig(cwd: string = process.cwd()): Config {
     port: env.HALEX_PORT,
     host: env.HALEX_HOST,
     mcpHttpEnabled: env.HALEX_MCP_HTTP_ENABLED === "true",
-    mockConnectors: env.HALEX_MOCK_CONNECTORS === "true",
+    mock: {
+      nolio: env.HALEX_MOCK_NOLIO === "true",
+      trainheroic: env.HALEX_MOCK_TRAINHEROIC === "true",
+    },
   };
 }

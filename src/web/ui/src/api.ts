@@ -45,6 +45,8 @@ export type ConnectorInfo = {
   id: string;
   label: string;
   authSchema: { name: string; label: string; type: "password" | "text" | "apiKey"; required: boolean }[];
+  /** Brouillon actif pour cette source (clé d'activation par connecteur). */
+  mockActive?: boolean;
 };
 
 export type ConnectionRow = {
@@ -54,6 +56,8 @@ export type ConnectionRow = {
   last_sync_at: number | null;
   last_sync_error: string | null;
   created_at: number;
+  /** Connexion en brouillon (fausse API en mémoire) — distincte des officielles. */
+  mock?: boolean;
 };
 
 export type AthleteRow = {

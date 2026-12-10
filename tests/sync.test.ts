@@ -22,7 +22,7 @@ let sync: SyncOrchestrator;
 let connectionId = "conn-nolio";
 
 beforeAll(async () => {
-  process.env.HALEX_MOCK_CONNECTORS = "true";
+  process.env.HALEX_MOCK_NOLIO = "true";
   process.env.HALEX_MASTER_KEY = KEY;
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "halex-sync-"));
   db = openDb(path.join(tmpDir, "halex.db"));

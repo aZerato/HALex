@@ -140,7 +140,7 @@ export function Privacy() {
 
   return (
     <div>
-      <Section index="03" title="Gouvernance des données & confidentialité" subtitle="Un bloc par plateforme · masquage par défaut">
+      <Section index="03" title="Gouvernance des données & confidentialité" subtitle="Par plateforme · Par athlète">
         <div className="flex items-center gap-3 mb-6">
           <button
             onClick={() => setScope("global")}

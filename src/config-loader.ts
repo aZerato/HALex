@@ -11,9 +11,13 @@ export function getConfig(): Config {
   return cached;
 }
 
-/** Le mode brouillon (fixtures déterministes, zéro réseau) est-il actif ? */
-export function isMockMode(): boolean {
-  return getConfig().mockConnectors;
+/**
+ * Le brouillon est-il actif pour LA SOURCE donnée (clé d'activation
+ * indépendante par connecteur) ? C'est ce que lisent les connecteurs.
+ */
+export function isMockSource(source: "nolio" | "trainheroic"): boolean {
+  const c = getConfig();
+  return c.mock?.[source] ?? false;
 }
 
 /** Réinitialise le cache (tests). */

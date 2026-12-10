@@ -55,12 +55,13 @@ export class SyncOrchestrator {
       this.upsertAccount(conn.id, conn.source, acc);
     }
 
-    // 2. Séances + métriques par compte.
+    // 2. Séances + métriques par compte — comptes UNIQUES : un compte lié à
+    //    plusieurs fiches doit être lu UNE fois (pas une fois par lien).
     let workouts = 0;
     let metrics = 0;
     const linked = this.db.raw
       .prepare(
-        `SELECT a.id, a.external_id FROM platform_accounts a
+        `SELECT DISTINCT a.id, a.external_id FROM platform_accounts a
          JOIN athlete_links l ON l.platform_account_id = a.id
          WHERE a.connection_id = ?`,
       )

@@ -90,7 +90,8 @@ halex/
 │   ├── connectors/
 │   │   ├── contract.ts               # Interface PlatformConnector + FieldManifest déclaratif
 │   │   ├── registry.ts               # Registre extensible des connecteurs disponibles
-│   │   ├── mock.ts                   # Fixtures déterministes (mode HALEX_MOCK_CONNECTORS)
+│   │   ├── mock.ts                   # Fixtures déterministes (semis du brouillon)
+│   │   ├── mock-state.ts             # État brouillon en mémoire : gérable (ajout/suppr.), éphémère
 │   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
 │   │   └── trainheroic/              # Connecteur TrainHeroic (OAuth client credentials)
 │   ├── sync/
@@ -113,6 +114,7 @@ halex/
 │   ├── privacy-filter.test.ts        # Tests stricts anti-fuite PII / GPS / champs masqués
 │   ├── connectors.test.ts            # Tests de normalisation par connecteur
 │   ├── sync.test.ts                  # Pipeline synchro complet (mock) + idempotence
+│   ├── mock-state.test.ts            # État brouillon : gérable, éphémère, clé par source
 │   └── nolio-v2.test.ts              # Intégration API v2 réelle (émulation HTTP locale 127.0.0.1)
 ├── e2e-e2e.ts                        # E2E bout-en-bout (mock) : UI, liaison, MCP plan, cascade suppression
 ├── .env.example
@@ -128,5 +130,13 @@ halex/
 - `HALEX_PORT` : Port HTTP local de l'interface Coach & API (défaut : `3400`).
 - `HALEX_HOST` : Interface de bind (défaut : `127.0.0.1` — auto-hébergement locale).
 - `HALEX_MCP_HTTP_ENABLED` : `true|false` pour exposer `/mcp` en Streamable HTTP sur le serveur local.
-- `HALEX_MOCK_CONNECTORS` : `true|false` — mode brouillon des connecteurs (fixtures déterministes, zéro réseau) pour développer sans comptes réels.
+- `HALEX_MOCK_NOLIO` : `true|false` — clé d'activation INDÉPENDANTE du brouillon Nolio (fausse API en mémoire, zéro réseau).
+- `HALEX_MOCK_TRAINHEROIC` : `true|false` — clé d'activation INDÉPENDANTE du brouillon TrainHeroic.
+
+  Brouillon = fausse API en mémoire **gable et éphémère** : une commande
+  d'agent (`halex_plan_workout`, ou passthrough `POST`/`DELETE` Nolio) la
+  modifie, la synchro suivante ingère l'ajout ; un redémarrage re-sème les
+  fixtures (rien n'est persisté). Chaque connexion peut aussi forcer son
+  brouillon avec `base_url = mock://…` ; l'UI marque les connexions
+  BROUILLON / OFFICIELLE.
 - `HALEX_LOG_LEVEL` : Niveau de journalisation Fastify (`info`, `error`, `silent`…).

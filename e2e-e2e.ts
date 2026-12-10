@@ -4,7 +4,10 @@ import os from "node:os";
 import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "halex-e2e-"));
-process.env.HALEX_MOCK_CONNECTORS = "true";
+// Brouillon PAR SOURCE : Nolio via sa clé d'activation ; TrainHeroic SANS
+// clé (son brouillon vient de la `base_url` `mock://th`) — les deux chemins
+// d'activation sont couverts.
+process.env.HALEX_MOCK_NOLIO = "true";
 process.env.HALEX_MCP_HTTP_ENABLED = "true";
 process.env.HALEX_MASTER_KEY = "a".repeat(64);
 process.env.HALEX_DB_PATH = path.join(tmp, "halex.db");
@@ -19,7 +22,7 @@ const created = await createApp({
   port: 0,
   host: "127.0.0.1",
   mcpHttpEnabled: true,
-  mockConnectors: true,
+  mock: { nolio: true, trainheroic: false },
 });
 const { app, ctx } = created;
 
@@ -45,6 +48,16 @@ await post(`/api/v1/connections/${conn.id}/test`, {});
 const sync = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { accounts: number; workouts: number };
 ok(sync.accounts === 2, `synchro mock : ${sync.accounts} comptes découverts`);
 ok(sync.workouts === 0, "synchro initiale : 0 séances (aucun compte lié — par design)");
+
+// 1b. Brouillon : le catalogue porte le drapeau par source (NOLIO ON, TH
+//     OFF) et la ligne de connexion est marquée `mock` — distincte des
+//     connexions OFFICIELLES.
+{
+  const ct = (await get("/api/v1/connectors")) as { id: string; mockActive: boolean }[];
+  ok(ct.find((c) => c.id === "nolio")!.mockActive === true && ct.find((c) => c.id === "trainheroic")!.mockActive === false, "brouillon : catalogue — clé par source (NOLIO ON, TH OFF)");
+  const rows = (await get("/api/v1/connections")) as { mock: boolean }[];
+  ok(rows.every((r) => r.mock === true), "brouillon : la connexion est marquée mock (drapeau UI)");
+}
 
 // 2. Comptes non liés (doit lister 2, dont le compte propre).
 let avail = await get<{ id: string; external_name: string; source: string; connection_label: string }[]>("/api/v1/links/available");
@@ -110,6 +123,10 @@ let thConnId = "";
   thConnId = thConn.id;
   const thSync = (await post(`/api/v1/connections/${thConn.id}/sync`, {})) as { accounts: number };
   ok(thSync.accounts === 2, `connexion TrainHeroic : ${thSync.accounts} comptes découverts`);
+  // Brouillon TH SANS clé env : la `base_url` `mock://th` suffit — le
+  // drapeau suit la logique du connecteur (pas la clé).
+  const thRows = (await get("/api/v1/connections")) as { id: string; mock: boolean }[];
+  ok(thRows.find((r) => r.id === thConn.id)!.mock === true, "brouillon TH : sans clé env, `mock://th` active la fausse API (drapeau ligne)");
   const thAccounts = (await get<{ id: string }[]>(`/api/v1/connections/${thConn.id}/accounts`)) as { id: string }[];
   ok(thAccounts.length === 2, "comptes TrainHeroic synchronisés");
   await post(`/api/v1/athletes/${ath.id}/links`, { source: "trainheroic", platform_account_id: thAccounts[0].id });
@@ -219,6 +236,50 @@ let thConnId = "";
 {
   const sync2 = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
   ok(sync2.workouts > 0, `synchro post-liaison : ${sync2.workouts} séances mock`);
+}
+
+// 4e. Le brouillon est GÉRABLE : une commande d'agent modifie la fausse API
+//     (ajout → ingéré à la synchro suivante ; suppression → plus ré-ingéré).
+//     L'état est ÉPHÉMÈRE : en mémoire, perdu au redémarrage (unitaires).
+{
+  const transport = new StreamableHTTPClientTransport(new URL(base + "/mcp"));
+  const client = new Client({ name: "e2e-mock", version: "0" });
+  await client.connect(transport);
+  const call = (args: Record<string, unknown>) =>
+    client.callTool({ name: "halex_platform_call", arguments: args }) as Promise<{ content: { text: string }[]; isError: boolean }>;
+  const d = new Date(Date.now() - 5 * 86400000).toISOString().slice(0, 10);
+  const syncBase = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  // 1) halex_plan_workout (source nolio → 2 comptes liés : self + usr_demo1).
+  const planRes = (await client.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "nolio", name: "Sortie 8 km gérée", date: d, sportName: "Course", rpe: 6 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const planJson = JSON.parse(planRes.content[0].text) as { results: { source: string; ok: boolean }[] };
+  ok(!planRes.isError && planJson.results.length === 2 && planJson.results.every((r) => r.ok), "brouillon : plan (agent) écrit dans la fausse API (2 comptes Nolio)");
+  const syncPlus = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  ok(syncPlus.workouts === syncBase.workouts + 2, "brouillon : les séances ajoutées sont ingérées à la synchro");
+  // 2) POST natif : l'événement créé renvoie son id (lisible Zone 2) → DELETE.
+  const add = await call({ source: "nolio", athleteId: "ATH-001", method: "POST", path: "/planned/trainings/", body: { name: "Suppression test", date_start: d, sport: "Course" } });
+  const addJson = JSON.parse(add.content[0].text) as { data: { id: string } };
+  ok(!add.isError && typeof addJson.data.id === "string" && addJson.data.id.length > 0, "brouillon : POST → id de l'événement créé retourné");
+  const syncAdd = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  ok(syncAdd.workouts === syncPlus.workouts + 1, "brouillon : le POST natif impacte la fausse API (1 compte visé)");
+  // 3) DELETE : la synchro suivante ne ré-ingère plus cette séance.
+  const del = await call({ source: "nolio", athleteId: "ATH-001", method: "DELETE", path: `/planned/trainings/${addJson.data.id}/` });
+  ok(!del.isError, "brouillon : DELETE de la séance");
+  const syncDel = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  ok(syncDel.workouts === syncAdd.workouts - 1, "brouillon : la séance supprimée n'est plus ré-ingérée");
+  // 4) TH : écriture par plan (pas de passthrough — API non documentée).
+  const thSyncBase = (await post(`/api/v1/connections/${thConnId}/sync`, {})) as { workouts: number };
+  const thPlan = (await client.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "trainheroic", name: "Squat TH géré", date: d, sportName: "Squat", durationMin: 45 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const thPlanJson = JSON.parse(thPlan.content[0].text) as { results: { ok: boolean }[] };
+  ok(!thPlan.isError && thPlanJson.results.length === 1 && thPlanJson.results.every((r) => r.ok), "brouillon TH : plan écrit dans la fausse API");
+  const thSyncPlus = (await post(`/api/v1/connections/${thConnId}/sync`, {})) as { workouts: number };
+  ok(thSyncPlus.workouts === thSyncBase.workouts + 1, "brouillon TH : la séance est ingérée à la synchro");
+  await client.close();
 }
 
 // 4c. Suppression d'une fiche du référentiel : LOCALE HALex uniquement.

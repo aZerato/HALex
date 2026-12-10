@@ -8,11 +8,25 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
 ## 2. Écrans & Parcours V1
 
 ### Écran 1 : Connexions Plateformes (`/connections`)
-- Affichage des connecteurs enregistrés dans le registre (**Nolio**, **TrainHeroic**, et toute future source ajoutée).
-- Formulaire dynamique généré depuis le `authSchema` du connecteur sélectionné (saisie de clé API, token OAuth, ou identifiant/mot de passe selon la plateforme).
-- Stockage chiffré immédiat (jamais réaffiché en clair dans l'UI après sauvegarde, uniquement masqué `••••••••`).
+- Une **carte par plateforme** (**Nolio**, **TrainHeroic**, et toute future
+  source du registre) : tampon **BROUILLON** (clé d'activation
+  `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` active pour la source) ou
+  **OFFICIELLE**.
+- **Mode brouillon** : aucune connexion réelle n'est possible ni requise —
+  pas de saisie d'identifiants ; le bouton **Activer le brouillon** crée la
+  connexion brouillon (`base_url = mock://<source>`, credentials fictifs).
+- **Mode officiel** : bouton **Configurer la connexion** → formulaire
+  dynamique généré depuis le `authSchema` (clé API, token OAuth,
+  identifiant/mot de passe selon la plateforme) ; stockage chiffré immédiat
+  (jamais réaffiché en clair — masquage `••••••••`).
 - Boutons **Tester la connexion** et **Synchroniser maintenant**, avec affichage de la date de dernière synchro et des éventuelles erreurs.
 - **Suppression** : bouton **Supprimer** avec modale de confirmation — la cascade SQLite vide comptes, liens, séances et métriques de la connexion (`DELETE /api/v1/connections/:id`).
+- **Brouillon vs Officielle** : chaque connexion est marquée du tampon
+  **BROUILLON** (fausse API en mémoire — aucune requête réseau, état éphémère
+  perdu au redémarrage) ou **OFFICIELLE** (API réelle). Le brouillon s'active
+  par source (clés `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC`, signalées
+  sur la carte plateforme) ou par connexion (`base_url = mock://…` — le
+  libellé du champ le rappelle).
 
 ### Écran 2 : Référentiel des Athlètes & Liaison de Comptes (`/athletes`)
 - **Comptes découverts — non liés (en premier)** : le bloc « A » liste,

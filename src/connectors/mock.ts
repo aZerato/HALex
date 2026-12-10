@@ -5,7 +5,7 @@
  * données — indispensable aux tests et au démo local.
  */
 
-import type { PlanInput, PlanResult, RawMetric, RawWorkout } from "./contract.js";
+import type { PlanInput, RawMetric, RawWorkout } from "./contract.js";
 
 function hashSeed(input: string): number {
   let h = 0x811c9dc5;
@@ -54,6 +54,32 @@ const STRENGTH_TITLES = [
   "Renfo + sauts",
 ];
 
+/**
+ * Bibliothèque d'exercices du brouillon TH : ids NUMÉRIQUES stables, comme
+ * `ExerciseRow.id` dans `trainheroic-unofficial` (l'exercice est une RÉFÉ-
+ * RENCE bibliothèque, pas du texte libre).
+ */
+const TH_LIB: { id: number; title: string }[] = [
+  { id: 55, title: "Développé couché" },
+  { id: 121, title: "Soulevé de terre" },
+  { id: 204, title: "Squat" },
+  { id: 317, title: "Tractions" },
+  { id: 388, title: "Gainage planche" },
+  { id: 412, title: "Rowing" },
+];
+
+/** Permutation déterministe (consomme le `rand` de la graine). */
+function shuffled<T>(arr: T[], rand: () => number): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = a[i] as T;
+    a[i] = a[j] as T;
+    a[j] = tmp;
+  }
+  return a;
+}
+
 export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "strength" }): RawWorkout[] {
   const { source, account, window, profile } = opts;
   const rand = mulberry32(hashSeed(source + ":" + account + ":" + window.startDate + ":" + window.endDate));
@@ -88,16 +114,40 @@ export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "streng
         rawAthleteLabel: "Athlète Nolio (brut — non exposable)",
       });
     } else {
+      // Forme calée sur `trainheroic-unofficial` (workoutSpecSchema) :
+      // `blocks[]` → titre + `exercises[]` dont l'`id` pointe la BIBLIOTHÈQUE
+      // d'exercices ; `reps`/`weight` portés par `primaryUnit`/`secondaryUnit`
+      // (contrainte du DTO) — pas un blob opaque.
       const title = pick(STRENGTH_TITLES, rand);
       const sets = 3 + Math.floor(rand() * 3);
       const weight = 40 + Math.floor(rand() * 90);
+      const durationMin = 45 + Math.floor(rand() * 30);
+      const lib = shuffled(TH_LIB, rand);
+      const exA = lib[0]!;
+      const exB = lib[1]!;
+      const exC = lib[2]!;
+      const blocks = [
+        {
+          title: "Bas du corps",
+          instruction: "3–5 min de repos entre les blocs",
+          exercises: [
+            { id: exA.id, title: exA.title, sets, reps: 5, weight, primaryUnit: "reps", secondaryUnit: "kg" },
+            { id: exB.id, title: exB.title, sets, reps: 5, weight: Math.round(weight * 0.7), primaryUnit: "reps", secondaryUnit: "kg" },
+          ],
+        },
+        {
+          title: "Haut du corps / condition",
+          exercises: [{ id: exC.id, title: exC.title, sets: 3, reps: 12, weight: 0, primaryUnit: "reps", secondaryUnit: "kg" }],
+          leaderboard: { unit: "kg", lowest_wins: false, instruction: "Meilleure charge" },
+        },
+      ];
       out.push({
         externalWorkoutId: `th-${day}-${source}`,
         date,
         title,
-        summary: { type: "strength", main_lift: title, duration_min: 45 + Math.floor(rand() * 30) },
-        detail: { sets },
-        durationMin: 45 + Math.floor(rand() * 30),
+        summary: { type: "strength", main_lift: title, duration_min: durationMin, exercise_count: 3 },
+        detail: { blocks },
+        durationMin,
         ...(rand() > 0.7
           ? { comments: "Sous le bar, sensations correctes malgré la nuit courte." }
           : {}),
@@ -145,18 +195,36 @@ export interface MockPlanWindow {
   plan: PlanInput;
 }
 
-/** Planification simulée : déterministe (id dérivé de la graine). */
-export function mockPlan(opts: MockPlanWindow): PlanResult {
+/**
+ * Séance « planifiée » du brouillon : un `RawWorkout` à id DÉTERMINISTE
+ * (dérivé de la graine source:compte:date:nom:sport) — c'est ce que
+ * `planWorkout` (mock) pousse dans l'état brouillon (`mock-state.ts`), et
+ * l'identifiant stable garantit l'idempotence à la re-synchronisation.
+ */
+export function mockPlannedWorkout(opts: MockPlanWindow): RawWorkout {
   const { source, account, plan } = opts;
   const seed = hashSeed("plan:" + source + ":" + account + ":" + plan.date + ":" + plan.name + ":" + plan.sportName);
   const rand = mulberry32(seed);
   const suffix = Math.floor(rand() * 9000 + 1000);
+  // Résumé fidèle à la source : Nolio = `training` (distance/allure/RPE),
+  // TrainHeroic = `strength` (levée principale + durée).
+  const isTh = source === "trainheroic";
+  const summary = isTh
+    ? { type: "strength", main_lift: plan.name, duration_min: plan.durationMin ?? null }
+    : {
+        type: "training",
+        sport: plan.sportName,
+        distance_km: plan.distanceKm ?? null,
+        duration_min: plan.durationMin ?? null,
+        rpe: plan.rpe ?? null,
+      };
   return {
-    ok: true,
-    externalEventId: `${source}-plan-${suffix}`,
+    externalWorkoutId: `${source}-plan-${suffix}`,
     date: plan.date,
-    name: plan.name,
-    message: `Séance planifiée (${source}) pour le ${plan.date}.`,
+    title: plan.name,
+    summary,
+    detail: null,
+    durationMin: plan.durationMin ?? null,
   };
 }
 
