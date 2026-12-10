@@ -4,13 +4,15 @@ import os from "node:os";
 import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "halex-e2e-"));
-// Brouillon PAR SOURCE : Nolio via sa clé d'activation ; TrainHeroic SANS
-// clé (son brouillon vient de la `base_url` `mock://th`) — les deux chemins
-// d'activation sont couverts.
+// Brouillon PAR SOURCE : les clés env sont l'autorité UNIQUE (les deux ON).
+// `mock://` dans `base_url` n'active PLUS le brouillon à lui seul : c'est
+// l'adresse d'une connexion de dev, utilisable seulement quand la clé est ON.
 process.env.HALEX_MOCK_NOLIO = "true";
+process.env.HALEX_MOCK_TRAINHEROIC = "true";
 process.env.HALEX_MCP_HTTP_ENABLED = "true";
 process.env.HALEX_MASTER_KEY = "a".repeat(64);
 process.env.HALEX_DB_PATH = path.join(tmp, "halex.db");
+process.env.HALEX_MOCK_DB_PATH = path.join(tmp, "halex-mock.db");
 process.env.HALEX_LOG_LEVEL = "silent";
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -19,10 +21,11 @@ const { createApp } = await import("./src/app.js");
 const created = await createApp({
   masterKey: "a".repeat(64),
   dbPath: process.env.HALEX_DB_PATH,
+  mockDbPath: process.env.HALEX_MOCK_DB_PATH,
   port: 0,
   host: "127.0.0.1",
   mcpHttpEnabled: true,
-  mock: { nolio: true, trainheroic: false },
+  mock: { nolio: true, trainheroic: true },
 });
 const { app, ctx } = created;
 
@@ -54,7 +57,7 @@ ok(sync.workouts === 0, "synchro initiale : 0 séances (aucun compte lié — pa
 //     connexions OFFICIELLES.
 {
   const ct = (await get("/api/v1/connectors")) as { id: string; mockActive: boolean }[];
-  ok(ct.find((c) => c.id === "nolio")!.mockActive === true && ct.find((c) => c.id === "trainheroic")!.mockActive === false, "brouillon : catalogue — clé par source (NOLIO ON, TH OFF)");
+  ok(ct.find((c) => c.id === "nolio")!.mockActive === true && ct.find((c) => c.id === "trainheroic")!.mockActive === true, "brouillon : catalogue — clés par source (NOLIO ON, TH ON)");
   const rows = (await get("/api/v1/connections")) as { mock: boolean }[];
   ok(rows.every((r) => r.mock === true), "brouillon : la connexion est marquée mock (drapeau UI)");
 }
@@ -123,10 +126,9 @@ let thConnId = "";
   thConnId = thConn.id;
   const thSync = (await post(`/api/v1/connections/${thConn.id}/sync`, {})) as { accounts: number };
   ok(thSync.accounts === 2, `connexion TrainHeroic : ${thSync.accounts} comptes découverts`);
-  // Brouillon TH SANS clé env : la `base_url` `mock://th` suffit — le
-  // drapeau suit la logique du connecteur (pas la clé).
+  // Brouillon TH : activé par la clé HALEX_MOCK_TRAINHEROIC (autorité unique).
   const thRows = (await get("/api/v1/connections")) as { id: string; mock: boolean }[];
-  ok(thRows.find((r) => r.id === thConn.id)!.mock === true, "brouillon TH : sans clé env, `mock://th` active la fausse API (drapeau ligne)");
+  ok(thRows.find((r) => r.id === thConn.id)!.mock === true, "brouillon TH : la clé HALEX_MOCK_TRAINHEROIC active la fausse API (drapeau ligne)");
   const thAccounts = (await get<{ id: string }[]>(`/api/v1/connections/${thConn.id}/accounts`)) as { id: string }[];
   ok(thAccounts.length === 2, "comptes TrainHeroic synchronisés");
   await post(`/api/v1/athletes/${ath.id}/links`, { source: "trainheroic", platform_account_id: thAccounts[0].id });
@@ -290,7 +292,8 @@ let thConnId = "";
   ok(del.ok, "DELETE /api/v1/athletes/:id (suppression de fiche)");
   const after = (await get("/api/v1/athletes")) as { opaque_code: string }[];
   ok(!after.some((a) => a.opaque_code === "ATH-002"), "fiche ATH-002 supprimée");
-  const raw3 = (await import("./src/db/client.js")).openDb(process.env.HALEX_DB_PATH!).raw;
+  // Instance brouillon (clés ON) : c'est LUI qui porte les données de session.
+  const raw3 = (await import("./src/db/client.js")).openDb(process.env.HALEX_MOCK_DB_PATH!).raw;
   ok((raw3.prepare("SELECT COUNT(*) c FROM athlete_links WHERE athlete_id = ?").get(target.id) as { c: number }).c === 0, "cascade : liens ATH-002 vidés");
   ok((raw3.prepare("SELECT COUNT(*) c FROM platform_accounts").get() as { c: number }).c > 0, "LOCALE : platform_accounts INTACT (pas de suppression plateforme)");
   ok((raw3.prepare("SELECT COUNT(*) c FROM workouts").get() as { c: number }).c > 0, "LOCALE : workouts INTACTS (données plateforme préservées)");
@@ -317,7 +320,7 @@ let thConnId = "";
 }
 const conns = await get("/api/v1/connections");
 ok(conns.length === 0, "connexion supprimée");
-const raw2 = (await import("./src/db/client.js")).openDb(process.env.HALEX_DB_PATH!).raw;
+const raw2 = (await import("./src/db/client.js")).openDb(process.env.HALEX_MOCK_DB_PATH!).raw;
 ok((raw2.prepare("SELECT COUNT(*) c FROM platform_accounts").get() as { c: number }).c === 0, "cascade : platform_accounts vidé");
 ok((raw2.prepare("SELECT COUNT(*) c FROM athlete_links").get() as { c: number }).c === 0, "cascade : athlete_links vidé");
 ok((raw2.prepare("SELECT COUNT(*) c FROM workouts").get() as { c: number }).c === 0, "cascade : workouts vidé");
@@ -342,6 +345,48 @@ ok(avail.length === 0, "links/available vide après suppression");
 }
 const conns2 = await get("/api/v1/connections");
 ok(conns2.length === 0, "aucune connexion résiduelle");
+
+// 7. DEUX INSTANCES : l'instance brouillon est dédiée (sandbox) ; l'instance
+//    réelle (clés off) est un fichier DIFFÉRENT, jamais pollué par les
+//    artefacts de brouillon — et la porte `mock://` refuse la création
+//    hors brouillon.
+{
+  const cMock = (await post("/api/v1/connections", { source: "nolio", label: "Nolio — Brouillon", credentials: { api_key: "mock", base_url: "mock://nolio" } })) as { id: string };
+  const cMockTh = (await post("/api/v1/connections", { source: "trainheroic", label: "TrainHeroic — Brouillon", credentials: { client_id: "mock", client_secret: "mock", base_url: "mock://th" } })) as { id: string };
+  ok(cMock.id.length > 0 && cMockTh.id.length > 0, "deux instances : connexions brouillon acceptées quand les clés sont ON (instance mock)");
+  const inst1 = (await get("/api/v1/instance")) as { instance: string };
+  ok(inst1.instance === "mock", "deux instances : /api/v1/instance = mock (clés ON)");
+  // Deuxième app, clés OFF → instance RÉELLE (fichier différent) : VIDE,
+  // sans purge à faire (les deux instances sont disjointes).
+  const created2 = await createApp({
+    masterKey: "a".repeat(64),
+    dbPath: process.env.HALEX_DB_PATH,
+    mockDbPath: process.env.HALEX_MOCK_DB_PATH,
+    port: 0,
+    host: "127.0.0.1",
+    mcpHttpEnabled: false,
+    mock: { nolio: false, trainheroic: false },
+  });
+  const app2 = created2.app;
+  const url2 = await app2.listen({ port: 0, host: "127.0.0.1" });
+  const base2 = url2.replace(/\/$/, "");
+  const get2 = async <T,>(p: string): Promise<T> => (await fetch(base2 + p)).json() as Promise<T>;
+  const rows2 = (await get2("/api/v1/connections")) as { mock: boolean }[];
+  ok(rows2.length === 0, "deux instances : l'instance réelle (clés off) est VIDE — aucun artefact de brouillon");
+  const inst2 = (await get2("/api/v1/instance")) as { instance: string };
+  ok(inst2.instance === "real", "deux instances : /api/v1/instance = real (clés off)");
+  const bad = await fetch(base2 + "/api/v1/connections", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ source: "nolio", label: "x", credentials: { api_key: "k", base_url: "mock://nolio" } }),
+  });
+  ok(bad.status === 400, "deux instances : `mock://` refusé à la création quand les clés sont off (400)");
+  // Isolation : l'instance brouillon (app 1) est INTACT.
+  const rows1 = (await get("/api/v1/connections")) as { id: string; mock: boolean }[];
+  ok(rows1.length === 2 && rows1.every((r) => r.mock === true), "deux instances : l'instance brouillon est intacte (isolation)");
+  await app2.close();
+  created2.ctx.db.raw.close();
+}
 
 await app.close();
 ctx.db.raw.close();

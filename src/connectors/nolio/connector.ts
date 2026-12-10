@@ -27,7 +27,7 @@ import { isMockSource } from "../../config-loader.js";
  * `athletes: [usr_…]`, jamais `?athlete=` sur un create). Le sport est un id
  * opaque du catalogue `spt_…`, résolu via `GET /sports/`.
  *
- * En brouillon (clé `HALEX_MOCK_NOLIO` ou `base_url` `mock://…`) : fausse
+ * En brouillon (clé `HALEX_MOCK_NOLIO` — autorité UNIQUE) : fausse
  * API en mémoire — état gérable (les écritures d'agent y sont appliquées),
  * éphémère (perdu au redémarrage), zéro réseau.
  */
@@ -70,8 +70,9 @@ function effectiveBase(creds: NolioCreds): string {
   return b.length > 0 ? b : DEFAULT_BASE;
 }
 
-function isMockBase(creds: NolioCreds): boolean {
-  return isMockSource("nolio") || effectiveBase(creds).startsWith("mock://");
+/** Brouillon : l'autorité UNIQUE est la clé env `HALEX_MOCK_NOLIO`. */
+function isMockBase(): boolean {
+  return isMockSource("nolio");
 }
 
 /**
@@ -233,17 +234,17 @@ export const nolioConnector: PlatformConnector = {
     { name: "api_key", label: "Token personnel (nolio_sk_…)", type: "apiKey", required: true },
     { name: "base_url", label: "URL de l'API (défaut : https://www.nolio.io/api/v2/)", type: "text", required: false },
   ],
-  isMockConnection: (credsRaw: Record<string, string>) => isMockBase(nolioCredsSchema.parse(credsRaw)),
+  isMockConnection: () => isMockBase(),
 
   async testConnection(credsRaw: Record<string, string>): Promise<void> {
     const creds = nolioCredsSchema.parse(credsRaw);
-    if (isMockBase(creds)) return;
+    if (isMockBase()) return;
     await nolioFetch(creds, "/me/");
   },
 
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
     const creds = nolioCredsSchema.parse(credsRaw);
-    if (isMockBase(creds)) {
+    if (isMockBase()) {
       return [
         { externalId: "self", externalName: "Compte personnel (démo)" },
         { externalId: "usr_demo1", externalName: "Athlète Nolio (démo)" },
@@ -270,7 +271,7 @@ export const nolioConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawWorkout[]> {
     const creds = nolioCredsSchema.parse(credsRaw);
-    if (isMockBase(creds)) {
+    if (isMockBase()) {
       // Fausse API : état brouillon partagé (les ajouts d'Hermes y figurent).
       return readWorkouts("nolio", account.externalId, "endurance", window);
     }
@@ -307,7 +308,7 @@ export const nolioConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawMetric[]> {
     const creds = nolioCredsSchema.parse(credsRaw);
-    if (isMockBase(creds)) {
+    if (isMockBase()) {
       return readMetrics("nolio", account.externalId, "endurance", window);
     }
     const athlete = athleteParam(account);
@@ -335,7 +336,7 @@ export const nolioConnector: PlatformConnector = {
     plan: PlanInput,
   ): Promise<PlanResult> {
     const creds = nolioCredsSchema.parse(credsRaw);
-    if (isMockBase(creds)) {
+    if (isMockBase()) {
       // Écriture brouillon : la séance entre dans l'état partagé — visible
       // à la synchronisation suivante (façon « la fausse API est modifiée »).
       const w = mockPlannedWorkout({ source: "nolio", account: account.externalId, plan });
@@ -391,7 +392,7 @@ export const nolioConnector: PlatformConnector = {
     req: PassthroughRequest,
   ): Promise<PassthroughResponse> {
     const creds = nolioCredsSchema.parse(credsRaw);
-    if (isMockBase(creds)) {
+    if (isMockBase()) {
       // Écriture NATIVE (Hermes) : l'effet est appliqué au brouillon, puis la
       // réponse simulée est renvoyée (épurée avant Zone 2 par le gateway).
       let created: RawWorkout | null = null;

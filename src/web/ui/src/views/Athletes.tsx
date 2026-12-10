@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type AthleteRow } from "../api.js";
+import { api, type AthleteRow, type ConnectionRow } from "../api.js";
 import { Btn, Field, Modal, Panel, Section, inputClass } from "../ui.js";
 
 type WorkoutRow = { date: string; title: string; source: string; duration_min: number | null };
@@ -52,6 +52,7 @@ export function Athletes() {
   const [athletes, setAthletes] = useState<AthleteRow[]>([]);
   const [available, setAvailable] = useState<AvailableAccount[]>([]);
   const [error, setError] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
 
   // filtres du référentiel
   const [mode, setMode] = useState<FilterMode>("all");
@@ -158,6 +159,37 @@ export function Athletes() {
     return cand;
   }
 
+  /**
+   * Synchro des plateformes depuis CETTE page (et non seulement depuis
+   * Connexions) : c'est ici qu'on découvre les comptes à rattacher.
+   * Synchronise toutes les connexions, puis rafraîchit les comptes non liés.
+   */
+  async function syncAll() {
+    setSyncBusy(true);
+    setError("");
+    try {
+      const conns = await api.get<ConnectionRow[]>("/api/v1/connections");
+      if (conns.length === 0) {
+        setError("Aucune connexion enregistrée : activez un brouillon (ou créez une connexion) depuis l'écran Connexions.");
+        return;
+      }
+      for (const c of conns) {
+        const r = await api.post<{ ok?: boolean; error?: string; source: string }>(
+          `/api/v1/connections/${c.id}/sync`,
+          {},
+        );
+        if (r.ok === false) {
+          throw new Error(`Synchro ${c.source} : ${r.error ?? "échec"}`);
+        }
+      }
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
   const linkedOf = (a: AthleteRow) => JSON.parse(a.linked || "[]") as { source: string }[];
   const accountsOf = (a: AthleteRow) => JSON.parse(a.linked_accounts || "[]") as LinkedAccount[];
 
@@ -196,7 +228,7 @@ export function Athletes() {
       <Section index="02" title="Référentiel des athlètes" subtitle="Pseudonymisation ATH-XXX + liaison multi-comptes">
         {/* 1) Comptes découverts, non liés — en premier */}
         <Panel className="rise rise-1 mb-4">
-          <div className="flex items-baseline gap-3 mb-3">
+          <div className="flex items-center gap-3 mb-3">
             <span className="font-mono text-xs text-signal">A</span>
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-dim">
               Comptes découverts dans les plateformes — non liés
@@ -204,6 +236,11 @@ export function Athletes() {
             {available.length > 0 && (
               <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">{available.length}</span>
             )}
+            <div className="ml-auto">
+              <Btn kind="ghost" disabled={syncBusy} onClick={() => void syncAll()}>
+                {syncBusy ? "Synchronisation…" : "Synchroniser maintenant"}
+              </Btn>
+            </div>
           </div>
           {available.length === 0 ? (
             <p className="font-mono text-xs text-paper-faint">

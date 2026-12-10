@@ -55,12 +55,11 @@ export interface PlatformConnector {
   /** Vérifie la connexion (token/secret) sans side-effect lourd. */
   testConnection(creds: Record<string, string>): Promise<void>;
   /**
-   * La connexion (credentials) est-elle en BROUILLON (fausse API en mémoire) ?
-   * L'UI distingue visuellement les connexions brouillon des OFFICIELLES ; la
-   * logique fait foi du connecteur (clé d'activation par source OU
-   * `base_url` `mock://…`).
+   * La source est-elle en BROUILLON (fausse API en mémoire) ?
+   * L'UI distingue visuellement les connexions brouillon des OFFICIELLES ;
+   * l'autorité UNIQUE est la clé env par source.
    */
-  isMockConnection?(creds: Record<string, string>): boolean;
+  isMockConnection?(): boolean;
   /** Récupère la liste des comptes/athlètes visibles pour la liaison. */
   listAccounts(
     creds: Record<string, string>,

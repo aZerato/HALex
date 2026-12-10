@@ -39,7 +39,7 @@ créer `src/connectors/<source>/connector.ts` et l'enregistrer — aucun autre
 point d'entrée à modifier.
 
 **Mode brouillon** (clés par connecteur `HALEX_MOCK_NOLIO` /
-`HALEX_MOCK_TRAINHEROIC`, ou `base_url = mock://…` par connexion) : fausse API **en mémoire**
+`HALEX_MOCK_TRAINHEROIC` — autorité UNIQUE) : fausse API **en mémoire**
 (`src/connectors/mock.ts` + `mock-state.ts`), zéro réseau — développement et
 tests sans comptes. L'état est **gable** : une écriture d'agent
 (`halex_plan_workout`, ou passthrough `POST`/`DELETE` Nolio) modifie la
@@ -49,8 +49,22 @@ l'id de l'événement créé, lisible Zone 2, pour le `DELETE` suivant).
 déterministes (graine = hash de l'identifiant du compte) et les ajouts
 disparaissent. La fausse API TrainHeroic reproduit les objets du DTO
 `trainheroic-unofficial` (blocs → exercices référencés par `id` de
-bibliothèque, `primaryUnit`/`secondaryUnit`). L'UI et
-`GET /api/v1/connections` marquent les connexions BROUILLON / OFFICIELLE.
+bibliothèque, `primaryUnit`/`secondaryUnit`). Les fixtures reproduisent le
+profil de chaque source : Nolio (endurance) = courses avec distance,
+allure, splits par km, RPE et commentaires libres ; TrainHeroic
+(strength) = séances en 2–3 blocs (4–5 exercices, leaderboard, bloc
+condition text-only) ; métriques par source = celles du manifeste
+(HRV/FC repos/sommeil/fatigue/poids pour Nolio, rpe/poids/notes pour
+TH — les champs sensibles restent masqués par défaut). **Deux
+instances** : au moins une clé ON ⇒ l'app ET le MCP opèrent sur
+l'instance brouillon dédiée (`HALEX_MOCK_DB_PATH`, sandbox) ; sinon sur
+`HALEX_DB_PATH` (réelle) — les artefacts de brouillon (connexions
+`mock://…` « Activer le brouillon », comptes, fiches, séances) ne
+polluent JAMAIS l'instance réelle. `mock://` reste refusé (400) à la
+création hors brouillon ; `npm run mock:reset` ré-initialise l'instance
+brouillon au besoin (base vide + fixtures re-semés au redémarrage).
+L'UI affiche une bande « instance brouillon » et marque les connexions
+BROUILLON / OFFICIELLE.
 
 ### 2bis. Nolio — API v2 (réelle)
 * **Base & normalisation :** `base_url` acceptée telle quelle — racine

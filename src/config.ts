@@ -8,7 +8,11 @@ import path from "node:path";
  *
  * - `HALEX_MASTER_KEY` : clé secrète (32 octets hex/base64) pour le chiffrement
  *   AES-256-GCM des identifiants plateformes.
- * - `HALEX_DB_PATH` : chemin du fichier SQLite (défaut `./data/halex.db`).
+ * - `HALEX_DB_PATH` : chemin du fichier SQLite de l'instance RÉELLE
+ *   (défaut `./data/halex.db`).
+ * - `HALEX_MOCK_DB_PATH` : chemin du fichier SQLite de l'instance BROUILLON
+ *   dédiée (défaut `./data/halex-mock.db`) — utilisée quand au moins une
+ *   clé de brouillon est ON (voir `selectDbPath`).
  * - `HALEX_PORT` : port HTTP de l'UI Coach & API locale (défaut 3400).
  * - `HALEX_HOST` : bind par défaut `127.0.0.1` (auto-hébergement locale).
  * - `HALEX_MCP_HTTP_ENABLED` : expose-t-on `/mcp` en Streamable HTTP ?
@@ -20,6 +24,7 @@ import path from "node:path";
 const envSchema = z.object({
   HALEX_MASTER_KEY: z.string().optional(),
   HALEX_DB_PATH: z.string().min(1).default("./data/halex.db"),
+  HALEX_MOCK_DB_PATH: z.string().min(1).default("./data/halex-mock.db"),
   HALEX_PORT: z.coerce.number().int().min(1).max(65535).default(3400),
   HALEX_HOST: z.string().default("127.0.0.1"),
   HALEX_MCP_HTTP_ENABLED: z
@@ -31,7 +36,10 @@ const envSchema = z.object({
 
 export interface Config {
   masterKey: string;
+  /** Instance réelle (données de production). */
   dbPath: string;
+  /** Instance brouillon dédiée (sandbox de dev/tests). */
+  mockDbPath: string;
   port: number;
   host: string;
   mcpHttpEnabled: boolean;
@@ -100,6 +108,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
       "# HALex — configuration locale",
       `HALEX_MASTER_KEY=${masterKey}`,
       `HALEX_DB_PATH=${env.HALEX_DB_PATH}`,
+      `HALEX_MOCK_DB_PATH=${env.HALEX_MOCK_DB_PATH}`,
       `HALEX_PORT=${env.HALEX_PORT}`,
       `HALEX_HOST=${env.HALEX_HOST}`,
       `HALEX_MCP_HTTP_ENABLED=${env.HALEX_MCP_HTTP_ENABLED}`,
@@ -117,6 +126,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   return {
     masterKey,
     dbPath: env.HALEX_DB_PATH,
+    mockDbPath: env.HALEX_MOCK_DB_PATH,
     port: env.HALEX_PORT,
     host: env.HALEX_HOST,
     mcpHttpEnabled: env.HALEX_MCP_HTTP_ENABLED === "true",
@@ -125,4 +135,29 @@ export function loadConfig(cwd: string = process.cwd()): Config {
       trainheroic: env.HALEX_MOCK_TRAINHEROIC === "true",
     },
   };
+}
+
+/**
+ * Le mode brouillon est-il actif pour cette session (au moins une clé ON) ?
+ * C'est LE sélecteur des deux instances : il décide de la base ouverte par
+ * l'app web ET le MCP (pas de lecture sur la « mauvaise » instance).
+ */
+export function mockModeOf(config: Pick<Config, "mock">): boolean {
+  return (config.mock?.nolio ?? false) || (config.mock?.trainheroic ?? false);
+}
+
+/**
+ * Sélecteur d'instance : au moins une clé brouillon ON ⇒ l'instance
+ * brouillon dédiée (sandbox `HALEX_MOCK_DB_PATH`) ; sinon l'instance réelle
+ * (`HALEX_DB_PATH`).
+ *
+ * Le choix est PAR APP RUN (et non par source) : la couche identité (fiches
+ * ATH-XXX, liens, politiques de champs) est transverse aux sources — une
+ * fiche liée sur les deux plateformes ne peut pas vivre dans deux bases.
+ * Pendant une session brouillon, TOUT ce qui est fait (y compris une
+ * connexion « officielle » d'une source éteinte) est stocké dans
+ * l'instance brouillon : l'instance réelle n'est jamais pollué.
+ */
+export function selectDbPath(config: Pick<Config, "dbPath" | "mockDbPath" | "mock">): string {
+  return mockModeOf(config) ? config.mockDbPath : config.dbPath;
 }

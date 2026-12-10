@@ -23,8 +23,6 @@ let thAccount: string;
 let noAccount: string;
 
 beforeAll(() => {
-  process.env.HALEX_MOCK_NOLIO = "true";
-  process.env.HALEX_MOCK_TRAINHEROIC = "true";
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "halex-test-"));
   const dbPath = path.join(tmpDir, "halex.db");
   db = openDb(dbPath);

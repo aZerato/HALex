@@ -9,8 +9,8 @@ import { isMockSource } from "../../config-loader.js";
  * Connecteur TrainHeroic.
  *
  * Auth : client credentials OAuth2 (`client_id` + `client_secret`), ou clé API
- * directe. En brouillon (clé `HALEX_MOCK_TRAINHEROIC` ou `base_url`
- * `mock://…`) : fausse API en mémoire — état gérable (les écritures d'agent
+ * directe. En brouillon (clé `HALEX_MOCK_TRAINHEROIC` — autorité UNIQUE) :
+ * fausse API en mémoire — état gérable (les écritures d'agent
  * y sont appliquées), éphémère (perdu au redémarrage), zéro réseau.
  */
 
@@ -80,8 +80,9 @@ function effectiveBase(creds: ThCreds): string {
   return b.length > 0 ? b : DEFAULT_BASE;
 }
 
-function isMockBase(base: string): boolean {
-  return isMockSource("trainheroic") || base.startsWith("mock://");
+/** Brouillon : l'autorité UNIQUE est la clé env `HALEX_MOCK_TRAINHEROIC`. */
+function isMockBase(): boolean {
+  return isMockSource("trainheroic");
 }
 
 export const trainHeroicConnector: PlatformConnector = {
@@ -93,11 +94,11 @@ export const trainHeroicConnector: PlatformConnector = {
     { name: "client_secret", label: "Client Secret", type: "password", required: true },
     { name: "base_url", label: "URL de l'API", type: "text", required: false },
   ],
-  isMockConnection: (credsRaw: Record<string, string>) => isMockBase(effectiveBase(credsSchema.parse(credsRaw))),
+  isMockConnection: () => isMockBase(),
 
   async testConnection(credsRaw: Record<string, string>): Promise<void> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(effectiveBase(creds))) return;
+    if (isMockBase()) return;
     const res = await fetch(`${effectiveBase(creds)}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -113,7 +114,7 @@ export const trainHeroicConnector: PlatformConnector = {
 
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(effectiveBase(creds))) {
+    if (isMockBase()) {
       return [
         { externalId: "th-mock-1", externalName: "Lèveurs (démo)" },
         { externalId: "th-mock-2", externalName: "Athlète TH (démo 2)" },
@@ -134,7 +135,7 @@ export const trainHeroicConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawWorkout[]> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(effectiveBase(creds))) {
+    if (isMockBase()) {
       // Fausse API : état brouillon partagé (les ajouts d'Hermes y figurent).
       return readWorkouts("trainheroic", account.externalId, "strength", window);
     }
@@ -164,7 +165,7 @@ export const trainHeroicConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawMetric[]> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(effectiveBase(creds))) {
+    if (isMockBase()) {
       return readMetrics("trainheroic", account.externalId, "strength", window);
     }
     const token = await obtainToken(creds);
@@ -192,7 +193,7 @@ export const trainHeroicConnector: PlatformConnector = {
     plan: PlanInput,
   ): Promise<PlanResult> {
     const creds = credsSchema.parse(credsRaw);
-    if (isMockBase(effectiveBase(creds))) {
+    if (isMockBase()) {
       // Écriture brouillon : la séance entre dans l'état partagé — visible
       // à la synchronisation suivante (la fausse API est modifiable).
       const w = mockPlannedWorkout({ source: "trainheroic", account: account.externalId, plan });

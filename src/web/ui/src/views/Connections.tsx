@@ -205,7 +205,7 @@ export function Connections() {
                     f.type === "password" || f.type === "apiKey"
                       ? "Chiffré, jamais réaffiché"
                       : f.name === "base_url"
-                        ? "Vide = URL de référence — « mock://… » force le brouillon sur cette connexion"
+                        ? "Vide = URL de référence"
                         : undefined
                   }
                 >

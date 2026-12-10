@@ -25,8 +25,13 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
   **BROUILLON** (fausse API en mémoire — aucune requête réseau, état éphémère
   perdu au redémarrage) ou **OFFICIELLE** (API réelle). Le brouillon s'active
   par source (clés `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC`, signalées
-  sur la carte plateforme) ou par connexion (`base_url = mock://…` — le
-  libellé du champ le rappelle).
+  sur la carte plateforme) — les clés sont l'autorité UNIQUE : clé OFF ⇒
+  **deux instances** : au moins une clé ON ⇒ toute la session opère sur
+  l'instance brouillon dédiée (`HALEX_MOCK_DB_PATH`, bande dédiée en haut
+  de l'UI) ; sinon sur l'instance réelle — les artefacts de brouillon ne
+  la polluent jamais. `mock://` est refusé (400) à la création hors
+  brouillon ; `npm run mock:reset` ré-initialise l'instance brouillon au
+  besoin (base vide + fixtures re-semés au redémarrage).
 
 ### Écran 2 : Référentiel des Athlètes & Liaison de Comptes (`/athletes`)
 - **Comptes découverts — non liés (en premier)** : le bloc « A » liste,

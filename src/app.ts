@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { Config } from "./config.js";
+import { mockModeOf, selectDbPath, type Config } from "./config.js";
 import { openDb } from "./db/client.js";
 import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
@@ -27,6 +27,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
  */
 export interface AppContext {
   config: Config;
+  /** Instance courante : « mock » (brouillon, sandbox) ou « real ». */
+  instance: "mock" | "real";
   db: ReturnType<typeof openDb>;
   policy: PolicyService;
   filter: PrivacyFilter;
@@ -36,25 +38,32 @@ export interface AppContext {
 }
 
 export async function createApp(config: Config): Promise<{ app: Awaited<ReturnType<typeof buildApp>>; ctx: AppContext }> {
-  const db = openDb(config.dbPath);
+  // Deux instances : au moins une clé brouillon ON ⇒ instance brouillon
+  // dédiée (sandbox) ; sinon instance réelle (selectDbPath).
+  const db = openDb(selectDbPath(config));
   const policy = new PolicyService(db);
   policy.seedGlobalDefaults();
   const filter = new PrivacyFilter(db, policy);
   const sync = new SyncOrchestrator(db, config.masterKey);
   const planner = new Planner(db, config.masterKey);
   const gateway = new PassthroughGateway(db, config.masterKey, policy);
-  const ctx: AppContext = { config, db, policy, filter, sync, planner, gateway };
+  const ctx: AppContext = { config, db, policy, filter, sync, planner, gateway, instance: mockModeOf(config) ? "mock" : "real" };
   const app = await buildApp(ctx);
   return { app, ctx };
 }
 
 async function buildApp(ctx: AppContext) {
-  const { config, db, policy, filter, sync, planner, gateway } = ctx;
+  const { config, db, policy, filter, sync, planner, gateway, instance } = ctx;
   const app = Fastify({
     logger: { level: process.env.HALEX_LOG_LEVEL ?? "info" },
     // Logs de requêtes coupés (aucune URL / payload de PII dans les journaux).
     logController: new LogController({ disableRequestLogging: true }),
   });
+  app.log.info(
+    instance === "mock"
+      ? `Instance BROUILLON (sandbox) active : ${config.mockDbPath} — ré-initialisation : npm run mock:reset.`
+      : `Instance réelle active : ${config.dbPath}.`,
+  );
 
   // --- UI Coach (statique, build Vite) -------------------------------------
   const uiDist = path.join(path.dirname(fileURLToPath(import.meta.url)), "web/ui/dist");
@@ -69,15 +78,23 @@ async function buildApp(ctx: AppContext) {
     });
   }
 
+  // --- Instance courante (UI : bande « instance brouillon ») -------------
+  app.get("/api/v1/instance", async () => ({
+    instance,
+    dbPath: selectDbPath(config),
+    mockDbPath: config.mockDbPath,
+  }));
+
   // --- Catalogue connecteurs (pour le formulaire dynamique) --------------
   app.get("/api/v1/connectors", async () => {
     return registry.list().map((c) => ({
       id: c.id,
       label: c.label,
       authSchema: c.authSchema,
-      // Brouillon actif pour cette source (clé d'activation par connecteur) :
-      // le formulaire le signale. Les connexions `mock://…` sans clé env sont
-      // détectées ligne par ligne dans la liste des connexions.
+      // Brouillon actif pour cette source (clé env — autorité UNIQUE) : la
+      // carte l'affiche. Au moins une clé ON ⇒ la session opère sur
+      // l'instance brouillon dédiée (selectDbPath) : les artefacts de
+      // brouillon ne polluent jamais l'instance réelle.
       mockActive: config.mock?.[c.id as "nolio" | "trainheroic"] ?? false,
     }));
   });
@@ -85,8 +102,8 @@ async function buildApp(ctx: AppContext) {
   // --- Connexions plateformes (Zone 1) ------------------------------------
   app.get("/api/v1/connections", async () => {
     // Le drapeau `mock` distingue visuellement les connexions BROUILLON
-    // (fausse API en mémoire) des OFFICIELLES : même logique que le
-    // connecteur (clé d'activation par source OU `base_url` `mock://…`).
+    // (fausse API en mémoire) des OFFICIELLES : l'autorité UNIQUE est la clé
+    // env par source (clé OFF ⇒ aucune connexion n'est en brouillon).
     return db.raw
       .prepare("SELECT id, source, label, last_sync_at, last_sync_error, created_at FROM platform_connections ORDER BY created_at")
       .all()
@@ -100,8 +117,7 @@ async function buildApp(ctx: AppContext) {
           created_at: number;
         };
         const connector = registry.get(r.source as "nolio" | "trainheroic");
-        const creds = loadConnectionCredentials(db, config.masterKey, r.id);
-        return { ...r, mock: connector.isMockConnection?.(creds) ?? false };
+        return { ...r, mock: connector.isMockConnection?.() ?? false };
       });
   });
 
@@ -111,8 +127,17 @@ async function buildApp(ctx: AppContext) {
     credentials: z.record(z.string(), z.string()),
   });
 
-  app.post("/api/v1/connections", async (req) => {
+  app.post("/api/v1/connections", async (req, reply) => {
     const body = connectionSchema.parse(req.body);
+    // Porte brouillon : `mock://…` n'est utilisable QUE lorsque la clé env
+    // de la source est ON — sinon la connexion ne pourrait être ni officielle
+    // (URL invalide) ni brouillon (désactivé) : refus explicite.
+    const usesMockUrl = Object.values(body.credentials).some((v) => v.startsWith("mock://"));
+    if (usesMockUrl && !(config.mock?.[body.source] ?? false)) {
+      return reply.code(400).send({
+        error: `« mock://… » n'est utilisable que lorsque le brouillon est actif pour ${body.source} (clé HALEX_MOCK_${body.source.toUpperCase()}).`,
+      });
+    }
     const id = randomUUID();
     const ciphertext = encryptCredentials(body.credentials, config.masterKey);
     db.raw

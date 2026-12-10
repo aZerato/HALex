@@ -55,7 +55,7 @@ function ensure(source: string, account: string, profile: MockProfile): Entry {
     e = {
       profile,
       workouts: mockWorkouts({ source, account, window, profile }),
-      metrics: mockMetrics({ source, account, window }),
+      metrics: mockMetrics({ source, account, window, profile }),
     };
     entries.set(k, e);
   }

@@ -126,7 +126,8 @@ halex/
 
 ## 5. Variables d'Environnement (`.env`)
 - `HALEX_MASTER_KEY` : Clé secrète (32 octets hex/base64) utilisée pour chiffrer les identifiants/tokens des plateformes dans SQLite. Si absente au premier lancement, une clé aléatoire est générée et écrite dans `.env` (mode 600).
-- `HALEX_DB_PATH` : Chemin vers la base SQLite (défaut : `./data/halex.db`).
+- `HALEX_DB_PATH` : Chemin vers la base SQLite de l'instance **réelle** (défaut : `./data/halex.db`).
+- `HALEX_MOCK_DB_PATH` : Chemin vers la base SQLite de l'instance **brouillon** dédiée (défaut : `./data/halex-mock.db`).
 - `HALEX_PORT` : Port HTTP local de l'interface Coach & API (défaut : `3400`).
 - `HALEX_HOST` : Interface de bind (défaut : `127.0.0.1` — auto-hébergement locale).
 - `HALEX_MCP_HTTP_ENABLED` : `true|false` pour exposer `/mcp` en Streamable HTTP sur le serveur local.
@@ -136,7 +137,15 @@ halex/
   Brouillon = fausse API en mémoire **gable et éphémère** : une commande
   d'agent (`halex_plan_workout`, ou passthrough `POST`/`DELETE` Nolio) la
   modifie, la synchro suivante ingère l'ajout ; un redémarrage re-sème les
-  fixtures (rien n'est persisté). Chaque connexion peut aussi forcer son
-  brouillon avec `base_url = mock://…` ; l'UI marque les connexions
+  fixtures (rien n'est persisté). Le brouillon ne s'active QUE par ces clés
+  (autorité UNIQUE). **Deux instances SQLite** : au moins une clé ON ⇒
+  l'app ET le MCP opèrent sur l'instance brouillon dédiée
+  (`HALEX_MOCK_DB_PATH`, sandbox) ; sinon sur `HALEX_DB_PATH` (réelle) —
+  les artefacts de brouillon (connexions `mock://…` « Activer le brouillon
+  », comptes, fiches, séances) ne polluent JAMAIS l'instance réelle.
+  `mock://` reste refusé (400) à la création quand la clé de la source est
+  off ; `npm run mock:reset` ré-initialise l'instance brouillon au besoin
+  (fichier supprimé — base vide + fixtures re-semés au redémarrage) ; l'UI
+  affiche une bande « instance brouillon » et marque les connexions
   BROUILLON / OFFICIELLE.
 - `HALEX_LOG_LEVEL` : Niveau de journalisation Fastify (`info`, `error`, `silent`…).

@@ -66,6 +66,23 @@ const TH_LIB: { id: number; title: string }[] = [
   { id: 317, title: "Tractions" },
   { id: 388, title: "Gainage planche" },
   { id: 412, title: "Rowing" },
+  { id: 455, title: "Planche latérale" },
+];
+
+/** Commentaires libres d'athlète (Nolio) — sensibles, masqués par défaut. */
+const NOLIO_COMMENTS = [
+  "Jambes lourdes sur le dernier tiers, petit coup de fatigue vers la fin.",
+  "Très bon réveil, jambes vives — prêt pour la semaine de charge.",
+  "Un peu de tension au tibia après 40 min, rien de grave, à surveiller.",
+  "Allure contrôlée malgré le vent, bonne sortie de fond.",
+];
+
+/** Commentaires libres d'athlète (TrainHeroic) — sensibles, masqués par défaut. */
+const TH_COMMENTS = [
+  "Sous le bar, sensations correctes malgré la nuit courte.",
+  "Charge tenue, PR au développé — barre lourde mais propre.",
+  "Un peu raide au trapèze, gainage simplifié après la séance.",
+  "Bon timing sur les repos, tout est entré dans les standards.",
 ];
 
 /** Permutation déterministe (consomme le `rand` de la graine). */
@@ -88,29 +105,50 @@ export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "streng
   const end = Date.parse(window.endDate + "T00:00:00Z") / 86400000;
   const span = Math.min(Math.floor(end - start), 90);
 
-  for (let day = 0; day <= span; day += 2 + Math.floor(rand() * 2)) {
+  for (let day = 0; day <= span; day += profile === "endurance" ? 1 + Math.floor(rand() * 2) : 2 + Math.floor(rand() * 2)) {
     const date = isoAddDays(window.startDate, day);
     if (profile === "endurance") {
-      const distance = Math.round((6 + rand() * 12) * 10) / 10;
-      const paceSec = 280 + Math.floor(rand() * 60);
-      const title =
-        rand() > 0.5
-          ? `Sortie ${Math.round(distance)} km endurance`
-          : `Intervalle ${Math.round(distance)} km`;
+      // Cycle type de séance réaliste (coureur amateur) : sorties faciles,
+      // fond long, intervalles, rythme — distance + allure par km (splits).
+      const kind = rand();
+      let distance: number;
+      let paceSec: number;
+      let title: string;
+      let rpe: number | null = null;
+      if (kind < 0.35) {
+        distance = 5 + Math.round(rand() * 4);
+        paceSec = 300 + Math.floor(rand() * 45);
+        title = `Sortie ${distance} km`;
+      } else if (kind < 0.55) {
+        distance = 10 + Math.round(rand() * 6);
+        paceSec = 310 + Math.floor(rand() * 55);
+        title = `Sortie longue ${distance} km`;
+      } else if (kind < 0.8) {
+        distance = 5 + Math.round(rand() * 3);
+        paceSec = 245 + Math.floor(rand() * 35);
+        title = `Intervalle ${distance} km`;
+        if (rand() > 0.4) rpe = 7 + Math.floor(rand() * 3);
+      } else {
+        distance = 4 + Math.round(rand() * 3);
+        paceSec = 280 + Math.floor(rand() * 35);
+        title = `Rythme ${distance} km`;
+        if (rand() > 0.5) rpe = 5 + Math.floor(rand() * 3);
+      }
+      const pace = `${Math.floor(paceSec / 60)}'${String(paceSec % 60).padStart(2, "0")}/km`;
+      // Splits par km (±15 s) — détail sûr Zone 2 : ni PII ni coordonnées.
+      const splits: string[] = [];
+      for (let k = 0; k < Math.min(distance, 6); k++) {
+        const s = paceSec + Math.floor((rand() - 0.5) * 30);
+        splits.push(`${Math.floor(s / 60)}'${String(s % 60).padStart(2, "0")}`);
+      }
       out.push({
         externalWorkoutId: `nolio-${day}-${source}`,
         date,
         title,
-        summary: {
-          type: "run",
-          distance_km: distance,
-          pace: `${Math.floor(paceSec / 60)}'${String(paceSec % 60).padStart(2, "0")}/km`,
-        },
-        detail: { blocks: [{ exercise: "course", km: distance, reps: 1, sets: 1, weight: 0 }] },
+        summary: { type: "run", sport: "Course", distance_km: distance, pace, ...(rpe != null ? { rpe } : {}) },
+        detail: { blocks: [{ exercise: "course", km: distance, reps: 1, sets: 1, weight: 0, splits }] },
         durationMin: Math.round(distance * (paceSec / 60)),
-        ...(rand() > 0.6
-          ? { comments: "Jambes lourdes sur le dernier bloc, petite tension tibia gauche à froid." }
-          : {}),
+        ...(rand() > 0.65 ? { comments: pick(NOLIO_COMMENTS, rand) } : {}),
         rawAthleteLabel: "Athlète Nolio (brut — non exposable)",
       });
     } else {
@@ -119,38 +157,52 @@ export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "streng
       // d'exercices ; `reps`/`weight` portés par `primaryUnit`/`secondaryUnit`
       // (contrainte du DTO) — pas un blob opaque.
       const title = pick(STRENGTH_TITLES, rand);
-      const sets = 3 + Math.floor(rand() * 3);
-      const weight = 40 + Math.floor(rand() * 90);
-      const durationMin = 45 + Math.floor(rand() * 30);
+      const durationMin = 45 + Math.floor(rand() * 45);
       const lib = shuffled(TH_LIB, rand);
       const exA = lib[0]!;
       const exB = lib[1]!;
       const exC = lib[2]!;
-      const blocks = [
+      const exD = lib[3]!;
+      const exE = lib[4]!;
+      const wMain = 60 + Math.floor(rand() * 80);
+      const blocks: { title: string; instruction?: string; leaderboard?: Record<string, unknown>; exercises: unknown[] }[] = [
         {
           title: "Bas du corps",
-          instruction: "3–5 min de repos entre les blocs",
+          instruction: "3–5 min de repos entre les séries",
           exercises: [
-            { id: exA.id, title: exA.title, sets, reps: 5, weight, primaryUnit: "reps", secondaryUnit: "kg" },
-            { id: exB.id, title: exB.title, sets, reps: 5, weight: Math.round(weight * 0.7), primaryUnit: "reps", secondaryUnit: "kg" },
+            { id: exA.id, title: exA.title, sets: 3 + Math.floor(rand() * 3), reps: 3 + Math.floor(rand() * 6), weight: wMain, primaryUnit: "reps", secondaryUnit: "kg" },
+            { id: exB.id, title: exB.title, sets: 3, reps: 5 + Math.floor(rand() * 4), weight: Math.round(wMain * 0.7), primaryUnit: "reps", secondaryUnit: "kg" },
           ],
         },
         {
-          title: "Haut du corps / condition",
-          exercises: [{ id: exC.id, title: exC.title, sets: 3, reps: 12, weight: 0, primaryUnit: "reps", secondaryUnit: "kg" }],
+          title: "Haut du corps",
           leaderboard: { unit: "kg", lowest_wins: false, instruction: "Meilleure charge" },
+          exercises: [
+            { id: exC.id, title: exC.title, sets: 3 + Math.floor(rand() * 2), reps: 5 + Math.floor(rand() * 5), weight: Math.round(wMain * 0.6), primaryUnit: "reps", secondaryUnit: "kg" },
+            { id: exD.id, title: exD.title, sets: 3, reps: 8 + Math.floor(rand() * 7), weight: Math.round(wMain * 0.45), primaryUnit: "reps", secondaryUnit: "kg" },
+          ],
         },
       ];
+      const nCond = rand();
+      if (nCond < 0.35) {
+        // Bloc CONDITION text-only — valide par le DTO : `exercises` vide
+        // autorisé SEULEMENT avec un `instruction` non vide.
+        blocks.push({ title: "Condition", instruction: "500 m rowing à l'effort choisi, 90 s de repos", exercises: [] });
+      } else if (nCond < 0.7) {
+        blocks.push({
+          title: "Gainage",
+          exercises: [{ id: exE.id, title: exE.title, sets: 3, reps: 30, weight: 0, primaryUnit: "s", secondaryUnit: "kg" }],
+        });
+      }
+      const exerciseCount = blocks.reduce((n, b) => n + b.exercises.length, 0);
       out.push({
         externalWorkoutId: `th-${day}-${source}`,
         date,
         title,
-        summary: { type: "strength", main_lift: title, duration_min: durationMin, exercise_count: 3 },
+        summary: { type: "strength", main_lift: exA.title, duration_min: durationMin, exercise_count: exerciseCount },
         detail: { blocks },
         durationMin,
-        ...(rand() > 0.7
-          ? { comments: "Sous le bar, sensations correctes malgré la nuit courte." }
-          : {}),
+        ...(rand() > 0.75 ? { comments: pick(TH_COMMENTS, rand) } : {}),
       });
     }
   }
@@ -158,32 +210,46 @@ export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "streng
 }
 
 export function mockMetrics(opts: MockWindow): RawMetric[] {
-  const { source, account, window } = opts;
+  const { source, account, window, profile } = opts;
   const rand = mulberry32(hashSeed("m:" + source + ":" + account));
   const out: RawMetric[] = [];
   const start = Date.parse(window.startDate + "T00:00:00Z") / 86400000;
   const end = Date.parse(window.endDate + "T00:00:00Z") / 86400000;
   const span = Math.min(Math.floor(end - start), 90);
-  const comments = [
+  const freeText = [
     "Nuit correcte, prêt à travailler.",
     "Un peu raide au réveil, à surveiller.",
     "Très bon réveil, énergie au-dessus de la moyenne.",
   ];
+  // Forme par source = les clés canoniques du MANIFESTE de la source :
+  // Nolio (endurance) : hrv / fc repos / sommeil / fatigue / poids (+ rpe) ;
+  // TrainHeroic (strength) : rpe / poids / notes libres.
+  const weightBase = profile === "strength" ? 74 : 68;
   for (let day = 0; day <= span; day++) {
     const date = isoAddDays(window.startDate, day);
     if (rand() > 0.25) {
-      out.push({
-        date,
-        values: {
-          hrv_rmssd: Math.round(45 + rand() * 40),
-          resting_hr: Math.round(52 + rand() * 14),
-          sleep_quality: Math.round(2 + rand() * 3),
-          fatigue: Math.round(1 + rand() * 4),
-          rpe: null,
-          body_weight: Math.round((68 + Math.sin(day / 9) * 2 + rand()) * 10) / 10,
-          free_text: pick(comments, rand),
-        },
-      });
+      if (profile === "strength") {
+        out.push({
+          date,
+          values: {
+            rpe: rand() > 0.55 ? Math.round(4 + rand() * 5) : null,
+            body_weight: Math.round((weightBase + Math.sin(day / 11) * 1.5 + rand() * 0.4) * 10) / 10,
+            free_text: rand() > 0.75 ? pick(freeText, rand) : null,
+          },
+        });
+      } else {
+        out.push({
+          date,
+          values: {
+            hrv_rmssd: Math.round(45 + rand() * 40),
+            resting_hr: Math.round(52 + rand() * 14),
+            sleep_quality: Math.round(2 + rand() * 3),
+            fatigue: Math.round(1 + rand() * 4),
+            body_weight: Math.round((weightBase + Math.sin(day / 9) * 2 + rand()) * 10) / 10,
+            rpe: null,
+          },
+        });
+      }
     }
   }
   return out;

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { api } from "./api.js";
 import { Connections } from "./views/Connections.js";
 import { Athletes } from "./views/Athletes.js";
 import { Privacy } from "./views/Privacy.js";
@@ -13,6 +14,16 @@ const NAV: { id: View; index: string; label: string }[] = [
 
 export default function App() {
   const [view, setView] = useState<View>("connections");
+  const [mockInstance, setMockInstance] = useState(false);
+
+  // Instance courante : au moins une clé brouillon ON ⇒ toute la session
+  // opère sur l'instance brouillon dédiée (HALEX_MOCK_DB_PATH, sandbox).
+  useEffect(() => {
+    api
+      .get<{ instance: "mock" | "real" }>("/api/v1/instance")
+      .then((r) => setMockInstance(r.instance === "mock"))
+      .catch(() => setMockInstance(false));
+  }, []);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -56,6 +67,22 @@ export default function App() {
           ))}
         </div>
       </nav>
+
+      {mockInstance && (
+        <div className="border-b hairline bg-warn/10">
+          <div className="max-w-6xl mx-auto px-6 py-3">
+            <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-warn">
+              Instance brouillon (sandbox) active — HALEX_MOCK_DB_PATH
+            </p>
+            <p className="mt-1 font-mono text-[11px] leading-relaxed text-paper-dim">
+              Connexions, comptes, fiches et séances de cette session vont dans l'instance brouillon,
+              jamais dans l'instance réelle. Ré-initialiser le brouillon :{" "}
+              <span className="text-paper">npm run mock:reset</span> (base remise à zéro, fixtures
+              re-semés au redémarrage).
+            </p>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1">
         {view === "connections" && <Connections />}

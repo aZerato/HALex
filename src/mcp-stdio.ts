@@ -1,5 +1,5 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, selectDbPath } from "./config.js";
 import { openDb } from "./db/client.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
@@ -17,7 +17,10 @@ import { PassthroughGateway } from "./passthrough.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  const db = openDb(config.dbPath);
+  // MÊME sélecteur que l'app web : au moins une clé brouillon ON ⇒ instance
+  // brouillon dédiée — l'agent lit (et planifie) ce que la session a
+  // synchronisé, jamais l'instance réelle.
+  const db = openDb(selectDbPath(config));
   const policy = new PolicyService(db);
   policy.seedGlobalDefaults();
   const filter = new PrivacyFilter(db, policy);
