@@ -149,3 +149,30 @@ halex/
   affiche une bande « instance brouillon » et marque les connexions
   BROUILLON / OFFICIELLE.
 - `HALEX_LOG_LEVEL` : Niveau de journalisation Fastify (`info`, `error`, `silent`…).
+
+## 6. Déploiement (Docker)
+* **Image** (`Dockerfile`) : multi-stage sur `node:22-slim` (Debian/glibc —
+  `better-sqlite3` est un module **natif** : ses prebuilds officielles
+  couvrent glibc x64/arm64 ; on n'utilise PAS Alpine/musl qui forcerait la
+  compilation C++). L'UI Vite est **construite dans l'image** (build stage),
+  puis `npm prune --omit=dev` ne garde que les deps de production
+  (`tsx` = loader TS du runtime `npm start`).
+* **Processus** : non-root (user `node`), `EXPOSE 3400`, healthcheck natif
+  sur `GET /healthz` (route ajoutée pour le container — aucune donnée).
+* **Données** : volume `/data` = les deux instances SQLite (réelle +
+  brouillon, fichiers WAL inclus). Le compose pose
+  `HALEX_DB_PATH=/data/halex.db` et `HALEX_MOCK_DB_PATH=/data/halex-mock.db`
+  (prioritaire sur l'env hôte).
+* **Secrets** : `HALEX_MASTER_KEY` + clés de brouillon viennent du `.env`
+  de l'hôte via `env_file` (JAMAIS dans l'image — cf `.dockerignore`).
+  `HALEX_HOST=0.0.0.0` est imposé par le compose (le défaut code est
+  `127.0.0.1`).
+* **Lancement** : `docker compose up -d --build` — UI + API sur
+  `http://<nas>:3400` ; MCP Streamable HTTP sur le même port (`/mcp`) si
+  `HALEX_MCP_HTTP_ENABLED=true`. Le MCP **STDIO** ne vit pas dans ce
+  container : il est lancé par l'agent (ex. Hermes) avec le MÊME `.env` et
+  accès au MÊME `data` (volume partagé s'il tourne aussi sur le NAS) — il
+  opère donc sur la MÊME instance que l'app web (même sélecteur).
+* **Brouillon dans le container** : `docker compose exec halex npm run mock:reset`
+  ré-initialise l'instance brouillon (fichier supprimé ; base vide +
+  fixtures re-semés au redémarrage) — l'instance réelle n'est jamais touchée.

@@ -1,0 +1,26 @@
+# HALex — déploiement local (NAS).
+#
+# Lancement : `docker compose up -d --build` (première fois) ou
+#             `docker compose up -d` (suivi).
+# UI Coach + API : http://<nas>:3400
+# MCP HTTP (si HALEX_MCP_HTTP_ENABLED=true dans .env) : http://<nas>:3400/mcp
+name: halex
+
+services:
+  halex:
+    build: .
+    image: halex:latest
+    # Clé maître + clés brouillon : depuis le `.env` de l'hôte (jamais dans
+    # l'image). `environment` ci-dessous PRIORITÉ sur env_file (spécifique
+    # au container : bind 0.0.0.0 + chemins /data).
+    env_file: .env
+    environment:
+      HALEX_HOST: 0.0.0.0
+      HALEX_DB_PATH: /data/halex.db
+      HALEX_MOCK_DB_PATH: /data/halex-mock.db
+    ports:
+      - "3400:3400"
+    volumes:
+      # Instances SQLite (réelle + brouillon, fichiers WAL inclus) — persiste.
+      - ./data:/data
+    restart: unless-stopped

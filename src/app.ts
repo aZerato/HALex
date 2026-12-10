@@ -78,6 +78,9 @@ async function buildApp(ctx: AppContext) {
     });
   }
 
+  // --- Healthcheck (liveness du container) — aucune donnée, aucun PII. ---
+  app.get("/healthz", async () => ({ ok: true }));
+
   // --- Instance courante (UI : bande « instance brouillon ») -------------
   app.get("/api/v1/instance", async () => ({
     instance,

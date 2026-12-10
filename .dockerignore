@@ -1,0 +1,14 @@
+# Ne PAS embarquer dans l'image :
+.git
+node_modules
+src/web/ui/node_modules
+
+# UI : reconstruite DANS l'image (build Vite) — le dist local est dev-only.
+src/web/ui/dist
+
+# Secrets & données locales : JAMAIS dans l'image.
+.env
+data
+*.db
+*.db-wal
+*.db-shm
