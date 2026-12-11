@@ -198,16 +198,19 @@ halex/
 * **Entrée publique & TLS** (`Caddyfile`, service `caddy` du compose) :
   Caddy gère le **Let's Encrypt** du domaine `your-domain.example`
   **tout seul** (demande + renouvellement ~30 j avant, challenge HTTP-01
-  sur le port 80) et proxy `https://<domaine>` → `halex:3400` (réseau
-  interne du compose) — la clé privée ne rentre JAMAIS dans le conteneur
-  HALex (elle vit dans le volume `caddy_data` de Caddy). Le modem
-  redirige **80 + 443** vers le NAS ; le port 3400 n'est plus publié.
+  sur le port 80) et proxy `https://<domaine>/halex/…` → `halex:3400`
+  (préfixe `/halex` **retiré** avant le proxy — l'app reste « à la
+  racine », la racine du domaine reste libre ; un redirect 308 `/halex`
+  → `/halex/` impose le slash final que la résolution relative des
+  assets exige). La clé privée ne rentre JAMAIS dans le conteneur HALex
+  (elle vit dans le volume `caddy_data` de Caddy). Le modem redirige
+  **80 + 443** vers le NAS ; le port 3400 n'est plus publié.
   DDNS-friendly : le cert suit le **domaine**, pas l'IP — rien à
   re-copier quand l'IP publique bouge. Un **seul** composant détient le
   cert du domaine (pas le NAS, pas d'autre reverse proxy).
 * **Lancement** : `docker compose up -d --build` — l'entrée publique est
-  Caddy : `https://your-domain.example/` (UI + API) et
-  `https://your-domain.example/mcp` (si
+  Caddy : `https://your-domain.example/halex/` (UI + API) et
+  `https://your-domain.example/halex/mcp` (si
   `HALEX_MCP_HTTP_ENABLED=true`). Le MCP **STDIO** ne vit pas dans ce
   container : il est lancé par l'agent (ex. Hermes) avec le MÊME `.env` et
   accès au MÊME `data` (volume partagé s'il tourne aussi sur le NAS) — il

@@ -180,9 +180,11 @@ passe). Pour restreindre l'accès, poser `HALEX_MCP_API_KEY` dans le
 
 ### Configuration côté Claude (compatible)
 
-URL publique : `https://your-domain.example/mcp` (TLS géré par Caddy,
-cf `docs/architecture.md` §6 — la clé est la MÊME en HTTP ou HTTPS ;
-pendant un test LAN direct : `http://<nas>:3400/mcp`).
+URL publique : `https://your-domain.example/halex/mcp` (l'app vit
+sous `/halex` — le préfixe est retiré par Caddy avant le proxy, cf
+`Caddyfile` ; TLS géré par Caddy, cf `docs/architecture.md` §6 — la clé
+est la MÊME en HTTP ou HTTPS). Le port 3400 n'est plus publié :
+l'unique entrée est HTTPS via Caddy.
 
 **claude.ai (web)** — *bêta, org par org* : *Customize → Connectors →
 Add custom connector* → **No sign-in** → section **Request headers** :
@@ -197,7 +199,7 @@ bêta — utiliser **Claude Code** / **Claude Desktop** ci-contre
 {
   "mcpServers": {
     "halex": {
-      "url": "https://your-domain.example/mcp",
+      "url": "https://your-domain.example/halex/mcp",
       "headers": { "Authorization": "Bearer <HALEX_MCP_API_KEY>" }
     }
   }
@@ -209,12 +211,12 @@ ne figure pas dans le fichier de config.)
 
 **Claude Code** (CLI) :
 ```bash
-claude mcp add --transport http --header "Authorization: Bearer <clé>" halex https://your-domain.example/mcp
+claude mcp add --transport http --header "Authorization: Bearer <clé>" halex https://your-domain.example/halex/mcp
 ```
 
 **MCP SDK (TypeScript)** — `requestInit` :
 ```ts
-new StreamableHTTPClientTransport(new URL("https://your-domain.example/mcp"), {
+new StreamableHTTPClientTransport(new URL("https://your-domain.example/halex/mcp"), {
   requestInit: { headers: { authorization: `Bearer ${key}` } },
 });
 ```

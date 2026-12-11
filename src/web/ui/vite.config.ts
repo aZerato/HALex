@@ -10,7 +10,11 @@ import tailwindcss from "@tailwindcss/vite";
 export default defineConfig({
   root: import.meta.dirname,
   plugins: [react(), tailwindcss()],
-  base: "/",
+  // `./` = assets émis en RELATIF (`./assets/…`) : le même build fonctionne
+  // n'importe où — à la racine (LAN direct) ou sous un préfixe Caddy
+  // (`/halex/`, cf. Caddyfile). Pas de `base: "/halex/"` durcie : le
+  // préfixe est une affaire de déploiement (Caddy), pas de l'image.
+  base: "./",
   build: {
     outDir: "dist",
     emptyOutDir: true,

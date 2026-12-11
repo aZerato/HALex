@@ -13,8 +13,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // `content-type: application/json` UNIQUEMENT s'il y a un corps : un corps
   // vide + content-type fait échouer le parseur Fastify (400
   // FST_ERR_CTP_EMPTY_JSON_BODY), notamment sur les DELETE.
+  //
+  // Le chemin est RELATIF (pas de « / » préfixe) : résolu contre l'URL de
+  // la page. L'app est « à la racine » derrière Caddy (qui retire le
+  // préfixe /halex) — le MÊME bundle marche à / (LAN direct) et /halex/
+  // (via Caddy). Cf. Caddyfile.
   const hasBody = typeof init?.body === "string";
-  const res = await fetch(path, {
+  const res = await fetch(path.replace(/^\//, ""), {
     ...init,
     headers: hasBody ? { "content-type": "application/json" } : {},
   });

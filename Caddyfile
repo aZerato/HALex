@@ -1,13 +1,39 @@
-# Caddy — TLS Let's Encrypt + reverse proxy HALex.
+# Caddy — TLS Let's Encrypt + reverse proxy HALex (l'app vit sous /halex).
 #
 # Caddy s'auto-configure : le cert Let's Encrypt du domaine est demandé et
 # RENOUVELÉ automatiquement (challenge HTTP-01 sur le port 80) ; pas de
 # `tls` à poser, pas de clé dans le conteneur HALex (la clé reste chez
-# Caddy). DDNS inclus : le cert suit le domaine, pas l'IP — rien à
+# Caddy). DDNS inclus : le cert suit le DOMAINE, pas l'IP — rien à
 # re-copier quand l'IP publique change.
+#
+# L'app est sous /halex (la racine du domaine reste libre) : le préfixe
+# est RETIRÉ avant le proxy — l'app reste « à la racine » (mêmes routes,
+# même /mcp, même image). Le bundle frontend est prefix-agnostic (Vite
+# `base: "./"` + fetch relatifs) : le MÊME build sert à la racine
+# (développement local) et sous /halex/ (via Caddy).
 #
 # Prérequis (modem) : redirections 80 + 443 vers le NAS (la 3400 n'est
 # plus nécessaire : Caddy EST l'entrée publique).
 your-domain.example {
-	reverse_proxy halex:3400
+	# /halex (sans slash final) -> /halex/ : les assets du bundle sont
+	# RELATIFS (./assets/...) — la résolution du navigateur exige une URL
+	# qui FINIT par / pour qu'ils tombent sous /halex/.
+	redir /halex /halex/ 308
+
+	# Routes de l'app : /halex/... -> ... (le préfixe est retiré).
+	# MCP public : https://your-domain.example/halex/mcp
+	#
+	# EXTENSIBILITÉ : chaque app de ce domaine a SON propre bloc de routage
+	# (indépendant des autres — un ajout n'en touche aucun autre) :
+	#   /autreapp/* {
+	#       uri strip_prefix /autreapp
+	#       reverse_proxy autreapp:<port>
+	#   }
+	# (+ son service dans le docker-compose du même projet — même réseau.)
+	# Règles : les préfixes sont disjoints (pas de /app + /app-x ni /a + /a/b)
+	# ; le cert Let's Encrypt est PAR DOMAINE (partagé par toutes les apps).
+	/halex/* {
+		uri strip_prefix /halex
+		reverse_proxy halex:3400
+	}
 }

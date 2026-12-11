@@ -6,8 +6,8 @@
 # Entrée publique : Caddy (TLS Let's Encrypt auto — le Caddyfile du projet
 # porte le domaine). Le modem redirige 80 + 443 vers le NAS ; le port 3400
 # n'est PLUS publié.
-#   https://your-domain.example/         → UI Coach + API
-#   https://your-domain.example/mcp     → MCP Streamable HTTP (si
+#   https://your-domain.example/halex/          → UI Coach + API
+#   https://your-domain.example/halex/mcp      → MCP Streamable HTTP (si
 #   HALEX_MCP_HTTP_ENABLED=true dans .env)
 #
 # Sécurité (optionnel, dans le .env de l'hôte) :

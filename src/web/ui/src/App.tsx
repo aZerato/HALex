@@ -28,7 +28,8 @@ export default function App() {
   // session cookie exigée sur /api/v1/*). Pas de secret côté client : un
   // statut public décide ce qu'on affiche.
   useEffect(() => {
-    fetch("/api/v1/auth/status")
+    // Relatif : l'app est « à la racine » derrière Caddy (cf. Caddyfile).
+    fetch("api/v1/auth/status")
       .then((r) => r.json() as Promise<{ authEnabled: boolean; mfaEnabled: boolean; authenticated: boolean }>)
       .then((s) => {
         if (!s.authEnabled) setAuth({ status: "off" });
