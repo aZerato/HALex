@@ -23,16 +23,17 @@ your-domain.example {
 	# Routes de l'app : /halex/... -> ... (le préfixe est retiré).
 	# MCP public : https://your-domain.example/halex/mcp
 	#
-	# EXTENSIBILITÉ : chaque app de ce domaine a SON propre bloc de routage
+	# EXTENSIBILITÉ : chaque app de ce domaine a SON propre bloc `handle`
 	# (indépendant des autres — un ajout n'en touche aucun autre) :
-	#   /autreapp/* {
+	#   redir /autreapp /autreapp/ 308   # si assets relatifs
+	#   handle /autreapp/* {
 	#       uri strip_prefix /autreapp
 	#       reverse_proxy autreapp:<port>
 	#   }
 	# (+ son service dans le docker-compose du même projet — même réseau.)
 	# Règles : les préfixes sont disjoints (pas de /app + /app-x ni /a + /a/b)
 	# ; le cert Let's Encrypt est PAR DOMAINE (partagé par toutes les apps).
-	/halex/* {
+	handle /halex/* {
 		uri strip_prefix /halex
 		reverse_proxy halex:3400
 	}
