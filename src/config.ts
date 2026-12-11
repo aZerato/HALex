@@ -19,6 +19,13 @@ import path from "node:path";
  * - `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` : clés d'activation
  *   INDÉPENDANTE du brouillon par connecteur (fausse API en mémoire, zéro
  *   réseau) — pour développer/tester sans compte réel.
+ * - `HALEX_UI_PASSWORD` (optionnel) : mot de passe coach — active l'auth de
+ *   l'UI (session cookie sur `/api/v1/*`). Absent = auth désactivée.
+ * - `HALEX_UI_TOTP_SECRET` (optionnel) : secret base32 de la MFA — si
+ *   présent, le login exige mot de passe **et** code TOTP (RFC 6238).
+ * - `HALEX_MCP_API_KEY` (optionnel) : clé Bearer du `/mcp` Streamable HTTP.
+ * - `HALEX_TRUST_PROXY` : `true` quand Caddy (reverse proxy TLS) est devant
+ *   l'app — `req.ip` lit `X-Forwarded-For` (rate-limiter du login).
  */
 
 const envSchema = z.object({
@@ -32,6 +39,11 @@ const envSchema = z.object({
     .default("false"),
   HALEX_MOCK_NOLIO: z.enum(["true", "false"]).default("false"),
   HALEX_MOCK_TRAINHEROIC: z.enum(["true", "false"]).default("false"),
+  // --- Sécurité (optionnelles) -------------------------------------------
+  HALEX_MCP_API_KEY: z.string().min(1).optional(),
+  HALEX_UI_PASSWORD: z.string().min(1).optional(),
+  HALEX_UI_TOTP_SECRET: z.string().min(8).max(128).optional(),
+  HALEX_TRUST_PROXY: z.enum(["true", "false"]).default("false"),
 });
 
 export interface Config {
@@ -49,6 +61,31 @@ export interface Config {
    * lisent l'environnement via `isMockSource`).
    */
   mock?: { nolio: boolean; trainheroic: boolean };
+  /**
+   * Clé du MCP Streamable HTTP (`HALEX_MCP_API_KEY`) : si présente, `/mcp`
+   * exige `Authorization: Bearer <clé>`. Absente = accès LAN ouvert (avec
+   * avertissement au démarrage). Sans effet sur le MCP STDIO.
+   */
+  mcpApiKey?: string;
+  /**
+   * Mot de passe coach de l'UI (`HALEX_UI_PASSWORD`) : si présent, toute l'API
+   * privée `/api/v1/*` exige une session (cookie). Absent = auth désactivée
+   * (auto-hébergement pur 127.0.0.1).
+   */
+  uiPassword?: string;
+  /**
+   * Secret TOTP base32 de la MFA UI (`HALEX_UI_TOTP_SECRET`) : si présent,
+   * le login exige mot de passe **et** code TOTP. Absent = MFA désactivée
+   * (un avertissement est journalisé si le mot de passe est actif).
+   */
+  uiTotpSecret?: string;
+  /**
+   * L'app est-elle derrière un reverse proxy (Caddy) ? Si `true`, Fastify
+   * lit `X-Forwarded-For` pour `req.ip` (le rate-limiter du login voit le
+   * VRAI client, pas l'IP du proxy). Posé par le compose quand Caddy est
+   * devant ; sans effet hors proxy (l'en-tête est simplement absent).
+   */
+  trustProxy?: boolean;
 }
 
 function parseEnvFile(file: string): Record<string, string> {
@@ -120,6 +157,16 @@ export function loadConfig(cwd: string = process.cwd()): Config {
         `HALEX_MOCK_NOLIO=${env.HALEX_MOCK_NOLIO}`,
         `HALEX_MOCK_TRAINHEROIC=${env.HALEX_MOCK_TRAINHEROIC}`,
         "",
+        "# --- Sécurité (décommenter pour activer) ----------------------------",
+        "# Mot de passe coach de l'UI (session + cookie) :",
+        "#HALEX_UI_PASSWORD=",
+        "# Secret MFA TOTP (base32 — `npm run totp:gen`) :",
+        "#HALEX_UI_TOTP_SECRET=",
+        "# Clé Bearer du MCP Streamable HTTP (`/mcp`) :",
+        "#HALEX_MCP_API_KEY=",
+        "# Reverse proxy (Caddy) devant l'app :",
+        "#HALEX_TRUST_PROXY=true",
+        "",
       ];
       fs.writeFileSync(envFile, lines.join("\n"), { mode: 0o600 });
       process.stderr.write(
@@ -142,6 +189,10 @@ export function loadConfig(cwd: string = process.cwd()): Config {
     port: env.HALEX_PORT,
     host: env.HALEX_HOST,
     mcpHttpEnabled: env.HALEX_MCP_HTTP_ENABLED === "true",
+    mcpApiKey: env.HALEX_MCP_API_KEY,
+    uiPassword: env.HALEX_UI_PASSWORD,
+    uiTotpSecret: env.HALEX_UI_TOTP_SECRET,
+    trustProxy: env.HALEX_TRUST_PROXY === "true",
     mock: {
       nolio: env.HALEX_MOCK_NOLIO === "true",
       trainheroic: env.HALEX_MOCK_TRAINHEROIC === "true",

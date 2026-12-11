@@ -92,3 +92,41 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
 - Les champs sensibles sont tous à `OFF` par défaut avec un badge **Masqué par défaut** ; les champs structurels affichent **Bloqué structurellement** (sans interrupteur).
 - **Modale d'avertissement obligatoire :** passer un champ sensible à `ON` ouvre une fenêtre expliquant le risque de confidentialité (données de santé ou identifiantes — le genre de données couvertes par des lois de protection comme la Loi 25 (Québec), le RGPD, l'HIPAA, …) et exige un clic de confirmation avant enregistrement.
 - **Prévisualisation JSON en direct (« Ce que voit l'IA ») :** panneau permettant au coach d'inspecter exactement le payload anonymisé tel qu'il sera retourné par le serveur MCP pour `ATH-042`.
+
+---
+
+## 3. Authentification Coach & MFA (optionnelle)
+
+L'auth de l'UI est **désactivée par défaut** (app 127.0.0.1 pure) ; elle
+s'active par variables d'environnement (`.env`) :
+
+- `HALEX_UI_PASSWORD` : mot de passe coach. Présente ⇒ **toute** l'API
+  privée `/api/v1/*` exige une session — cookie `halex_session`
+  (HttpOnly, SameSite=Lax, 12 h glissantes, en mémoire : un redémarrage du
+  processus = tout le monde se reconnecte).
+- `HALEX_UI_TOTP_SECRET` : secret MFA (base32). Présent ⇒ le login exige
+  mot de passe **et** code TOTP 6 chiffres (RFC 6238, période 30 s,
+  fenêtre ±1 pas). Si `HALEX_UI_PASSWORD` est posée **sans** ce secret,
+  le serveur journalise un avertissement (MFA désactivée).
+
+**Mise en route :**
+1. `npm run totp:gen` → génère un secret base32 (32 caractères) ;
+2. dans le `.env` : `HALEX_UI_PASSWORD=…` + `HALEX_UI_TOTP_SECRET=…` ;
+3. inscrire le secret dans une appli d'authentification (Google
+   Authenticator, 1Password, Aegis…) — saisie manuelle via l'URI
+   `otpauth://totp/HALEX?secret=<secret>&digits=6&period=30&algorithm=SHA1` ;
+4. redémarrage (`docker compose up -d`) — l'écran de login (mot de passe +
+   code) apparaît en premier dans l'UI.
+
+**Écran de login :** affiché UNIQUEMENT si le serveur a l'auth activée —
+`GET /api/v1/auth/status` (public) décide : `{authEnabled, mfaEnabled,
+authenticated}` ; le client n'a aucune autorité. Le bouton
+**Déconnexion** (pied de page) détruit la session.
+
+**Anti force brute :** 10 échecs par IP sur 10 minutes ⇒ 10 minutes de
+pause (429) ; pas de distinction dans le message d'erreur entre « mauvais
+mot de passe » et « mauvais code ».
+
+**Zone 1 uniquement** : cette session concerne l'UI / API privée — pas le
+MCP (`/mcp` a sa propre clé `HALEX_MCP_API_KEY`, cf
+`docs/features/mcp.md` §5).

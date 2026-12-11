@@ -1,6 +1,6 @@
 import Fastify, { LogController } from "fastify";
 import fastifyStatic from "@fastify/static";
-import { randomUUID } from "node:crypto";
+import crypto, { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,6 +16,9 @@ import { registry } from "./connectors/registry.js";
 import { encryptCredentials } from "./crypto/vault.js";
 import { createHalexMcpServer } from "./mcp/server.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { parseCookieHeader, sessionCookieHeader, SESSION_COOKIE } from "./auth/cookies.js";
+import { SessionStore } from "./auth/session.js";
+import { verifyTotp } from "./auth/totp.js";
 
 /**
  * Application Fastify : UI Coach (serveur statique), API privées Zone 1
@@ -58,6 +61,9 @@ async function buildApp(ctx: AppContext) {
     logger: { level: process.env.HALEX_LOG_LEVEL ?? "info" },
     // Logs de requêtes coupés (aucune URL / payload de PII dans les journaux).
     logController: new LogController({ disableRequestLogging: true }),
+    // Derrière Caddy : `req.ip` = le VRAI client (X-Forwarded-For), pas
+    // l'IP du proxy — le rate-limiter du login (429) en dépend.
+    trustProxy: config.trustProxy ?? false,
   });
   app.log.info(
     instance === "mock"
@@ -80,6 +86,94 @@ async function buildApp(ctx: AppContext) {
 
   // --- Healthcheck (liveness du container) — aucune donnée, aucun PII. ---
   app.get("/healthz", async () => ({ ok: true }));
+
+  // --- Authentification UI Coach (Zone 1) — optionnelle, pilotée par env ---
+  //   HALEX_UI_PASSWORD    → toute l'API privée /api/v1/* exige une session ;
+  //   HALEX_UI_TOTP_SECRET → + code MFA (TOTP, RFC 6238) au login ;
+  //   HALEX_MCP_API_KEY   → clé Bearer du /mcp (plus bas).
+  // Absentes = comportements d'origine (développement 127.0.0.1).
+  const authEnabled = !!config.uiPassword;
+  const mfaEnabled = !!config.uiTotpSecret;
+  if (authEnabled) {
+    app.log.info(
+      mfaEnabled
+        ? "Authentification UI active : mot de passe + MFA (TOTP)."
+        : "Authentification UI active : mot de passe — MFA DÉSACTIVÉE (HALEX_UI_TOTP_SECRET absente).",
+    );
+  }
+  const sessions = new SessionStore();
+  const loginAttempts = new Map<string, { count: number; windowStart: number; lockedUntil: number }>();
+  const LOGIN_WINDOW_MS = 10 * 60 * 1000; // 10 échecs / 10 min ⇒ 10 min de pause
+  const LOGIN_MAX_ATTEMPTS = 10;
+
+  // État public (l'UI en décide l'affichage du formulaire de login).
+  app.get("/api/v1/auth/status", async (req) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    return {
+      authEnabled,
+      mfaEnabled,
+      authenticated: sessions.validate(cookies[SESSION_COOKIE]),
+    };
+  });
+
+  const loginSchema = z.object({ password: z.string().min(1), totp: z.string().optional() });
+  app.post("/api/v1/auth/login", async (req, reply) => {
+    const ip = req.ip;
+    const now = Date.now();
+    let attempt = loginAttempts.get(ip);
+    if (attempt && now - attempt.windowStart > LOGIN_WINDOW_MS) attempt = undefined; // fenêtre écoulee
+    if (attempt?.lockedUntil && now < attempt.lockedUntil) {
+      return reply.code(429).send({ error: "Trop de tentatives échouées — réessayez dans quelques minutes." });
+    }
+    const body = loginSchema.parse(req.body);
+    // Comparaison en temps constant (SHA-256 → longueurs égales).
+    const passwordOk = crypto.timingSafeEqual(
+      crypto.createHash("sha256").update(body.password).digest(),
+      crypto.createHash("sha256").update(config.uiPassword!).digest(),
+    );
+    const totpOk = !mfaEnabled || verifyTotp(config.uiTotpSecret!, body.totp ?? "");
+    if (!passwordOk || !totpOk) {
+      // Pas de distinction « mauvais mot de passe » / « mauvais code » :
+      // un message unique. Compteur par IP (anti force brute LAN) : 10
+      // échecs sur la fenêtre ⇒ pause forcée.
+      attempt = attempt ?? { count: 0, windowStart: now, lockedUntil: 0 };
+      attempt.count += 1;
+      if (attempt.count >= LOGIN_MAX_ATTEMPTS) {
+        attempt.count = 0;
+        attempt.lockedUntil = now + LOGIN_WINDOW_MS;
+      }
+      loginAttempts.set(ip, attempt);
+      return reply.code(401).send({ error: "Identifiants invalides." });
+    }
+    loginAttempts.delete(ip);
+    const token = sessions.create();
+    // `Secure` UNIQUE derrière le proxy TLS (Caddy pose X-Forwarded-Proto :
+    // https) — un cookie Secure servi en HTTP pur ne serait jamais renvoyé.
+    const behindTls = (req.headers["x-forwarded-proto"] ?? "").includes("https");
+    reply.header("set-cookie", sessionCookieHeader(token, behindTls && !!config.trustProxy));
+    return { ok: true };
+  });
+
+  app.post("/api/v1/auth/logout", async (req, reply) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    sessions.destroy(cookies[SESSION_COOKIE] ?? "");
+    reply.header("set-cookie", `${SESSION_COOKIE}=; Path=/; Max-Age=0`);
+    return { ok: true };
+  });
+
+  if (authEnabled) {
+    app.addHook("preHandler", async (req, reply) => {
+      const u = req.url.split("?")[0] ?? "";
+      // Seuls /auth/status (GET) et /auth/login (POST) sont publics.
+      if (u === "/api/v1/auth/status" && req.method === "GET") return;
+      if (u === "/api/v1/auth/login" && req.method === "POST") return;
+      if (!u.startsWith("/api/v1/")) return;
+      const cookies = parseCookieHeader(req.headers.cookie);
+      if (!sessions.validate(cookies[SESSION_COOKIE])) {
+        reply.code(401).send({ error: "Authentification requise." });
+      }
+    });
+  }
 
   // --- Instance courante (UI : bande « instance brouillon ») -------------
   app.get("/api/v1/instance", async () => ({
@@ -403,6 +497,14 @@ async function buildApp(ctx: AppContext) {
 
   // --- MCP Streamable HTTP (optionnel) ------------------------------------
   if (config.mcpHttpEnabled) {
+    if (config.mcpApiKey) {
+      app.log.info("MCP HTTP PROTÉGÉ : HALEX_MCP_API_KEY active (en-tête `Authorization: Bearer <clé>`).");
+    } else {
+      app.log.warn(
+        "MCP HTTP SANS CLÉ : HALEX_MCP_API_KEY absente — /mcp est interrogeable par toute la " +
+          "LAN (données anonymisées, mais restreignez si besoin : posez la clé dans le .env).",
+      );
+    }
     // Un transport par session MCP : `initialize` (sans Mcp-Session-Id) en crée
     // un, les frames suivantes sont routées par l'en-tête Mcp-Session-Id.
     const sessions = new Map<string, StreamableHTTPServerTransport>();
@@ -410,6 +512,20 @@ async function buildApp(ctx: AppContext) {
       url: "/mcp",
       method: ["POST", "GET", "DELETE"],
       handler: async (req, reply) => {
+        // Clé optionnelle (HALEX_MCP_API_KEY) : `Authorization: Bearer <clé>`
+        // sur TOUS les frames (POST/GET/DELETE). Comparaison en temps
+        // constant. Sans effet sur le MCP STDIO (processus local).
+        if (config.mcpApiKey) {
+          const provided = req.headers.authorization ?? "";
+          const expected = `Bearer ${config.mcpApiKey}`;
+          const ok = crypto.timingSafeEqual(
+            crypto.createHash("sha256").update(provided).digest(),
+            crypto.createHash("sha256").update(expected).digest(),
+          );
+          if (!ok) {
+            return reply.code(401).header("WWW-Authenticate", "Bearer").send({ error: "Clé MCP invalide." });
+          }
+        }
         // La réponse est écrite directement par le transport (pas de reply Fastify).
         const rawReq = req.raw as unknown as import("node:http").IncomingMessage;
         const rawRes = reply.raw as unknown as import("node:http").ServerResponse;

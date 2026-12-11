@@ -2,8 +2,17 @@
 #
 # Lancement : `docker compose up -d --build` (première fois) ou
 #             `docker compose up -d` (suivi).
-# UI Coach + API : http://<nas>:3400
-# MCP HTTP (si HALEX_MCP_HTTP_ENABLED=true dans .env) : http://<nas>:3400/mcp
+#
+# Entrée publique : Caddy (TLS Let's Encrypt auto — le Caddyfile du projet
+# porte le domaine). Le modem redirige 80 + 443 vers le NAS ; le port 3400
+# n'est PLUS publié.
+#   https://your-domain.example/         → UI Coach + API
+#   https://your-domain.example/mcp     → MCP Streamable HTTP (si
+#   HALEX_MCP_HTTP_ENABLED=true dans .env)
+#
+# Sécurité (optionnel, dans le .env de l'hôte) :
+#   HALEX_UI_PASSWORD / HALEX_UI_TOTP_SECRET → MFA coach de l'UI (login)
+#   HALEX_MCP_API_KEY                       → clé Bearer du /mcp
 name: halex
 
 services:
@@ -16,10 +25,12 @@ services:
     env_file: .env
     environment:
       HALEX_HOST: 0.0.0.0
+      # Caddy est le seul frontal : `req.ip` lit X-Forwarded-For (le
+      # rate-limiter du login voit le vrai client) + le cookie de session
+      # gagne `Secure` derrière le proxy TLS.
+      HALEX_TRUST_PROXY: "true"
       HALEX_DB_PATH: /data/halex.db
       HALEX_MOCK_DB_PATH: /data/halex-mock.db
-    ports:
-      - "3400:3400"
     volumes:
       # Volume NOMMÉ géré par Docker (pas de bind-mount `./data`) : au
       # premier usage il est initialisé PAR L'IMAGE — dont le `/data` est
@@ -31,5 +42,24 @@ services:
       - data:/data
     restart: unless-stopped
 
+  # Frontal TLS : Caddy gère le Let's Encrypt du domaine TOUT SEUL
+  # (demande + renouvellement ~30 j avant, challenge HTTP-01 sur le port
+  # 80) et proxy `https://…` → `halex:3400`. La clé privée ne rentre
+  # JAMAIS dans le conteneur HALex — elle vit dans le volume `caddy_data`.
+  # DDNS-friendly : le cert suit le DOMAINE, pas l'IP — rien à re-copier
+  # quand l'IP publique bouge.
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - halex
+    restart: unless-stopped
+
 volumes:
   data:
+  caddy_data:

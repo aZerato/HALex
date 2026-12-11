@@ -388,6 +388,119 @@ ok(conns2.length === 0, "aucune connexion résiduelle");
   created2.ctx.db.raw.close();
 }
 
+// 8. Auth UI (mot de passe + MFA TOTP, session cookie) + CLÉ MCP (Bearer).
+//    App dédiée : bases vides, brouillon OFF, auth + clé activées.
+{
+  const tmpAuth = path.join(tmp, "auth");
+  fs.mkdirSync(tmpAuth, { recursive: true });
+  const createdAuth = await createApp({
+    masterKey: "b".repeat(64),
+    dbPath: path.join(tmpAuth, "halex.db"),
+    mockDbPath: path.join(tmpAuth, "halex-mock.db"),
+    port: 0,
+    host: "127.0.0.1",
+    mcpHttpEnabled: true,
+    mcpApiKey: "k-mcp-e2e",
+    uiPassword: "coach-pass",
+    uiTotpSecret: "ABCDEFGHIJKLMNOP234567QRSTUVWXYZ",
+    trustProxy: true,
+    mock: { nolio: false, trainheroic: false },
+  });
+  const authApp = createdAuth.app;
+  const authUrl = await authApp.listen({ port: 0, host: "127.0.0.1" });
+  const authBase = authUrl.replace(/\/$/, "");
+  const { totpCode } = await import("./src/auth/totp.js");
+  const H = { "content-type": "application/json" };
+
+  // 1. Sans session : API privée 401 ; /auth/status public.
+  const noAuth = await fetch(authBase + "/api/v1/athletes");
+  ok(noAuth.status === 401, "auth UI : API privée 401 sans session");
+  const st = (await (await fetch(authBase + "/api/v1/auth/status")).json()) as {
+    authEnabled: boolean;
+    mfaEnabled: boolean;
+    authenticated: boolean;
+  };
+  ok(
+    st.authEnabled === true && st.mfaEnabled === true && st.authenticated === false,
+    "auth UI : /auth/status public (auth + MFA actives, non authentifié)",
+  );
+
+  // 2. Mauvais mot de passe → 401 ; bon mot de passe + mauvais code → 401.
+  const bad = await fetch(authBase + "/api/v1/auth/login", {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({ password: "nope", totp: "000000" }),
+  });
+  ok(bad.status === 401, "auth UI : mot de passe invalide → 401");
+  const badTotp = await fetch(authBase + "/api/v1/auth/login", {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({ password: "coach-pass", totp: "000000" }),
+  });
+  ok(badTotp.status === 401, "auth UI : TOTP invalide → 401 (pas de distinction dans le message)");
+
+  // 3. Login OK → cookie HttpOnly SameSite=Lax.
+  const code = totpCode("ABCDEFGHIJKLMNOP234567QRSTUVWXYZ", new Date());
+  const good = await fetch(authBase + "/api/v1/auth/login", {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({ password: "coach-pass", totp: code }),
+  });
+  ok(good.status === 200, "auth UI : login OK (mot de passe + TOTP)");
+  const setCookie = good.headers.get("set-cookie") ?? "";
+  ok(/halex_session=/.test(setCookie) && /httponly/i.test(setCookie) && /samesite=lax/i.test(setCookie), "auth UI : cookie HttpOnly SameSite=Lax");
+  const cookie = setCookie.split(";")[0] ?? "";
+  const withC = { cookie };
+
+  // 3b. Cookie `Secure` UNIQUE derrière le proxy TLS (X-Forwarded-Proto:
+  //     https + trustProxy) — jamais en HTTP pur (le cookie serait jamais
+  //     renvoyé par un navigateur HTTP).
+  const noTls = await fetch(authBase + "/api/v1/auth/login", {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({ password: "coach-pass", totp: totpCode("ABCDEFGHIJKLMNOP234567QRSTUVWXYZ", new Date()) }),
+  });
+  ok(!/secure/i.test(noTls.headers.get("set-cookie") ?? ""), "auth UI : sans proxy → pas de `Secure` sur le cookie");
+  const tls = await fetch(authBase + "/api/v1/auth/login", {
+    method: "POST",
+    headers: { ...H, "x-forwarded-proto": "https" },
+    body: JSON.stringify({ password: "coach-pass", totp: totpCode("ABCDEFGHIJKLMNOP234567QRSTUVWXYZ", new Date()) }),
+  });
+  ok(/secure/i.test(tls.headers.get("set-cookie") ?? ""), "auth UI : X-Forwarded-Proto: https + trustProxy → `Secure` posé");
+
+  // 4. Avec session → 200 ; logout → invalide.
+  const ath = await fetch(authBase + "/api/v1/athletes", { headers: withC });
+  ok(ath.status === 200, "auth UI : API privée 200 avec session");
+  const out = await fetch(authBase + "/api/v1/auth/logout", { method: "POST", headers: withC });
+  ok(out.status === 200, "auth UI : logout");
+  const afterOut = await fetch(authBase + "/api/v1/athletes", { headers: withC });
+  ok(afterOut.status === 401, "auth UI : session invalide après logout");
+
+  // 5. Clé MCP : sans → échec de connexion ; avec Bearer (requestInit) → tools.
+  let noKeyErr: string | null = null;
+  try {
+    await new Client({ name: "e2e-mcp-nokey", version: "0" }).connect(
+      new StreamableHTTPClientTransport(new URL(authBase + "/mcp")),
+    );
+  } catch (e) {
+    noKeyErr = String(e);
+  }
+  ok(noKeyErr !== null, "MCP key : sans clé, la connexion échoue (401)");
+  const mcpTransport = new StreamableHTTPClientTransport(new URL(authBase + "/mcp"), {
+    requestInit: { headers: { authorization: "Bearer k-mcp-e2e" } },
+  });
+  const mcpClient = new Client({ name: "e2e-mcp-key", version: "0" });
+  await mcpClient.connect(mcpTransport);
+  ok(
+    (await mcpClient.listTools()).tools.some((t) => t.name === "halex_plan_workout"),
+    "MCP key : Bearer valide → outils listés",
+  );
+  await mcpClient.close();
+
+  await authApp.close();
+  createdAuth.ctx.db.raw.close();
+}
+
 await app.close();
 ctx.db.raw.close();
 fs.rmSync(tmp, { recursive: true, force: true });

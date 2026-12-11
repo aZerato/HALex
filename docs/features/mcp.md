@@ -159,3 +159,63 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 - *« Compare la charge muscu (TrainHeroic) et le volume course (Nolio) de Faucon ce mois-ci. »* → appelle `halex_get_workouts(athleteId: "ATH-042", source: "all", ...)`.
 - *« Ajoute une sortie de 10 km d'endurance pour Faucon jeudi à 7h, RPE 5. »* → appelle `halex_plan_workout(athleteId: "ATH-042", source: "all", name: "Sortie 10 km endurance", date: <jeudi>, time: "07:00", sportName: "Course", distanceKm: 10, rpe: 5)` ; l'agent relaie le `results` (quelle source a reçu la séance, ou pourquoi elle a été refusée).
 - *« Programme un intervalle 10' / 15' / 5' avec allure pour Faucon jeudi »* → appelle `halex_platform_call(source: "nolio", athleteId: "ATH-042", method: "POST", path: "/planned/trainings/", body: { name, date_start, sport, workout: [ {kind:"step", targets:[{type:"zone"}]}, {kind:"repeat", times:4, steps:[…]}, … ] })` : le corps natif (nœuds `workout`, cibles pace/zone) transite **intact** à part la cible imposée par HALex ; pour valider le corps d'abord : `dry_run: true` dans le corps.
+
+---
+
+## 5. Authentification (Optionnelle) — Clé MCP
+
+`/mcp` n'est **pas protégé par défaut** (app LAN : l'anonymisation
+ATH-XXX + le pare-feu de champs **sont** la protection, pas un mot de
+passe). Pour restreindre l'accès, poser `HALEX_MCP_API_KEY` dans le
+`.env` :
+
+- `/mcp` exige alors l'en-tête `Authorization: Bearer <clé>` sur
+  **tous** les frames (POST / GET / DELETE) — sinon 401 +
+  `WWW-Authenticate: Bearer`.
+- Comparaison en **temps constant**.
+- **Aucun effet sur le MCP STDIO** (`npm run mcp`, Hermes Agent) :
+  processus local, aucun réseau — ni clé, ni HTTP.
+- L'auth UI coach (mot de passe + MFA) ne s'applique **pas** à `/mcp` :
+  c'est une clé indépendante (l'agent ne porte pas la session du coach).
+
+### Configuration côté Claude (compatible)
+
+URL publique : `https://your-domain.example/mcp` (TLS géré par Caddy,
+cf `docs/architecture.md` §6 — la clé est la MÊME en HTTP ou HTTPS ;
+pendant un test LAN direct : `http://<nas>:3400/mcp`).
+
+**Claude Desktop** (`claude_desktop_config.json` — Developer →
+*Edit Config*) :
+```json
+{
+  "mcpServers": {
+    "halex": {
+      "url": "https://your-domain.example/mcp",
+      "headers": { "Authorization": "Bearer <HALEX_MCP_API_KEY>" }
+    }
+  }
+}
+```
+(le JSON accepte aussi l'indirection env : `"Authorization":
+"${HALEX_MCP_KEY}"` + `"env": { "HALEX_MCP_KEY": "…" }` — le secret brut
+ne figure pas dans le fichier de config.)
+
+**Claude Code** (CLI) :
+```bash
+claude mcp add --transport http --header "Authorization: Bearer <clé>" halex https://your-domain.example/mcp
+```
+
+**MCP SDK (TypeScript)** — `requestInit` :
+```ts
+new StreamableHTTPClientTransport(new URL("https://your-domain.example/mcp"), {
+  requestInit: { headers: { authorization: `Bearer ${key}` } },
+});
+```
+
+**Variante STDIO** (Claude sur le NAS, ou machine avec le CLI Docker) :
+pas de clé, pas de réseau — Claude lance le serveur dans le conteneur :
+```bash
+claude mcp add halex -- docker compose -f /chemin/projet/HALex/docker-compose.yml exec -T halex npm run mcp
+```
+(le `-T` est important : pas de TTY, sinon le tube stdin de Claude n'est
+pas branché.)

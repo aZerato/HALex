@@ -39,6 +39,16 @@ export const api = {
   patch: <T,>(path: string, body: unknown) =>
     request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
   del: <T,>(path: string) => request<T>(path, { method: "DELETE" }),
+  /**
+   * Login coach (mot de passe + code TOTP si MFA active). Lève `ApiError`
+   * avec le message serveur en cas de 4xx/5xx.
+   */
+  login: (password: string, totp?: string) =>
+    request<void>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ password, totp: totp ?? "" }),
+    }),
+  logout: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
 };
 
 export type ConnectorInfo = {

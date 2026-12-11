@@ -149,6 +149,23 @@ halex/
   affiche une bande « instance brouillon » et marque les connexions
   BROUILLON / OFFICIELLE.
 - `HALEX_LOG_LEVEL` : Niveau de journalisation Fastify (`info`, `error`, `silent`…).
+- `HALEX_UI_PASSWORD` (**optionnel**) : mot de passe coach — présente,
+  toute l'API privée `/api/v1/*` exige une session (cookie HttpOnly,
+  12 h glissantes, en mémoire). Absente = auth désactivée (développement
+  127.0.0.1 pur).
+- `HALEX_UI_TOTP_SECRET` (**optionnel**) : secret MFA (base32, RFC 6238) —
+  présent, le login exige mot de passe **et** code TOTP 6 chiffres.
+  Générateur : `npm run totp:gen` ; compatible n'importe quelle appli
+  d'authentification (URI `otpauth://totp/HALEX?secret=…&digits=6&period=30&algorithm=SHA1`).
+- `HALEX_MCP_API_KEY` (**optionnel**) : clé Bearer du MCP Streamable HTTP
+  (`/mcp`) — présente, `Authorization: Bearer <clé>` exigé (compatible
+  Claude Desktop `headers` / Claude Code `--header`). Sans effet sur le
+  MCP STDIO. Absente = `/mcp` accessible à toute la LAN (avertissement au
+  démarrage).
+- `HALEX_TRUST_PROXY` : `true` quand Caddy (reverse proxy TLS) est devant
+  l'app — `req.ip` lit `X-Forwarded-For` (le rate-limiter du login voit le
+  vrai client) et le cookie de session gagne le drapeau `Secure` derrière
+  le proxy. Posé par le compose (l'entrée publique EST Caddy).
 
 ## 6. Déploiement (Docker)
 * **Image** (`Dockerfile`) : multi-stage sur `node:22-slim` (Debian/glibc —
@@ -178,9 +195,20 @@ halex/
   de l'hôte via `env_file` (JAMAIS dans l'image — cf `.dockerignore`).
   `HALEX_HOST=0.0.0.0` est imposé par le compose (le défaut code est
   `127.0.0.1`).
-* **Lancement** : `docker compose up -d --build` — UI + API sur
-  `http://<nas>:3400` ; MCP Streamable HTTP sur le même port (`/mcp`) si
-  `HALEX_MCP_HTTP_ENABLED=true`. Le MCP **STDIO** ne vit pas dans ce
+* **Entrée publique & TLS** (`Caddyfile`, service `caddy` du compose) :
+  Caddy gère le **Let's Encrypt** du domaine `your-domain.example`
+  **tout seul** (demande + renouvellement ~30 j avant, challenge HTTP-01
+  sur le port 80) et proxy `https://<domaine>` → `halex:3400` (réseau
+  interne du compose) — la clé privée ne rentre JAMAIS dans le conteneur
+  HALex (elle vit dans le volume `caddy_data` de Caddy). Le modem
+  redirige **80 + 443** vers le NAS ; le port 3400 n'est plus publié.
+  DDNS-friendly : le cert suit le **domaine**, pas l'IP — rien à
+  re-copier quand l'IP publique bouge. Un **seul** composant détient le
+  cert du domaine (pas le NAS, pas d'autre reverse proxy).
+* **Lancement** : `docker compose up -d --build` — l'entrée publique est
+  Caddy : `https://your-domain.example/` (UI + API) et
+  `https://your-domain.example/mcp` (si
+  `HALEX_MCP_HTTP_ENABLED=true`). Le MCP **STDIO** ne vit pas dans ce
   container : il est lancé par l'agent (ex. Hermes) avec le MÊME `.env` et
   accès au MÊME `data` (volume partagé s'il tourne aussi sur le NAS) — il
   opère donc sur la MÊME instance que l'app web (même sélecteur).

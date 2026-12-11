@@ -6,6 +6,9 @@ src/web/ui/node_modules
 # UI : reconstruite DANS l'image (build Vite) — le dist local est dev-only.
 src/web/ui/dist
 
+# Caddyfile : servi au conteneur Caddy par bind-mount — pas dans l'image.
+Caddyfile
+
 # Secrets & données locales : JAMAIS dans l'image.
 .env
 data

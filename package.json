@@ -12,6 +12,7 @@
     "dev": "tsx watch src/index.ts",
     "mock:reset": "tsx src/mock-reset.ts",
     "mcp": "tsx src/mcp-stdio.ts",
+    "totp:gen": "tsx scripts/totp-gen.ts",
     "dev:ui": "vite --config src/web/ui/vite.config.ts",
     "build": "vite build --config src/web/ui/vite.config.ts",
     "typecheck": "tsc --noEmit",
