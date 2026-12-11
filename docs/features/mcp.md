@@ -184,6 +184,13 @@ URL publique : `https://your-domain.example/mcp` (TLS géré par Caddy,
 cf `docs/architecture.md` §6 — la clé est la MÊME en HTTP ou HTTPS ;
 pendant un test LAN direct : `http://<nas>:3400/mcp`).
 
+**claude.ai (web)** — *bêta, org par org* : *Customize → Connectors →
+Add custom connector* → **No sign-in** → section **Request headers** :
+name `Authorization`, value `Bearer <HALEX_MCP_API_KEY>`. Si la section
+*Request headers* n'apparaît pas, ton organisation n'a pas encore la
+bêta — utiliser **Claude Code** / **Claude Desktop** ci-contre
+(non-bêta, toujours disponibles).
+
 **Claude Desktop** (`claude_desktop_config.json` — Developer →
 *Edit Config*) :
 ```json
