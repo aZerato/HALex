@@ -103,23 +103,35 @@ export function loadConfig(cwd: string = process.cwd()): Config {
   const env = parsed.data;
   let masterKey = env.HALEX_MASTER_KEY;
   if (!masterKey) {
+    // Clé absente : bootstrap aléatoire écrit dans `.env` du cwd. En
+    // container, le cwd (`/app`) est root-owned et non-écrivable : un
+    // `HALEX_MASTER_KEY` manquant DOIT être un message clair, pas un
+    // EACCES opaque.
     masterKey = crypto.randomBytes(32).toString("hex");
-    const lines = [
-      "# HALex — configuration locale",
-      `HALEX_MASTER_KEY=${masterKey}`,
-      `HALEX_DB_PATH=${env.HALEX_DB_PATH}`,
-      `HALEX_MOCK_DB_PATH=${env.HALEX_MOCK_DB_PATH}`,
-      `HALEX_PORT=${env.HALEX_PORT}`,
-      `HALEX_HOST=${env.HALEX_HOST}`,
-      `HALEX_MCP_HTTP_ENABLED=${env.HALEX_MCP_HTTP_ENABLED}`,
-      `HALEX_MOCK_NOLIO=${env.HALEX_MOCK_NOLIO}`,
-      `HALEX_MOCK_TRAINHEROIC=${env.HALEX_MOCK_TRAINHEROIC}`,
-      "",
-    ];
-    fs.writeFileSync(envFile, lines.join("\n"), { mode: 0o600 });
-    process.stderr.write(
-      `[halex] HALEX_MASTER_KEY absent : une clé aléatoire a été générée et écrite dans ${envFile}. Ne la partagez jamais.\n`,
-    );
+    try {
+      const lines = [
+        "# HALex — configuration locale",
+        `HALEX_MASTER_KEY=${masterKey}`,
+        `HALEX_DB_PATH=${env.HALEX_DB_PATH}`,
+        `HALEX_MOCK_DB_PATH=${env.HALEX_MOCK_DB_PATH}`,
+        `HALEX_PORT=${env.HALEX_PORT}`,
+        `HALEX_HOST=${env.HALEX_HOST}`,
+        `HALEX_MCP_HTTP_ENABLED=${env.HALEX_MCP_HTTP_ENABLED}`,
+        `HALEX_MOCK_NOLIO=${env.HALEX_MOCK_NOLIO}`,
+        `HALEX_MOCK_TRAINHEROIC=${env.HALEX_MOCK_TRAINHEROIC}`,
+        "",
+      ];
+      fs.writeFileSync(envFile, lines.join("\n"), { mode: 0o600 });
+      process.stderr.write(
+        `[halex] HALEX_MASTER_KEY absent : une clé aléatoire a été générée et écrite dans ${envFile}. Ne la partagez jamais.\n`,
+      );
+    } catch {
+      throw new Error(
+        `HALEX_MASTER_KEY absente et \`${envFile}\` non-écrivable (processus non-root en container ?) : ` +
+          "fournissez HALEX_MASTER_KEY (32 octets hex/base64) dans l'environnement — " +
+          "ex. `docker run -e HALEX_MASTER_KEY=<clé> …` ou l'`env_file: .env` du compose.",
+      );
+    }
   }
   assertUsableMasterKey(masterKey);
 

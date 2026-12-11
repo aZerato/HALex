@@ -36,7 +36,12 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/src ./src
 
-# Données SQLite (instance réelle + brouillon, WAL inclus) : volume `/data`.
+# Données SQLite (instance réelle + brouillon, WAL inclus) : `/data`.
+# Ce `chown` est CE QUI FAIT MARCHER le volume nommé du compose : au
+# premier usage, Docker initialise le volume `halex-data` avec l'entrée
+# d'image `/data` — dont la propriété (`node:node`) — et le container
+# (user `node`) y écrit ses bases sans friction. (Un bind-mount `./data`
+# auto-créé par Docker serait root:root → « unable to open database file ».)
 # Les chemins de bases viennent de l'env (`HALEX_DB_PATH` /
 # `HALEX_MOCK_DB_PATH`), posés par le compose sur `/data/…`.
 RUN mkdir -p /data && chown -R node:node /data

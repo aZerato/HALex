@@ -159,10 +159,21 @@ halex/
   (`tsx` = loader TS du runtime `npm start`).
 * **Processus** : non-root (user `node`), `EXPOSE 3400`, healthcheck natif
   sur `GET /healthz` (route ajoutée pour le container — aucune donnée).
-* **Données** : volume `/data` = les deux instances SQLite (réelle +
-  brouillon, fichiers WAL inclus). Le compose pose
-  `HALEX_DB_PATH=/data/halex.db` et `HALEX_MOCK_DB_PATH=/data/halex-mock.db`
-  (prioritaire sur l'env hôte).
+* **Données** : volume **nommé** `halex-data` posé sur `/data` = les deux
+  instances SQLite (réelle + brouillon, fichiers WAL inclus). Le compose
+  pose `HALEX_DB_PATH=/data/halex.db` et
+  `HALEX_MOCK_DB_PATH=/data/halex-mock.db` (prioritaire sur l'env hôte).
+  Volume **nommé** `data` (nom complet `halex_data` avec le préfixe projet)
+  posé sur `/data`, pas de bind-mount `./data` : au 1er usage, Docker
+  l'initialise **par l'image** — dont le `/data` est `chown node:node` —
+  donc le container (user `node`) y écrit toujours, quel que soit le NAS ;
+  un bind-mount auto-créé par Docker serait `root:root` →
+  « unable to open database file ». Inspection / sauvegarde des fichiers :
+  `docker run --rm -v halex_data:/d alpine ls -ln /d` (exporter vers un
+  dossier via un conteneur temporaire au besoin). Alternative bind-mount
+  transparente (dossier dans le projet) : chown du dossier au uid de
+  l'user `node` de l'image (1000) **avant** le 1er lancement
+  (`docker run --rm -v ./data:/d alpine chown -R 1000:1000 /d`).
 * **Secrets** : `HALEX_MASTER_KEY` + clés de brouillon viennent du `.env`
   de l'hôte via `env_file` (JAMAIS dans l'image — cf `.dockerignore`).
   `HALEX_HOST=0.0.0.0` est imposé par le compose (le défaut code est

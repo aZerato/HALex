@@ -21,6 +21,15 @@ services:
     ports:
       - "3400:3400"
     volumes:
-      # Instances SQLite (réelle + brouillon, fichiers WAL inclus) — persiste.
-      - ./data:/data
+      # Volume NOMMÉ géré par Docker (pas de bind-mount `./data`) : au
+      # premier usage il est initialisé PAR L'IMAGE — dont le `/data` est
+      # chown `node:node` — les bases y sont donc toujours écrites par le
+      # user non-root du container. Un bind-mount `./data` auto-créé par
+      # Docker est root:root → « unable to open database file » (user
+      # `node` sans droits). Contenus : les 2 instances SQLite (+ WAL).
+      # (nom complet : `halex_data` — préfixe du projet compose)
+      - data:/data
     restart: unless-stopped
+
+volumes:
+  data:

@@ -20,7 +20,20 @@ export interface Db {
 export function openDb(dbPath: string): Db {
   const dir = path.dirname(path.resolve(dbPath));
   fs.mkdirSync(dir, { recursive: true });
-  const raw = new Database(dbPath);
+  let raw: Database.Database;
+  try {
+    raw = new Database(dbPath);
+  } catch (e) {
+    // SQLITE_CANTOPEN (typ. « unable to open database file ») : en container,
+    // c'est l'écrasement des droits — le processus (user `node`) ne peut pas
+    // écrire dans le dossier de la base (bind-mount root:root auto-créé par
+    // Docker, ou dossier copié d'un autre uid). Message actionnable.
+    throw new Error(
+      `Base SQLite inaccessible : ${dbPath} — dossier non créable/non accessible par le processus (droits de fichiers). ` +
+        `En Docker : utiliser le volume nommé du compose (ou, en bind-mount, chown le dossier au user du conteneur) ` +
+        `et vérifier l'espace disque. (${e instanceof Error ? e.message : String(e)})`,
+    );
+  }
   raw.pragma("journal_mode = WAL");
   raw.pragma("foreign_keys = ON");
   applySchema(raw);
