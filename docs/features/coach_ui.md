@@ -3,6 +3,16 @@
 ## 1. Objectif
 Fournir au coach une interface web locale simple, rapide et claire (`http://127.0.0.1:3400`) pour gérer ses connexions aux plateformes, associer ses athlètes sous un pseudo, contrôler la visibilité des champs exposés à l'IA et déclencher la synchronisation.
 
+**Multi-coach** : un déploiement héberge plusieurs coachs **entièrement
+isolés** (chacun son référentiel `ATH-XXX`, ses connexions, sa clé MCP,
+son OTP) + un **admin pur** qui provisionne et gère les comptes (jamais
+de donnée athlète). L'UI s'adapte au rôle de la session : chaque coach ne
+voit que **les siennes** données ; la navigation de l'**admin** ne montre
+que **« Ma sécurité » + « Administration »** — les écrans coach
+(connexions, athlètes, gouvernance) ne lui sont ni proposés ni accessibles
+(routes hors `/auth` `/instance` `/admin` : **403** structurel). Le bouton
+**Déconnexion** est dans l'**en-tête** (à droite).
+
 ---
 
 ## 2. Écrans & Parcours V1
@@ -49,7 +59,7 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
   - **Pseudo IA** : auto-rempli au format `initiales_motcode` (ex.
     `jpc_faucon`) — initiales TRÈS simplifiées du nom réel (1ʳᵉ lettre de
     chaque partie) + un mot-code d'une liste locale, déterministe pour un
-    même nom ; modifiable. Le pseudo est **unique dans le référentiel**
+    même nom ; modifiable. Le pseudo est **unique dans le référentiel de CE coach**
     (insensible à la casse) : si la suggestion est déjà prise, un suffixe
     `_2`, `_3`, … est posé ; validation UI + refus **`409`** à l'API
     (`POST`/`PATCH /api/v1/athletes`).
@@ -95,38 +105,93 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
 
 ---
 
-## 3. Authentification Coach & MFA (optionnelle)
+## 3. Authentification Multi-Coach & MFA
 
-L'auth de l'UI est **désactivée par défaut** (app 127.0.0.1 pure) ; elle
-s'active par variables d'environnement (`.env`) :
+L'auth de l'UI est **toujours active** : un déploiement héberge plusieurs
+comptes (un **admin** pur + un ou plusieurs **coachs**), et il y a toujours
+au moins un admin. Le login est **username + mot de passe + code TOTP** :
+le champ TOTP est **toujours saisi** (ignoré par le serveur si le compte
+n'a pas de MFA — pas de fuite « qui a MFA »). La session est un cookie
+`halex_session` (HttpOnly, SameSite=Lax, 12 h glissantes, en mémoire : un
+redémarrage du processus = tout le monde se reconnecte) qui porte
+`{ coachId, isAdmin, username }` — c'est l'autorité du **scoping** :
+toute route `/api/v1/*` ne touche que les lignes DE CE COACH.
 
-- `HALEX_UI_PASSWORD` : mot de passe coach. Présente ⇒ **toute** l'API
-  privée `/api/v1/*` exige une session — cookie `halex_session`
-  (HttpOnly, SameSite=Lax, 12 h glissantes, en mémoire : un redémarrage du
-  processus = tout le monde se reconnecte).
-- `HALEX_UI_TOTP_SECRET` : secret MFA (base32). Présent ⇒ le login exige
-  mot de passe **et** code TOTP 6 chiffres (RFC 6238, période 30 s,
-  fenêtre ±1 pas). Si `HALEX_UI_PASSWORD` est posée **sans** ce secret,
-  le serveur journalise un avertissement (MFA désactivée).
+- **Mot de passe** : scrypt natif (`saltHex:hashHex`, `node:crypto` —
+  `src/auth/password.ts`).
+- **MFA (TOTP)** : RFC 6238, période 30 s, fenêtre ±1 pas ; le secret
+  base32 est **chiffré** (vault AES-256-GCM) dans `coaches.totp_secret`
+  (NULL = pas de MFA).
+- **Bootstrap (1er lancement UNIQUEMENT)** : `HALEX_ADMIN_USERNAME` +
+  `HALEX_ADMIN_PASSWORD` sont **requis** (refus de démarrage sinon — pas
+  de mode dev) et créent le 1er **admin** (pur : pas de MFA, pas de
+  clé MCP, aucune donnée à lui). Après le 1er lancement, les comptes
+  vivent dans la base : ces env ne sont PLUS lus (supprimables du
+  `.env`) — cf `docs/architecture.md` §5 et `docs/data_model.md` §5.
+- **Nouveaux coachs** : créés par l'admin (écran « Administration ») —
+  la clé MCP Bearer + le secret TOTP sont **générés à la création** et
+  affichés **UNE SEULE FOIS** (modale) — à transmettre **hors bande**
+  (jamais par l'UI, jamais re-chargeables) ; pas d'auto-inscription, le
+  site est public sur Internet.
 
-**Mise en route :**
-1. `npm run totp:gen` → génère un secret base32 (32 caractères) ;
-2. dans le `.env` : `HALEX_UI_PASSWORD=…` + `HALEX_UI_TOTP_SECRET=…` ;
-3. inscrire le secret dans une appli d'authentification (Google
-   Authenticator, 1Password, Aegis…) — saisie manuelle via l'URI
-   `otpauth://totp/HALEX?secret=<secret>&digits=6&period=30&algorithm=SHA1` ;
-4. redémarrage (`docker compose up -d`) — l'écran de login (mot de passe +
-   code) apparaît en premier dans l'UI.
-
-**Écran de login :** affiché UNIQUEMENT si le serveur a l'auth activée —
-`GET /api/v1/auth/status` (public) décide : `{authEnabled, mfaEnabled,
-authenticated}` ; le client n'a aucune autorité. Le bouton
-**Déconnexion** (pied de page) détruit la session.
+**Écran de login :** le client n'a aucune autorité — `GET
+/api/v1/auth/status` (public) répond `{ authenticated, username, isAdmin }`
+et `GET /api/v1/auth/me` (session) donne le profil. Le bouton
+**Déconnexion** (en-tête, à droite) détruit la session.
 
 **Anti force brute :** 10 échecs par IP sur 10 minutes ⇒ 10 minutes de
-pause (429) ; pas de distinction dans le message d'erreur entre « mauvais
-mot de passe » et « mauvais code ».
+pause (429) ; message d'échec **unique** (pas de distinction « mauvais mot
+de passe » / « mauvais code »).
 
 **Zone 1 uniquement** : cette session concerne l'UI / API privée — pas le
-MCP (`/mcp` a sa propre clé `HALEX_MCP_API_KEY`, cf
+MCP (`/mcp` a sa propre **clé Bearer par coach**, cf
 `docs/features/mcp.md` §5).
+
+---
+
+## 4. Écran « Ma sécurité » (auto-service du compte connecté)
+
+Accessible par **tous** les comptes (admin et coach) — gère **son propre**
+compte, jamais celui d'un autre :
+
+- **Profil** : identifiant, rôle (Coach / Administration), MFA requise ou
+  non, état de sa clé MCP (posée + date).
+- **MFA (TOTP)** : « Activer le MFA » / « Ré-enregistrer le MFA » — un
+  **nouveau** secret est généré et affiché **UNE SEULE FOIS** (+ URI
+  `otpauth://`) ; le coach rescanne son appli et confirme avec son 1er
+  code.
+- **Clé MCP** : « Réinitialiser la clé MCP » — une **nouvelle** clé est
+  générée (l'ancienne immédiatement morte) et affichée **UNE SEULE
+  FOIS** ; le coach la reconfigure dans son agent IA. *Session admin :
+  le bloc n'est pas affiché* (l'admin n'a AUCUNE clé MCP).
+- **Mot de passe** : changement auto-service (le mdp actuel est exigé).
+
+Les secrets (TOTP, clé) sont des **modales « affichée une seule fois »**
+— jamais re-chargeables (le plaintext n'est jamais stocké).
+
+---
+
+## 5. Écran « Administration » (session ADMIN uniquement)
+
+Affiché **uniquement** pour une session admin (la route `/api/v1/admin/*`
+répond 403 sinon, et l'onglet n'est pas dans la nav d'un coach simple).
+L'admin est **pur** : il gère les **comptes** et voit des **compteurs**
+(n° d'athlètes, n° de connexions) — **jamais de donnée athlète**.
+
+- **Créer un compte coach** : identifiant, nom d'affichage, mot de passe
+  (8+), MFA requis (oui/non). À la création, la **clé MCP Bearer** et le
+  **secret TOTP** sont générés et affichés **UNE SEULE FOIS** (modale) —
+  à transmettre **hors bande** (jamais par l'UI, jamais
+  re-chargeables).
+- **Liste des comptes** : rôle, actif/désactivé, MFA, clé MCP posée,
+  **charge** (`N athlète(s) · N connexion(s)`) — des compteurs, pas des
+  données.
+- **Par compte** :
+  - **Réinitialiser la clé MCP** (nouvelle clé, affichée une seule fois) ;
+  - **Réinitialiser le TOTP** (nouveau secret, affiché une seule fois) ;
+  - **Réinitialiser le mdp** (nouveau mot de passe) ;
+  - **Activer / Désactiver** ;
+  - **Supprimer** (modale de confirmation) — **CASCADE** : ses athlètes,
+    connexions et politiques sont vidés (rien ne reste, pas de fuite).
+- **Garde** : pas de suppression ni de désactivation du **dernier admin
+  actif** (refus `409` remonté en message).

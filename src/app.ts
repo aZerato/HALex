@@ -1,12 +1,14 @@
-import Fastify, { LogController } from "fastify";
+import Fastify, { LogController, type FastifyRequest } from "fastify";
 import fastifyStatic from "@fastify/static";
-import crypto, { randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { mockModeOf, selectDbPath, type Config } from "./config.js";
 import { openDb } from "./db/client.js";
+import { bootstrapIfFresh } from "./db/migrate.js";
+import { CoachService } from "./coaches.js";
 import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
 import { SyncOrchestrator, loadConnectionCredentials } from "./sync/orchestrator.js";
@@ -17,46 +19,49 @@ import { encryptCredentials } from "./crypto/vault.js";
 import { createHalexMcpServer } from "./mcp/server.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { parseCookieHeader, sessionCookieHeader, SESSION_COOKIE } from "./auth/cookies.js";
-import { SessionStore } from "./auth/session.js";
-import { verifyTotp } from "./auth/totp.js";
+import { SessionStore, type SessionData } from "./auth/session.js";
 
 /**
  * Application Fastify : UI Coach (serveur statique), API privées Zone 1
  * (exclusivement 127.0.0.1) et — option — MCP Streamable HTTP sur `/mcp`.
  *
- * Garde-fous : le bind est `127.0.0.1` par défaut (auto-hébergement locale) ;
- * l'API n'expose aucun secret (tokens masqués), et la prévisualisation
- * « Ce que voit l'IA » passe par le MÊME pare-feu que le MCP.
+ * MULTI-COACH : la session cookie porte `{ coachId, isAdmin }` (le `coaches`
+ * est l'autorité du scoping). Chaque route `/api/v1/*` ne touche que les
+ * lignes DE CE COACH ; le MCP, lui, est identifié par la CLÉ Bearer du coach
+ * (recherche par SHA-256) et construit des instances pare-feu/planification
+ * SCOPÉES à ce `coach_id`. L'admin (pur) gère les comptes : jamais de donnée
+ * athlète/connexion à lui.
  */
 export interface AppContext {
   config: Config;
   /** Instance courante : « mock » (brouillon, sandbox) ou « real ». */
   instance: "mock" | "real";
   db: ReturnType<typeof openDb>;
-  policy: PolicyService;
-  filter: PrivacyFilter;
+  coaches: CoachService;
   sync: SyncOrchestrator;
-  planner: Planner;
-  gateway: PassthroughGateway;
 }
 
 export async function createApp(config: Config): Promise<{ app: Awaited<ReturnType<typeof buildApp>>; ctx: AppContext }> {
   // Deux instances : au moins une clé brouillon ON ⇒ instance brouillon
   // dédiée (sandbox) ; sinon instance réelle (selectDbPath).
   const db = openDb(selectDbPath(config));
-  const policy = new PolicyService(db);
-  policy.seedGlobalDefaults();
-  const filter = new PrivacyFilter(db, policy);
+  // Bootstrap multi-coach (IDEMPOTENT) : le 1er ADMIN (pur) — version
+  // fraîche, PAS de migration legacy / « héritier ». Au 1er lancement,
+  // `HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD` sont requis — sinon
+  // refus de démarrage (env « obligatoire »).
+  bootstrapIfFresh(db.raw, {
+    adminUser: config.bootstrap?.adminUser,
+    adminPass: config.bootstrap?.adminPass,
+  });
+  const coaches = new CoachService(db, config.masterKey);
   const sync = new SyncOrchestrator(db, config.masterKey);
-  const planner = new Planner(db, config.masterKey);
-  const gateway = new PassthroughGateway(db, config.masterKey, policy);
-  const ctx: AppContext = { config, db, policy, filter, sync, planner, gateway, instance: mockModeOf(config) ? "mock" : "real" };
+  const ctx: AppContext = { config, db, coaches, sync, instance: mockModeOf(config) ? "mock" : "real" };
   const app = await buildApp(ctx);
   return { app, ctx };
 }
 
 async function buildApp(ctx: AppContext) {
-  const { config, db, policy, filter, sync, planner, gateway, instance } = ctx;
+  const { config, db, coaches, sync, instance } = ctx;
   const app = Fastify({
     logger: { level: process.env.HALEX_LOG_LEVEL ?? "info" },
     // Logs de requêtes coupés (aucune URL / payload de PII dans les journaux).
@@ -70,7 +75,6 @@ async function buildApp(ctx: AppContext) {
       ? `Instance BROUILLON (sandbox) active : ${config.mockDbPath} — ré-initialisation : npm run mock:reset.`
       : `Instance réelle active : ${config.dbPath}.`,
   );
-
   // --- UI Coach (statique, build Vite) -------------------------------------
   const uiDist = path.join(path.dirname(fileURLToPath(import.meta.url)), "web/ui/dist");
   if (fs.existsSync(uiDist)) {
@@ -87,36 +91,33 @@ async function buildApp(ctx: AppContext) {
   // --- Healthcheck (liveness du container) — aucune donnée, aucun PII. ---
   app.get("/healthz", async () => ({ ok: true }));
 
-  // --- Authentification UI Coach (Zone 1) — optionnelle, pilotée par env ---
-  //   HALEX_UI_PASSWORD    → toute l'API privée /api/v1/* exige une session ;
-  //   HALEX_UI_TOTP_SECRET → + code MFA (TOTP, RFC 6238) au login ;
-  //   HALEX_MCP_API_KEY   → clé Bearer du /mcp (plus bas).
-  // Absentes = comportements d'origine (développement 127.0.0.1).
-  const authEnabled = !!config.uiPassword;
-  const mfaEnabled = !!config.uiTotpSecret;
-  if (authEnabled) {
-    app.log.info(
-      mfaEnabled
-        ? "Authentification UI active : mot de passe + MFA (TOTP)."
-        : "Authentification UI active : mot de passe — MFA DÉSACTIVÉE (HALEX_UI_TOTP_SECRET absente).",
-    );
-  }
+  // --- Authentification multi-coach (Zone 1) ------------------------------
+  //   Login = username + mot de passe (scrypt) + TOTP (si le compte en a).
+  //   La session cookie porte { coachId, isAdmin } — l'autorité du scoping.
+  //   Garde anti force-brute PAR IP inchangée (10 échecs / 10 min).
   const sessions = new SessionStore();
   const loginAttempts = new Map<string, { count: number; windowStart: number; lockedUntil: number }>();
   const LOGIN_WINDOW_MS = 10 * 60 * 1000; // 10 échecs / 10 min ⇒ 10 min de pause
   const LOGIN_MAX_ATTEMPTS = 10;
 
+  /** Session courante de la requête (`null` si absente/expirée). */
+  const authed = (req: FastifyRequest): SessionData | null => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    return sessions.validate(cookies[SESSION_COOKIE]);
+  };
+
   // État public (l'UI en décide l'affichage du formulaire de login).
   app.get("/api/v1/auth/status", async (req) => {
-    const cookies = parseCookieHeader(req.headers.cookie);
+    const me = authed(req);
     return {
-      authEnabled,
-      mfaEnabled,
-      authenticated: sessions.validate(cookies[SESSION_COOKIE]),
+      authEnabled: true,
+      authenticated: !!me,
+      username: me?.username,
+      isAdmin: me?.isAdmin ?? false,
     };
   });
 
-  const loginSchema = z.object({ password: z.string().min(1), totp: z.string().optional() });
+  const loginSchema = z.object({ username: z.string().min(1), password: z.string().min(1), totp: z.string().optional() });
   app.post("/api/v1/auth/login", async (req, reply) => {
     const ip = req.ip;
     const now = Date.now();
@@ -126,16 +127,10 @@ async function buildApp(ctx: AppContext) {
       return reply.code(429).send({ error: "Trop de tentatives échouées — réessayez dans quelques minutes." });
     }
     const body = loginSchema.parse(req.body);
-    // Comparaison en temps constant (SHA-256 → longueurs égales).
-    const passwordOk = crypto.timingSafeEqual(
-      crypto.createHash("sha256").update(body.password).digest(),
-      crypto.createHash("sha256").update(config.uiPassword!).digest(),
-    );
-    const totpOk = !mfaEnabled || verifyTotp(config.uiTotpSecret!, body.totp ?? "");
-    if (!passwordOk || !totpOk) {
-      // Pas de distinction « mauvais mot de passe » / « mauvais code » :
-      // un message unique. Compteur par IP (anti force brute LAN) : 10
-      // échecs sur la fenêtre ⇒ pause forcée.
+    // Le champ TOTP est TOUJOURS saisi (pas de fuite « qui a MFA ») : il est
+    // ignoré si le compte n'a pas de MFA. Échec : message UNIQUE.
+    const data = coaches.verifyLogin(body.username, body.password, body.totp ?? "");
+    if (!data) {
       attempt = attempt ?? { count: 0, windowStart: now, lockedUntil: 0 };
       attempt.count += 1;
       if (attempt.count >= LOGIN_MAX_ATTEMPTS) {
@@ -146,7 +141,7 @@ async function buildApp(ctx: AppContext) {
       return reply.code(401).send({ error: "Identifiants invalides." });
     }
     loginAttempts.delete(ip);
-    const token = sessions.create();
+    const token = sessions.create(data);
     // `Secure` UNIQUE derrière le proxy TLS (Caddy pose X-Forwarded-Proto :
     // https) — un cookie Secure servi en HTTP pur ne serait jamais renvoyé.
     const behindTls = (req.headers["x-forwarded-proto"] ?? "").includes("https");
@@ -161,19 +156,77 @@ async function buildApp(ctx: AppContext) {
     return { ok: true };
   });
 
-  if (authEnabled) {
-    app.addHook("preHandler", async (req, reply) => {
-      const u = req.url.split("?")[0] ?? "";
-      // Seuls /auth/status (GET) et /auth/login (POST) sont publics.
-      if (u === "/api/v1/auth/status" && req.method === "GET") return;
-      if (u === "/api/v1/auth/login" && req.method === "POST") return;
-      if (!u.startsWith("/api/v1/")) return;
-      const cookies = parseCookieHeader(req.headers.cookie);
-      if (!sessions.validate(cookies[SESSION_COOKIE])) {
-        reply.code(401).send({ error: "Authentification requise." });
-      }
-    });
-  }
+  // Garde d'auth TOUJOURS active : il y a toujours au moins un admin.
+  app.addHook("preHandler", async (req, reply) => {
+    const u = req.url.split("?")[0] ?? "";
+    // Seuls /auth/status (GET) et /auth/login (POST) sont publics.
+    if (u === "/api/v1/auth/status" && req.method === "GET") return;
+    if (u === "/api/v1/auth/login" && req.method === "POST") return;
+    if (!u.startsWith("/api/v1/")) return;
+    const me = authed(req);
+    if (!me) {
+      return reply.code(401).send({ error: "Authentification requise." });
+    }
+    // Zone ADMIN (CRUD comptes) : session ADMIN uniquement — l'admin est pur
+    // (il gère les comptes, il n'a aucune donnée athlète/connexion à lui).
+    if (u.startsWith("/api/v1/admin") && !me.isAdmin) {
+      return reply.code(403).send({ error: "Réservé à l'administration." });
+    }
+    // L'admin est pur : les écrans coach (connexions, athlètes, gouvernance)
+    // ne le concernent PAS — 403 structurel (jamais de donnée à lui). Sa
+    // session ne touche que /auth/* (« Ma sécurité »), /instance (bande
+    // brouillon) et /admin/*.
+    if (
+      me.isAdmin &&
+      !u.startsWith("/api/v1/auth") &&
+      u !== "/api/v1/instance" &&
+      !u.startsWith("/api/v1/admin")
+    ) {
+      return reply
+        .code(403)
+        .send({ error: "L'admin ne gère pas de données — écrans coach réservés." });
+    }
+  });
+
+  // --- Profil & auto-service (« Ma sécurité ») ----------------------------
+  app.get("/api/v1/auth/me", async (req) => {
+    const me = authed(req)!;
+    const c = coaches.getById(me.coachId);
+    return {
+      username: me.username,
+      isAdmin: me.isAdmin,
+      mfaRequired: c?.mfaRequired ?? false,
+      hasMcpKey: c?.hasMcpKey ?? false,
+      mcpKeyCreatedAt: c?.mcpKeyCreatedAt ?? null,
+    };
+  });
+
+  // Changement de mot de passe AUTO-SERVICE : le mdp actuel est exigé.
+  app.post("/api/v1/auth/password", async (req, reply) => {
+    const me = authed(req)!;
+    const body = z.object({ current: z.string().min(1), next: z.string().min(8) }).parse(req.body);
+    try {
+      coaches.changePassword(me.coachId, body.current, body.next);
+      return { ok: true };
+    } catch (e) {
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // Activation/ré-enrôlement MFA : le secret est retourné UNE SEULE FOIS.
+  app.post("/api/v1/auth/mfa", async (req) => {
+    const me = authed(req)!;
+    const r = coaches.resetTotp(me.coachId);
+    return { ok: true, totpSecret: r.totpSecret, totpUri: r.totpUri };
+  });
+
+  // Réinitialisation de SA clé MCP : retournée UNE SEULE FOIS (l'ancienne
+  // est immédiatement morte — lookup par SHA-256).
+  app.post("/api/v1/auth/mcp-key", async (req) => {
+    const me = authed(req)!;
+    const r = coaches.resetMcpKey(me.coachId);
+    return { ok: true, mcpApiKey: r.mcpApiKey };
+  });
 
   // --- Instance courante (UI : bande « instance brouillon ») -------------
   app.get("/api/v1/instance", async () => ({
@@ -196,14 +249,17 @@ async function buildApp(ctx: AppContext) {
     }));
   });
 
-  // --- Connexions plateformes (Zone 1) ------------------------------------
-  app.get("/api/v1/connections", async () => {
+  // --- Connexions plateformes (Zone 1 — SCOPÉES au coach de session) -----
+  app.get("/api/v1/connections", async (req) => {
+    const me = authed(req)!;
     // Le drapeau `mock` distingue visuellement les connexions BROUILLON
     // (fausse API en mémoire) des OFFICIELLES : l'autorité UNIQUE est la clé
     // env par source (clé OFF ⇒ aucune connexion n'est en brouillon).
     return db.raw
-      .prepare("SELECT id, source, label, last_sync_at, last_sync_error, created_at FROM platform_connections ORDER BY created_at")
-      .all()
+      .prepare(
+        "SELECT id, source, label, last_sync_at, last_sync_error, created_at FROM platform_connections WHERE coach_id = ? ORDER BY created_at",
+      )
+      .all(me.coachId)
       .map((row) => {
         const r = row as {
           id: string;
@@ -225,6 +281,7 @@ async function buildApp(ctx: AppContext) {
   });
 
   app.post("/api/v1/connections", async (req, reply) => {
+    const me = authed(req)!;
     const body = connectionSchema.parse(req.body);
     // Porte brouillon : `mock://…` n'est utilisable QUE lorsque la clé env
     // de la source est ON — sinon la connexion ne pourrait être ni officielle
@@ -238,18 +295,21 @@ async function buildApp(ctx: AppContext) {
     const id = randomUUID();
     const ciphertext = encryptCredentials(body.credentials, config.masterKey);
     db.raw
-      .prepare("INSERT INTO platform_connections (id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(id, body.source, body.label, ciphertext, Date.now());
+      .prepare("INSERT INTO platform_connections (id, coach_id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(id, me.coachId, body.source, body.label, ciphertext, Date.now());
     return { id, source: body.source, label: body.label };
   });
 
-  app.post("/api/v1/connections/:id/test", async (req) => {
+  app.post("/api/v1/connections/:id/test", async (req, reply) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
+    const conn = db.raw
+      .prepare("SELECT source, coach_id FROM platform_connections WHERE id = ?")
+      .get(id) as { source: string; coach_id: string } | undefined;
+    if (!conn || conn.coach_id !== me.coachId) {
+      return reply.code(404).send({ error: "Connexion introuvable." });
+    }
     const creds = loadConnectionCredentials(db, config.masterKey, id);
-    const conn = db.raw.prepare("SELECT source FROM platform_connections WHERE id = ?").get(id) as
-      | { source: string }
-      | undefined;
-    if (!conn) throw new Error("Connexion introuvable.");
     const connector = registry.get(conn.source as "nolio" | "trainheroic");
     try {
       await connector.testConnection(creds);
@@ -260,7 +320,12 @@ async function buildApp(ctx: AppContext) {
   });
 
   app.post("/api/v1/connections/:id/sync", async (req) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
+    const conn = db.raw
+      .prepare("SELECT coach_id FROM platform_connections WHERE id = ?")
+      .get(id) as { coach_id: string } | undefined;
+    if (!conn || conn.coach_id !== me.coachId) throw new Error("Connexion introuvable.");
     try {
       const creds = loadConnectionCredentials(db, config.masterKey, id);
       const result = await sync.syncConnection(id, creds);
@@ -274,8 +339,15 @@ async function buildApp(ctx: AppContext) {
 
   // Comptes *synchronisés* de la connexion (IDs internes ; le nom externe
   // est affiché en Zone 1 uniquement). La liaison ATH-XXX utilise ces IDs.
-  app.get("/api/v1/connections/:id/accounts", async (req) => {
+  app.get("/api/v1/connections/:id/accounts", async (req, reply) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
+    const conn = db.raw
+      .prepare("SELECT coach_id FROM platform_connections WHERE id = ?")
+      .get(id) as { coach_id: string } | undefined;
+    if (!conn || conn.coach_id !== me.coachId) {
+      return reply.code(404).send({ error: "Connexion introuvable." });
+    }
     const rows = db.raw
       .prepare("SELECT id, external_name FROM platform_accounts WHERE connection_id = ? ORDER BY external_name")
       .all(id) as { id: string; external_name: string }[];
@@ -283,33 +355,38 @@ async function buildApp(ctx: AppContext) {
   });
 
   // Suppression d'une connexion (cascade : comptes → séances/métriques/liens).
-  app.delete("/api/v1/connections/:id", async (req) => {
+  app.delete("/api/v1/connections/:id", async (req, reply) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
-    const exists = db.raw.prepare("SELECT id FROM platform_connections WHERE id = ?").get(id) as
-      | { id: string }
-      | undefined;
-    if (!exists) throw new Error("Connexion introuvable.");
+    const exists = db.raw
+      .prepare("SELECT coach_id FROM platform_connections WHERE id = ?")
+      .get(id) as { coach_id: string } | undefined;
+    if (!exists || exists.coach_id !== me.coachId) {
+      return reply.code(404).send({ error: "Connexion introuvable." });
+    }
     db.raw.prepare("DELETE FROM platform_connections WHERE id = ?").run(id);
     return { ok: true };
   });
 
   // Comptes découverts mais NON liés à aucun ATH-XXX (liaison prioritaire).
-  app.get("/api/v1/links/available", async () => {
+  app.get("/api/v1/links/available", async (req) => {
+    const me = authed(req)!;
     return db.raw
       .prepare(
         `SELECT pa.id, pa.external_name, pa.source, pc.label AS connection_label
          FROM platform_accounts pa
          JOIN platform_connections pc ON pc.id = pa.connection_id
-         WHERE NOT EXISTS (
+         WHERE pc.coach_id = ? AND NOT EXISTS (
            SELECT 1 FROM athlete_links l WHERE l.platform_account_id = pa.id
          )
          ORDER BY pa.source, pa.external_name`,
       )
-      .all() as { id: string; external_name: string; source: string; connection_label: string }[];
+      .all(me.coachId) as { id: string; external_name: string; source: string; connection_label: string }[];
   });
 
-  // --- Athlètes (référentiel privé) ----------------------------------------
-  app.get("/api/v1/athletes", async () => {
+  // --- Athlètes (référentiel privé — SCOPÉ au coach de session) -----------
+  app.get("/api/v1/athletes", async (req) => {
+    const me = authed(req)!;
     return db.raw
       .prepare(
         `SELECT a.id, a.real_name, a.alias, a.opaque_code, a.coach_notes, a.created_at,
@@ -317,9 +394,9 @@ async function buildApp(ctx: AppContext) {
                 COALESCE((SELECT json_group_array(json_object('source', l.source, 'name', pa.external_name))
                           FROM athlete_links l JOIN platform_accounts pa ON pa.id = l.platform_account_id
                           WHERE l.athlete_id = a.id), '[]') AS linked_accounts
-         FROM athletes a ORDER BY a.opaque_code`,
+         FROM athletes a WHERE a.coach_id = ? ORDER BY a.opaque_code`,
       )
-      .all() as {
+      .all(me.coachId) as {
       id: string;
       real_name: string;
       alias: string;
@@ -338,49 +415,77 @@ async function buildApp(ctx: AppContext) {
   });
 
   app.post("/api/v1/athletes", async (req, reply) => {
+    const me = authed(req)!;
     const body = athleteSchema.parse(req.body);
-    // Unicité du pseudo IA dans le référentiel (insensible à la casse).
+    // Unicité du pseudo IA DANS LE RÉFÉRENTIEL DE CE COACH (insensible à la
+    // casse) : chaque coach repart de SON ATH-001.
     const dup = db.raw
-      .prepare("SELECT alias FROM athletes WHERE LOWER(TRIM(alias)) = LOWER(TRIM(?))")
-      .get(body.alias.trim()) as { alias: string } | undefined;
+      .prepare("SELECT alias FROM athletes WHERE coach_id = ? AND LOWER(TRIM(alias)) = LOWER(TRIM(?))")
+      .get(me.coachId, body.alias.trim()) as { alias: string } | undefined;
     if (dup) {
       return reply.code(409).send({ error: `Ce pseudo IA est déjà utilisé par la fiche ${dup.alias}.` });
     }
     const id = randomUUID();
-    const opaqueCode = nextOpaqueCode(db.raw);
+    const opaqueCode = nextOpaqueCode(db.raw, me.coachId);
     db.raw
-      .prepare("INSERT INTO athletes (id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(id, body.real_name, body.alias, opaqueCode, body.coach_notes ?? null, Date.now());
+      .prepare("INSERT INTO athletes (id, coach_id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(id, me.coachId, body.real_name, body.alias, opaqueCode, body.coach_notes ?? null, Date.now());
     return { id, opaqueCode, alias: body.alias };
   });
 
   app.patch("/api/v1/athletes/:id", async (req, reply) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
+    const owned = db.raw
+      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string } | undefined;
+    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
     const body = z.object({ alias: z.string().min(1), coach_notes: z.string().nullable() }).parse(req.body);
     const dup = db.raw
-      .prepare("SELECT id FROM athletes WHERE LOWER(TRIM(alias)) = LOWER(TRIM(?)) AND id != ?")
-      .get(body.alias.trim(), id) as { id: string } | undefined;
+      .prepare("SELECT id FROM athletes WHERE coach_id = ? AND LOWER(TRIM(alias)) = LOWER(TRIM(?)) AND id != ?")
+      .get(me.coachId, body.alias.trim(), id) as { id: string } | undefined;
     if (dup) {
       return reply.code(409).send({ error: "Ce pseudo IA est déjà utilisé par une autre fiche du référentiel." });
     }
     db.raw
-      .prepare("UPDATE athletes SET alias = ?, coach_notes = ? WHERE id = ?")
-      .run(body.alias, body.coach_notes, id);
+      .prepare("UPDATE athletes SET alias = ?, coach_notes = ? WHERE id = ? AND coach_id = ?")
+      .run(body.alias, body.coach_notes, id, me.coachId);
     return { ok: true };
   });
 
-  app.delete("/api/v1/athletes/:id", async (req) => {
+  app.delete("/api/v1/athletes/:id", async (req, reply) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
-    db.raw.prepare("DELETE FROM athletes WHERE id = ?").run(id);
+    const owned = db.raw
+      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string } | undefined;
+    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
+    db.raw.prepare("DELETE FROM athletes WHERE id = ? AND coach_id = ?").run(id, me.coachId);
     return { ok: true };
   });
 
   // --- Liaison de comptes (unification ATH-XXX) ----------------------------
   const linkSchema = z.object({ source: z.enum(["nolio", "trainheroic"]), platform_account_id: z.string() });
 
-  app.post("/api/v1/athletes/:id/links", async (req) => {
+  app.post("/api/v1/athletes/:id/links", async (req, reply) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
+    const owned = db.raw
+      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string } | undefined;
+    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
     const body = linkSchema.parse(req.body);
+    // Garde : le compte de plateforme doit appartenir à CE coach (sinon la
+    // liaison pointerait la donnée d'un autre — jamais).
+    const conn = db.raw
+      .prepare(
+        `SELECT pc.id
+         FROM platform_accounts pa
+         JOIN platform_connections pc ON pc.id = pa.connection_id
+         WHERE pa.id = ? AND pc.coach_id = ?`,
+      )
+      .get(body.platform_account_id, me.coachId) as { id: string } | undefined;
+    if (!conn) return reply.code(404).send({ error: "Compte de plateforme introuvable." });
     const idLink = randomUUID();
     db.raw
       .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, ?, ?, ?)")
@@ -388,16 +493,26 @@ async function buildApp(ctx: AppContext) {
     return { id: idLink, source: body.source, platform_account_id: body.platform_account_id };
   });
 
-  app.delete("/api/v1/athletes/:id/links/:linkId", async (req) => {
+  app.delete("/api/v1/athletes/:id/links/:linkId", async (req, reply) => {
+    const me = authed(req)!;
     const { id, linkId } = req.params as { id: string; linkId: string };
+    const owned = db.raw
+      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string } | undefined;
+    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
     db.raw.prepare("DELETE FROM athlete_links WHERE id = ? AND athlete_id = ?").run(linkId, id);
     return { ok: true };
   });
 
   // Vue d'ensemble des séances récentes par source (UI privée — Zone 1,
   // le nom réel est autorisé ici, jamais en Zone 2).
-  app.get("/api/v1/athletes/:id/workouts", async (req) => {
+  app.get("/api/v1/athletes/:id/workouts", async (req, reply) => {
+    const me = authed(req)!;
     const { id } = req.params as { id: string };
+    const owned = db.raw
+      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string } | undefined;
+    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
     const q = z.object({ days: z.coerce.number().int().min(1).max(90).default(14) }).parse(req.query as Record<string, unknown>);
     const startIso = new Date(Date.now() - q.days * 86400000).toISOString().slice(0, 10);
     const rows = db.raw
@@ -415,13 +530,21 @@ async function buildApp(ctx: AppContext) {
     return rows;
   });
 
-  // --- Gouvernance & confidentialité ---------------------------------------
-  app.get("/api/v1/privacy", async (req) => {
+  // --- Gouvernance & confidentialité (SCOPÉ au coach de session) -----------
+  app.get("/api/v1/privacy", async (req, reply) => {
+    const me = authed(req)!;
     const q = z.object({
       scope: z.enum(["global", "athlete"]).default("global"),
       athlete_id: z.string().optional(),
     }).parse(req.query as Record<string, unknown>);
     if (q.scope === "athlete" && !q.athlete_id) throw new Error("athlete_id requis.");
+    if (q.scope === "athlete") {
+      const owned = db.raw
+        .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+        .get(q.athlete_id, me.coachId) as { id: string } | undefined;
+      if (!owned) return reply.code(404).send({ error: "Athlète introuvable." });
+    }
+    const policy = new PolicyService(db, me.coachId);
     const states = policy.listForView({ scope: q.scope, athleteId: q.athlete_id });
     return states;
   });
@@ -436,11 +559,19 @@ async function buildApp(ctx: AppContext) {
   });
 
   app.post("/api/v1/privacy", async (req, reply) => {
+    const me = authed(req)!;
     const body = exposureSchema.parse(req.body);
     // Échouer BRUYAMMENT au lieu d'écrire une surcharge orpheline
     // (`athlete_id` NULL) que la lecture ignorerait silencieusement.
     if (body.scope === "athlete" && !body.athlete_id) {
       return reply.code(400).send({ error: "athlete_id requis pour un scope athlète." });
+    }
+    const policy = new PolicyService(db, me.coachId);
+    if (body.scope === "athlete") {
+      const owned = db.raw
+        .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+        .get(body.athlete_id, me.coachId) as { id: string } | undefined;
+      if (!owned) return reply.code(404).send({ error: "Athlète introuvable." });
     }
     try {
       policy.setExposure({
@@ -461,7 +592,8 @@ async function buildApp(ctx: AppContext) {
   });
 
   // --- Prévisualisation « Ce que voit l'IA » (pare-feu MCP) ---------------
-  app.get("/api/v1/preview", async (req) => {
+  app.get("/api/v1/preview", async (req, reply) => {
+    const me = authed(req)!;
     const q = z
       .object({
         athlete_id: z.string(),
@@ -474,9 +606,10 @@ async function buildApp(ctx: AppContext) {
       })
       .parse(req.query as Record<string, unknown>);
     const athlete = db.raw
-      .prepare("SELECT opaque_code FROM athletes WHERE id = ?")
-      .get(q.athlete_id) as { opaque_code: string } | undefined;
+      .prepare("SELECT opaque_code FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(q.athlete_id, me.coachId) as { opaque_code: string } | undefined;
     if (!athlete) throw new Error("Athlète introuvable.");
+    const filter = new PrivacyFilter(db, me.coachId);
     const code = athlete.opaque_code;
     const today = new Date().toISOString().slice(0, 10);
     const start = q.start_date ?? new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
@@ -495,38 +628,114 @@ async function buildApp(ctx: AppContext) {
     return r.ok ? r.data : { note: r.note };
   });
 
+  // --- Administration (session ADMIN uniquement) ---------------------------
+  //   L'admin gère les COMPTES : création (clé MCP + OTP générés une seule
+  //   fois), réinitialisations, activer/désactiver, supprimer (CASCADE).
+  //   Jamais de donnée athlète/connexion ici — l'isolation est structurelle.
+  app.get("/api/v1/admin/coaches", async () => coaches.listCoaches());
+
+  const createCoachSchema = z.object({
+    username: z.string().min(2).max(64),
+    display_name: z.string().min(1),
+    password: z.string().min(8),
+    is_admin: z.boolean().optional(),
+    mfa_required: z.boolean().optional(),
+  });
+
+  app.post("/api/v1/admin/coaches", async (req, reply) => {
+    const body = createCoachSchema.parse(req.body);
+    try {
+      const r = coaches.create({
+        username: body.username,
+        displayName: body.display_name,
+        password: body.password,
+        isAdmin: body.is_admin ?? false,
+        mfaRequired: body.mfa_required ?? true,
+      });
+      // `mcpApiKey` / `totpSecret` (+ URI `otpauth://`) : affichés UNE SEULE
+      // FOIS — jamais re-téléchargeables (le plaintext n'est jamais stocké).
+      return r;
+    } catch (e) {
+      return reply.code(409).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // Réinitialisation de la clé MCP d'un coach : retournée UNE SEULE FOIS.
+  app.post("/api/v1/admin/coaches/:id/mcp-key", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return coaches.resetMcpKey(id);
+    } catch (e) {
+      return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // Ré-enrôlement TOTP d'un coach : secret retourné UNE SEULE FOIS.
+  app.post("/api/v1/admin/coaches/:id/totp", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return coaches.resetTotp(id);
+    } catch (e) {
+      return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.post("/api/v1/admin/coaches/:id/password", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ next: z.string().min(8) }).parse(req.body);
+    try {
+      coaches.resetPassword(id, body.next);
+      return { ok: true };
+    } catch (e) {
+      return reply.code(404).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  app.post("/api/v1/admin/coaches/:id/active", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ is_active: z.boolean() }).parse(req.body);
+    try {
+      coaches.setActive(id, body.is_active, true);
+      return { ok: true };
+    } catch (e) {
+      return reply.code(409).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
+  // Suppression d'un compte (CASCADE : ses athlètes, connexions, politiques).
+  app.delete("/api/v1/admin/coaches/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      coaches.deleteCoach(id, true);
+      return { ok: true };
+    } catch (e) {
+      return reply.code(409).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
+
   // --- MCP Streamable HTTP (optionnel) ------------------------------------
   if (config.mcpHttpEnabled) {
-    if (config.mcpApiKey) {
-      app.log.info("MCP HTTP PROTÉGÉ : HALEX_MCP_API_KEY active (en-tête `Authorization: Bearer <clé>`).");
-    } else {
-      app.log.warn(
-        "MCP HTTP SANS CLÉ : HALEX_MCP_API_KEY absente — /mcp est interrogeable par toute la " +
-          "LAN (données anonymisées, mais restreignez si besoin : posez la clé dans le .env).",
-      );
-    }
-    // Un transport par session MCP : `initialize` (sans Mcp-Session-Id) en crée
-    // un, les frames suivantes sont routées par l'en-tête Mcp-Session-Id.
-    const sessions = new Map<string, StreamableHTTPServerTransport>();
+    app.log.info(
+      "MCP HTTP active : la clé Bearer est l'IDENTITÉ du coach (recherche par SHA-256 — le plaintext n'est jamais stocké).",
+    );
+    // Un transport par session MCP : `initialize` (sans Mcp-Session-Id) en
+    // crée un, les frames suivantes sont routées par l'en-tête Mcp-Session-Id.
+    const mcpSessions = new Map<string, StreamableHTTPServerTransport>();
     app.route({
       url: "/mcp",
       method: ["POST", "GET", "DELETE"],
       handler: async (req, reply) => {
-        // Clé optionnelle (HALEX_MCP_API_KEY) : `Authorization: Bearer <clé>`
-        // sur TOUS les frames (POST/GET/DELETE). Comparaison en temps
-        // constant. Sans effet sur le MCP STDIO (processus local).
-        if (config.mcpApiKey) {
-          const provided = req.headers.authorization ?? "";
-          const expected = `Bearer ${config.mcpApiKey}`;
-          const ok = crypto.timingSafeEqual(
-            crypto.createHash("sha256").update(provided).digest(),
-            crypto.createHash("sha256").update(expected).digest(),
-          );
-          if (!ok) {
-            return reply.code(401).header("WWW-Authenticate", "Bearer").send({ error: "Clé MCP invalide." });
-          }
+        // La clé est TOUJOURS requise : elle IDENTIFIE le coach. Un compte
+        // désactivé est refusé (401, pas de distinction).
+        const provided = req.headers.authorization ?? "";
+        const key = provided.startsWith("Bearer ") ? provided.slice("Bearer ".length) : "";
+        const coach = key ? coaches.lookupByMcpKey(key) : undefined;
+        if (!coach || coach.is_active !== 1) {
+          return reply.code(401).header("WWW-Authenticate", "Bearer").send({ error: "Clé MCP invalide." });
         }
-        // La réponse est écrite directement par le transport (pas de reply Fastify).
+        const coachId = coach.id;
+        // La réponse est écrite directement par le transport (pas de reply
+        // Fastify) : on tient les bruts Node.
         const rawReq = req.raw as unknown as import("node:http").IncomingMessage;
         const rawRes = reply.raw as unknown as import("node:http").ServerResponse;
         const headerSession = (req.headers["mcp-session-id"] as string | undefined) ?? undefined;
@@ -535,19 +744,25 @@ async function buildApp(ctx: AppContext) {
           const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
           });
-          const server = createHalexMcpServer(filter, planner, gateway);
+          // Instances SCOPÉES à CE coach : l'agent de A ne voit que les
+          // ATH-XXX de A (référentiel, politique, passthrough compris).
+          const server = createHalexMcpServer(
+            new PrivacyFilter(db, coachId),
+            new Planner(db, config.masterKey, coachId),
+            new PassthroughGateway(db, config.masterKey, coachId),
+          );
           await server.connect(transport);
           transport.onclose = () => {
             const id = transport.sessionId;
-            if (id) sessions.delete(id);
+            if (id) mcpSessions.delete(id);
           };
           await transport.handleRequest(rawReq, rawRes, req.body as never);
           const id = transport.sessionId;
-          if (id) sessions.set(id, transport);
+          if (id) mcpSessions.set(id, transport);
           return;
         }
 
-        const session = headerSession ? sessions.get(headerSession) : undefined;
+        const session = headerSession ? mcpSessions.get(headerSession) : undefined;
         if (!session) {
           reply.code(404).send({
             jsonrpc: "2.0",
@@ -564,10 +779,11 @@ async function buildApp(ctx: AppContext) {
   return app;
 }
 
-function nextOpaqueCode(raw: { prepare: (s: string) => { get: () => { max: number | null } | undefined } }): string {
+/** Prochain code opaque DANS LE RÉFÉRENTIEL DE CE COACH (`ATH-XXX`). */
+function nextOpaqueCode(raw: import("better-sqlite3").Database, coachId: string): string {
   const row = raw
-    .prepare("SELECT MAX(CAST(SUBSTR(opaque_code, 5) AS INTEGER)) AS max FROM athletes")
-    .get() as { max: number | null } | undefined;
+    .prepare("SELECT MAX(CAST(SUBSTR(opaque_code, 5) AS INTEGER)) AS max FROM athletes WHERE coach_id = ?")
+    .get(coachId) as { max: number | null } | undefined;
   const next = (row?.max ?? 0) + 1;
   return `ATH-${String(next).padStart(3, "0")}`;
 }

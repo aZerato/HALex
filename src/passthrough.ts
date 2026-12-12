@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
-import type { PolicyService } from "./privacy/policy-service.js";
+import { PolicyService } from "./privacy/policy-service.js";
 import { scrubRawResponse } from "./privacy/scrub.js";
 import { loadConnectionCredentials } from "./sync/orchestrator.js";
 import type { PassthroughRequest } from "./connectors/contract.js";
@@ -15,7 +15,7 @@ import type { PassthroughRequest } from "./connectors/contract.js";
  *  1. résout `ATH-XXX` → compte lié (Zone 1) — ou compte propre (`self`) ;
  *  2. déchiffre les credentials (Zone 1, jamais persistés en clair) ;
  *  3. IMPOSE la cible : `?athlete=`, `body.athletes`, `body.group` —
- *     l'agent ne peut ni viser ni fuiter un autre compte ;
+ *     l'agent ne peut ni viser ni fuiter un compte d'UN AUTRE COACH ;
  *  4. exécute la requête (connecteur `passthroughCall`) ;
  *  5. épure la réponse (`src/privacy/scrub.ts`) avant Zone 2 ;
  *  6. trace l'appel dans `passthrough_audit` (jamais le corps).
@@ -23,6 +23,10 @@ import type { PassthroughRequest } from "./connectors/contract.js";
  * La réponse ne contient que : le statut, la donnée épurée, et la liste
  * des catégories masquées — jamais d'identifiant externe, de nom réel
  * ni de secret.
+ *
+ * MULTI-COACH : un `PassthroughGateway` est CONSTRUIT pour UN `coachId` —
+ * la cible (`ATH-XXX` ou `self`), le compte lié et la carte d'épuration
+ * (opaque + pseudo) ne couvrent que les comptes DE CE COACH.
  */
 
 export interface PassthroughInput {
@@ -48,11 +52,16 @@ export interface PassthroughOutcome {
 const MAX_RESPONSE_CHARS = 120_000;
 
 export class PassthroughGateway {
+  private readonly policy: PolicyService;
+
   constructor(
     private readonly db: Db,
     private readonly masterKey: string,
-    private readonly policy: PolicyService,
-  ) {}
+    private readonly coachId: string,
+  ) {
+    // Politique DE CE COACH (le masquage par champ suit la tenancy).
+    this.policy = new PolicyService(db, coachId);
+  }
 
   async call(input: PassthroughInput): Promise<PassthroughOutcome> {
     const source = input.source;
@@ -67,7 +76,7 @@ export class PassthroughGateway {
       };
     }
 
-    // 1. Résolution de la cible (Zone 1).
+    // 1. Résolution de la cible (Zone 1) — DANS CE COACH.
     let athleteDbId: string | null = null;
     let externalId: string;
     let connectionId: string;
@@ -75,14 +84,14 @@ export class PassthroughGateway {
       // Compte propre du coach (`/me/` scope, jamais nommé par `athletes`).
       externalId = "self";
       const conn = this.db.raw
-        .prepare("SELECT id FROM platform_connections WHERE source = ? ORDER BY created_at LIMIT 1")
-        .get(source) as { id: string } | undefined;
+        .prepare("SELECT id FROM platform_connections WHERE source = ? AND coach_id = ? ORDER BY created_at LIMIT 1")
+        .get(source, this.coachId) as { id: string } | undefined;
       if (!conn) return { ok: false, note: `Aucune connexion ${source} dans HALex.` };
       connectionId = conn.id;
     } else {
       const ath = this.db.raw
-        .prepare("SELECT id, opaque_code FROM athletes WHERE opaque_code = ?")
-        .get(input.athleteId) as { id: string; opaque_code: string } | undefined;
+        .prepare("SELECT id, opaque_code FROM athletes WHERE opaque_code = ? AND coach_id = ?")
+        .get(input.athleteId, this.coachId) as { id: string; opaque_code: string } | undefined;
       if (!ath) return { ok: false, note: `Athlète inconnu : ${input.athleteId}` };
       athleteDbId = ath.id;
       // Compte géré (id externe réel) prioritaire sur le compte propre
@@ -150,15 +159,19 @@ export class PassthroughGateway {
     }
 
     // 5. Épure — AVANT Zone 2 (PII, GPS, secrets, refs d'athlète, politique).
+    //    La carte « externe → opaque » couvre UNIQUEMENT ce coach : un id
+    //    externe d'un autre coach devient un placeholder neutre, jamais un
+    //    `ATH-XXX` d'ici.
     const linkedRows = this.db.raw
       .prepare(
         `SELECT a.external_id, at.opaque_code, at.alias
          FROM athlete_links l
          JOIN platform_accounts a ON a.id = l.platform_account_id
          JOIN athletes at ON at.id = l.athlete_id
+         WHERE at.coach_id = ?
          ORDER BY l.linked_at ASC`,
       )
-      .all() as { external_id: string; opaque_code: string; alias: string }[];
+      .all(this.coachId) as { external_id: string; opaque_code: string; alias: string }[];
     const seen = new Set<string>();
     const linkedAccounts: { externalId: string; opaqueCode: string; alias: string }[] = [];
     for (const r of linkedRows) {

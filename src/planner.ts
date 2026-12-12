@@ -12,6 +12,10 @@ import { loadConnectionCredentials } from "./sync/orchestrator.js";
  * identifiants se font en Zone 1. Le résultat est *sanité* : jamais d'id
  * externe, jamais de nom réel, uniquement l'opaque + le récapitulatif de
  * la demande.
+ *
+ * MULTI-COACH : un `Planner` est CONSTRUIT pour UN `coachId` — il ne
+ * résout que les `ATH-XXX` DE CE COACH (chaque coach porte SON
+ * référentiel, `opaque_code` unique par coach).
  */
 
 export interface LinkedAccount {
@@ -41,16 +45,22 @@ export class Planner {
   constructor(
     private readonly db: Db,
     private readonly masterKey: string,
+    private readonly coachId: string,
   ) {}
 
+  /** Résout `ATH-XXX` → fiche, DANS CE COACH (Zone 1 uniquement). */
   private resolveAthlete(opaqueCode: string): { id: string; alias: string } | null {
     return (
       this.db.raw
-        .prepare("SELECT id, alias FROM athletes WHERE opaque_code = ?")
-        .get(opaqueCode) as { id: string; alias: string } | undefined
+        .prepare("SELECT id, alias FROM athletes WHERE opaque_code = ? AND coach_id = ?")
+        .get(opaqueCode, this.coachId) as { id: string; alias: string } | undefined
     ) ?? null;
   }
 
+  /**
+   * Comptes liés de la fiche (transitifs : `athlete_links` → `athletes`
+   * scopé, `platform_accounts` → `platform_connections` scopé).
+   */
   private linkedAccounts(athleteId: string): LinkedAccount[] {
     return this.db.raw
       .prepare(

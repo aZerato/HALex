@@ -96,10 +96,13 @@ export function verifyTotp(secret: string, code: string, now: Date = new Date())
 }
 
 /**
- * Génère un secret TOTP aléatoire (20 octets → 32 caractères base32), à poser
- * dans `HALEX_UI_TOTP_SECRET`. Compatible avec n'importe quel gestionnaire
- * d'identifiants (OTPAuth, 1Password…) — URI :
- * `otpauth://totp/HALex?secret=<secret>&digits=6&period=30&algorithm=SHA1`.
+ * Génère un secret TOTP aléatoire (20 octets → 32 caractères base32).
+ *
+ * Multi-coach : le secret est généré À LA CRÉATION du coach (API admin) ou
+ * au (ré)enrôlement auto-service (« Ma sécurité »), chiffré (vault) dans
+ * `coaches.totp_secret` et retourné UNE SEULE FOIS — plus de variable env.
+ * Compatible avec n'importe quel gestionnaire d'identifiants
+ * (OTPAuth, 1Password…).
  */
 export function generateTotpSecret(): string {
   return base32Encode(crypto.randomBytes(20));

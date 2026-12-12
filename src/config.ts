@@ -19,11 +19,12 @@ import path from "node:path";
  * - `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` : clés d'activation
  *   INDÉPENDANTE du brouillon par connecteur (fausse API en mémoire, zéro
  *   réseau) — pour développer/tester sans compte réel.
- * - `HALEX_UI_PASSWORD` (optionnel) : mot de passe coach — active l'auth de
- *   l'UI (session cookie sur `/api/v1/*`). Absent = auth désactivée.
- * - `HALEX_UI_TOTP_SECRET` (optionnel) : secret base32 de la MFA — si
- *   présent, le login exige mot de passe **et** code TOTP (RFC 6238).
- * - `HALEX_MCP_API_KEY` (optionnel) : clé Bearer du `/mcp` Streamable HTTP.
+ * - Bootstrap multi-coach (1er lancement UNIQUEMENT) :
+ *   - `HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD` : le 1er ADMIN
+ *     (gère les coachs, aucune donnée à lui). REQUIS pour bootstrapper.
+ * - `HALEX_MCP_COACH` (optionnel) : username du coach que le MCP STDIO
+ *   représente (absent + 1 coach actif ⇒ implicite ; absent + plusieurs ⇒
+ *   refus de démarrage). Sans effet sur le MCP HTTP.
  * - `HALEX_TRUST_PROXY` : `true` quand Caddy (reverse proxy TLS) est devant
  *   l'app — `req.ip` lit `X-Forwarded-For` (rate-limiter du login).
  */
@@ -39,10 +40,12 @@ const envSchema = z.object({
     .default("false"),
   HALEX_MOCK_NOLIO: z.enum(["true", "false"]).default("false"),
   HALEX_MOCK_TRAINHEROIC: z.enum(["true", "false"]).default("false"),
-  // --- Sécurité (optionnelles) -------------------------------------------
-  HALEX_MCP_API_KEY: z.string().min(1).optional(),
-  HALEX_UI_PASSWORD: z.string().min(1).optional(),
-  HALEX_UI_TOTP_SECRET: z.string().min(8).max(128).optional(),
+  // --- Bootstrap multi-coach (uniquement au 1er lancement) --------------
+  //   Le 1er ADMIN (gère les coachs, aucune donnée à lui) :
+  HALEX_ADMIN_USERNAME: z.string().min(1).optional(),
+  HALEX_ADMIN_PASSWORD: z.string().min(1).optional(),
+  //   MCP STDIO : quel coach le processus STDIO représente ? (username)
+  HALEX_MCP_COACH: z.string().min(1).optional(),
   HALEX_TRUST_PROXY: z.enum(["true", "false"]).default("false"),
 });
 
@@ -62,23 +65,20 @@ export interface Config {
    */
   mock?: { nolio: boolean; trainheroic: boolean };
   /**
-   * Clé du MCP Streamable HTTP (`HALEX_MCP_API_KEY`) : si présente, `/mcp`
-   * exige `Authorization: Bearer <clé>`. Absente = accès LAN ouvert (avec
-   * avertissement au démarrage). Sans effet sur le MCP STDIO.
+   * Bootstrap multi-coach — UNIQUEMENT au 1er lancement (base vide).
+   *  - `adminUser`/`adminPass` : le 1er ADMIN (gère les coachs, aucune
+   *    donnée à lui). REQUIS pour bootstrapper.
    */
-  mcpApiKey?: string;
+  bootstrap?: {
+    adminUser?: string;
+    adminPass?: string;
+  };
   /**
-   * Mot de passe coach de l'UI (`HALEX_UI_PASSWORD`) : si présent, toute l'API
-   * privée `/api/v1/*` exige une session (cookie). Absent = auth désactivée
-   * (auto-hébergement pur 127.0.0.1).
+   * MCP STDIO : le username du coach que le processus STDIO représente
+   * (`HALEX_MCP_COACH`). Absent + exactement 1 coach actif ⇒ implicite ;
+   * absent + plusieurs ⇒ refus de démarrage. Sans effet sur le MCP HTTP.
    */
-  uiPassword?: string;
-  /**
-   * Secret TOTP base32 de la MFA UI (`HALEX_UI_TOTP_SECRET`) : si présent,
-   * le login exige mot de passe **et** code TOTP. Absent = MFA désactivée
-   * (un avertissement est journalisé si le mot de passe est actif).
-   */
-  uiTotpSecret?: string;
+  mcpStdioCoach?: string;
   /**
    * L'app est-elle derrière un reverse proxy (Caddy) ? Si `true`, Fastify
    * lit `X-Forwarded-For` pour `req.ip` (le rate-limiter du login voit le
@@ -157,13 +157,12 @@ export function loadConfig(cwd: string = process.cwd()): Config {
         `HALEX_MOCK_NOLIO=${env.HALEX_MOCK_NOLIO}`,
         `HALEX_MOCK_TRAINHEROIC=${env.HALEX_MOCK_TRAINHEROIC}`,
         "",
-        "# --- Sécurité (décommenter pour activer) ----------------------------",
-        "# Mot de passe coach de l'UI (session + cookie) :",
-        "#HALEX_UI_PASSWORD=",
-        "# Secret MFA TOTP (base32 — `npm run totp:gen`) :",
-        "#HALEX_UI_TOTP_SECRET=",
-        "# Clé Bearer du MCP Streamable HTTP (`/mcp`) :",
-        "#HALEX_MCP_API_KEY=",
+        "# --- Bootstrap multi-coach (1er lancement UNIQUEMENT) --------------",
+        "# Le 1er ADMIN (gère les coachs — aucune donnée à lui) :",
+        "#HALEX_ADMIN_USERNAME=",
+        "#HALEX_ADMIN_PASSWORD=",
+        "# MCP STDIO : le username du coach que le processus STDIO représente",
+        "#HALEX_MCP_COACH=",
         "# Reverse proxy (Caddy) devant l'app :",
         "#HALEX_TRUST_PROXY=true",
         "",
@@ -189,9 +188,11 @@ export function loadConfig(cwd: string = process.cwd()): Config {
     port: env.HALEX_PORT,
     host: env.HALEX_HOST,
     mcpHttpEnabled: env.HALEX_MCP_HTTP_ENABLED === "true",
-    mcpApiKey: env.HALEX_MCP_API_KEY,
-    uiPassword: env.HALEX_UI_PASSWORD,
-    uiTotpSecret: env.HALEX_UI_TOTP_SECRET,
+    bootstrap: {
+      adminUser: env.HALEX_ADMIN_USERNAME,
+      adminPass: env.HALEX_ADMIN_PASSWORD,
+    },
+    mcpStdioCoach: env.HALEX_MCP_COACH,
     trustProxy: env.HALEX_TRUST_PROXY === "true",
     mock: {
       nolio: env.HALEX_MOCK_NOLIO === "true",

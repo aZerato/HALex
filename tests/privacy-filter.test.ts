@@ -22,19 +22,24 @@ let athleteUuid: string;
 let thAccount: string;
 let noAccount: string;
 
+const COACH_ID = "coach-1";
+
 beforeAll(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "halex-test-"));
   const dbPath = path.join(tmpDir, "halex.db");
   db = openDb(dbPath);
-  policy = new PolicyService(db);
+  db.raw
+    .prepare("INSERT INTO coaches (id, username, display_name, is_admin, is_active, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(COACH_ID, "coach", "Coach Test", 0, 1, "salt:hash", Date.now());
+  policy = new PolicyService(db, COACH_ID);
   policy.seedGlobalDefaults();
-  filter = new PrivacyFilter(db, policy);
+  filter = new PrivacyFilter(db, COACH_ID);
 
   const raw = db.raw;
   raw.exec("BEGIN");
   raw
-    .prepare("INSERT INTO platform_connections (id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?)")
-    .run("conn-1", "trainheroic", "TH", "v1:xxx", Date.now());
+    .prepare("INSERT INTO platform_connections (id, coach_id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run("conn-1", COACH_ID, "trainheroic", "TH", "v1:xxx", Date.now());
   raw
     .prepare("INSERT INTO platform_accounts (id, connection_id, external_id, external_name, source, last_synced_at) VALUES (?, ?, ?, ?, ?, ?)")
     .run("acc-1", "conn-1", "EXT-TH-001", "Marc Dupont", "trainheroic", Date.now());
@@ -42,8 +47,8 @@ beforeAll(() => {
     .prepare("INSERT INTO platform_accounts (id, connection_id, external_id, external_name, source, last_synced_at) VALUES (?, ?, ?, ?, ?, ?)")
     .run("acc-2", "conn-1", "EXT-TH-002", "Autre Personne", "trainheroic", Date.now());
   raw
-    .prepare("INSERT INTO athletes (id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .run("ath-1", "Marc Dupont", "Faucon", "ATH-042", "Antécédent périostite — privé", Date.now());
+    .prepare("INSERT INTO athletes (id, coach_id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run("ath-1", COACH_ID, "Marc Dupont", "Faucon", "ATH-042", "Antécédent périostite — privé", Date.now());
   raw
     .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, ?, ?, ?)")
     .run("link-1", "ath-1", "trainheroic", "acc-1", Date.now());
@@ -210,8 +215,8 @@ describe("pare-feu — métriques", () => {
     // il n'y a juste aucune valeur synchronisée.
     const raw = db.raw;
     raw
-      .prepare("INSERT INTO athletes (id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run("ath-2", "Autre Personne", "Choucas", "ATH-043", null, Date.now());
+      .prepare("INSERT INTO athletes (id, coach_id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("ath-2", COACH_ID, "Autre Personne", "Choucas", "ATH-043", null, Date.now());
     raw
       .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, ?, ?, ?)")
       .run("link-2", "ath-2", "trainheroic", "acc-2", Date.now());

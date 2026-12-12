@@ -35,6 +35,14 @@ your-domain.example {
 	# ; le cert Let's Encrypt est PAR DOMAINE (partagé par toutes les apps).
 	handle /halex/* {
 		uri strip_prefix /halex
-		reverse_proxy halex:3400
+		reverse_proxy halex:3400 {
+			# Enlève tout X-Forwarded-For Fourni par le client avant que
+			# reverse_proxy n'ajoute le VRAI client : sinon un attaquant
+			# enverrait son propre XFF et contournerait le rate-limit du
+			# login (compteur par IP). Un seul XFF, fiable, jusqu'à
+			# Fastify (HALEX_TRUST_PROXY=true). (`header_up` = requête
+			# UPSTREAM — `header` serait la réponse côté client.)
+			header_up -X-Forwarded-For
+		}
 	}
 }

@@ -1,10 +1,8 @@
-import { and, eq, gte, lte, inArray, desc } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import * as schema from "../db/schema.js";
-import type { PolicyService } from "./policy-service.js";
+import { PolicyService } from "./policy-service.js";
 
 /**
- * Pare-feu de confidentialité (`privacy/filter.ts`).
+ * Pare-feu de confidentialité (`privacy/filter.ts`) — SCOPÉ PAR COACH.
  *
  * CHAQUE payload sortant de la Zone 1 vers la Zone 2 (MCP / API) DOIT passer
  * par ce module. Règles :
@@ -12,8 +10,12 @@ import type { PolicyService } from "./policy-service.js";
  *  - suppression structurelle : `external_workout_id`, IDs externes, PII
  *    (nom brut, GPS, tokens) — non négociable ;
  *  - exposition : seul un champ explicitement autorisé par
- *    `field_exposure_policies` franchit (les `hard_blocked` ne franchissent
- *    jamais, même avec `is_exposed = 1`).
+ *    `field_exposure_policies` (DE CE COACH) franchit (les `hard_blocked`
+ *    ne franchissent jamais, même avec `is_exposed = 1`).
+ *
+ * MULTI-COACH : un `PrivacyFilter` est CONSTRUIT pour UN `coachId`. Il ne
+ * résout que les `ATH-XXX` DE CE COACH (`opaque_code` unique par coach) :
+ * l'agent de A ne voit que les `ATH-XXX` de A.
  */
 
 export interface AthleteView {
@@ -55,18 +57,23 @@ interface WorkoutsRow {
 }
 
 export class PrivacyFilter {
+  private readonly policy: PolicyService;
+
   constructor(
     private readonly db: Db,
-    private readonly policy: PolicyService,
-  ) {}
+    private readonly coachId: string,
+  ) {
+    this.policy = new PolicyService(db, coachId);
+  }
 
   // ---------------------------------------------------------------- athletes
 
+  /** Athlètes DE CE COACH (jamais ceux d'un autre coach). */
   listAthletes(): AthleteView[] {
     const raw = this.db.raw;
     const athletes = raw
-      .prepare(`SELECT id, alias, opaque_code FROM athletes ORDER BY opaque_code`)
-      .all() as { id: string; alias: string; opaque_code: string }[];
+      .prepare(`SELECT id, alias, opaque_code FROM athletes WHERE coach_id = ? ORDER BY opaque_code`)
+      .all(this.coachId) as { id: string; alias: string; opaque_code: string }[];
     return athletes.map((a) => ({
       athleteId: a.opaque_code,
       alias: a.alias,
@@ -86,13 +93,13 @@ export class PrivacyFilter {
   }
 
   /**
-   * Résout `ATH-XXX` vers l'UUID interne (Zone 1 uniquement).
+   * Résout `ATH-XXX` vers l'UUID interne, DANS CE COACH (Zone 1 uniquement).
    * Retourne `null` si inconnu (le message d'erreur ne révèle pas d'identité).
    */
   resolveAthlete(opaqueCode: string): { id: string; opaqueCode: string; alias: string } | null {
     const row = this.db.raw
-      .prepare(`SELECT id, opaque_code, alias FROM athletes WHERE opaque_code = ?`)
-      .get(opaqueCode) as { id: string; opaque_code: string; alias: string } | undefined;
+      .prepare(`SELECT id, opaque_code, alias FROM athletes WHERE opaque_code = ? AND coach_id = ?`)
+      .get(opaqueCode, this.coachId) as { id: string; opaque_code: string; alias: string } | undefined;
     if (!row) return null;
     return { id: row.id, opaqueCode: row.opaque_code, alias: row.alias };
   }
@@ -100,7 +107,7 @@ export class PrivacyFilter {
   // ---------------------------------------------------------------- workouts
 
   /**
-   * Séances d'un athlète, filtrées :
+   * Séances d'un athlète (de ce coach), filtrées :
    *  - `source` : "all" ou un source lié ;
    *  - `summaryOnly` : omet `detail` (économie de contexte LLM) ;
    *  - `workouts.detail` / `workouts.comments` : inclus uniquement si exposés.
@@ -157,7 +164,7 @@ export class PrivacyFilter {
   // ---------------------------------------------------------------- metrics
 
   /**
-   * Métriques / readiness d'un athlète, par source, sur `days` jours.
+   * Métriques / readiness d'un athlète (de ce coach), par source, sur `days` jours.
    * Ne retourne QUE les clés explicitement autorisées par la politique.
    * Si aucun champ métrique n'est activé : liste vide + note explicite.
    */
@@ -232,7 +239,7 @@ export class PrivacyFilter {
 
   /**
    * Manifeste de confidentialité tel que le voit l'agent IA : quels champs
-   * sont autorisés / masqués pour cet athlète (par source).
+   * sont autorisés / masqués pour cet athlète (de ce coach, par source).
    */
   getPrivacyManifest(opaqueCode: string): FilterResult<{
     athleteId: string;
@@ -245,7 +252,8 @@ export class PrivacyFilter {
     const athlete = this.resolveAthlete(opaqueCode);
     if (!athlete) return { ok: false, note: `Athlète inconnu : ${opaqueCode}` };
     const sources = this.linkedSources(athlete.id);
-    // État *effectif* : surcharge athlète si présente, sinon politique globale.
+    // État *effectif* : surcharge athlète si présente, sinon politique globale
+    // (de ce coach).
     const view = sources.map((s) => ({
       source: s,
       fields: this.policy.fieldsForSource(s).map((f) => ({
@@ -257,7 +265,4 @@ export class PrivacyFilter {
     }));
     return { ok: true, data: { athleteId: athlete.opaqueCode, alias: athlete.alias, sources: view } };
   }
-
 }
-
-export { and, eq, gte, lte, inArray, desc };

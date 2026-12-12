@@ -20,27 +20,31 @@ let policy: PolicyService;
 let filter: PrivacyFilter;
 let sync: SyncOrchestrator;
 let connectionId = "conn-nolio";
+const COACH_ID = "coach-1";
 
 beforeAll(async () => {
   process.env.HALEX_MOCK_NOLIO = "true";
   process.env.HALEX_MASTER_KEY = KEY;
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "halex-sync-"));
   db = openDb(path.join(tmpDir, "halex.db"));
-  policy = new PolicyService(db);
+  db.raw
+    .prepare("INSERT INTO coaches (id, username, display_name, is_admin, is_active, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(COACH_ID, "coach", "Coach Test", 0, 1, "salt:hash", Date.now());
+  policy = new PolicyService(db, COACH_ID);
   policy.seedGlobalDefaults();
-  filter = new PrivacyFilter(db, policy);
+  filter = new PrivacyFilter(db, COACH_ID);
   sync = new SyncOrchestrator(db, KEY);
 
   const creds = { api_key: "k-123", base_url: "mock://nolio" };
   db.raw
     .prepare(
-      "INSERT INTO platform_connections (id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO platform_connections (id, coach_id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
-    .run(connectionId, "nolio", "Nolio démo", encryptCredentials(creds, KEY), Date.now());
+    .run(connectionId, COACH_ID, "nolio", "Nolio démo", encryptCredentials(creds, KEY), Date.now());
 
   db.raw
-    .prepare("INSERT INTO athletes (id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .run("ath-1", "Jean Fortin", "Aigle", "ATH-001", null, Date.now());
+    .prepare("INSERT INTO athletes (id, coach_id, real_name, alias, opaque_code, coach_notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run("ath-1", COACH_ID, "Jean Fortin", "Aigle", "ATH-001", null, Date.now());
 
   await sync.syncConnection(connectionId, creds);
 

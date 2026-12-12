@@ -41,19 +41,47 @@ export function openDb(dbPath: string): Db {
   return { db, raw };
 }
 
+/** `coach_id` existe-t-il sur `table` ? (garde-fou des indexes multi-coach) */
+function hasColumnLocal(raw: Database.Database, table: string, col: string): boolean {
+  const exists = raw
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table) as { name: string } | undefined;
+  if (!exists) return false;
+  const cols = raw.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return cols.some((c) => c.name === col);
+}
+
 function applySchema(raw: Database.Database): void {
+  // `coaches` d'abord : les trois tables scopées la référencent (FK).
   raw.exec(`
+    CREATE TABLE IF NOT EXISTS coaches (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      password_hash TEXT NOT NULL,
+      mfa_required INTEGER NOT NULL DEFAULT 0,
+      totp_secret TEXT,
+      mcp_api_key_hash TEXT,
+      mcp_key_created_at INTEGER,
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+
     CREATE TABLE IF NOT EXISTS athletes (
       id TEXT PRIMARY KEY,
+      coach_id TEXT NOT NULL REFERENCES coaches(id) ON DELETE CASCADE,
       real_name TEXT NOT NULL,
       alias TEXT NOT NULL,
-      opaque_code TEXT NOT NULL UNIQUE,
+      opaque_code TEXT NOT NULL,
       coach_notes TEXT,
       created_at INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS platform_connections (
       id TEXT PRIMARY KEY,
+      coach_id TEXT NOT NULL REFERENCES coaches(id) ON DELETE CASCADE,
       source TEXT NOT NULL,
       label TEXT NOT NULL,
       credentials_ciphertext TEXT NOT NULL,
@@ -111,6 +139,7 @@ function applySchema(raw: Database.Database): void {
 
     CREATE TABLE IF NOT EXISTS field_exposure_policies (
       id TEXT PRIMARY KEY,
+      coach_id TEXT NOT NULL REFERENCES coaches(id) ON DELETE CASCADE,
       scope TEXT NOT NULL,
       athlete_id TEXT,
       source TEXT NOT NULL,
@@ -119,8 +148,6 @@ function applySchema(raw: Database.Database): void {
       acknowledged_at INTEGER,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_policy_scope_source_field
-      ON field_exposure_policies(scope, athlete_id, source, field_key);
 
     CREATE TABLE IF NOT EXISTS passthrough_audit (
       id TEXT PRIMARY KEY,
@@ -134,6 +161,25 @@ function applySchema(raw: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_passthrough_audit_created ON passthrough_audit(created_at);
   `);
+
+  // Indexes MULTI-COACH — posées UNIQUEMENT si `coach_id` existe déjà
+  // (garde défensive : les tables du schéma ci-dessus l'ont toujours sur
+  // une base fraîche — le garde-fou évite un index orphelin si une table
+  // hypothétique sans la colonne était rencontrée. Pas d'erreur, pas
+  // d'index orphelin).
+  if (hasColumnLocal(raw, "athletes", "coach_id")) {
+    raw.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_athlete_coach_opaque ON athletes (coach_id, opaque_code);
+      CREATE INDEX IF NOT EXISTS idx_athletes_coach ON athletes (coach_id);
+      CREATE INDEX IF NOT EXISTS idx_platform_connections_coach ON platform_connections (coach_id);
+    `);
+  }
+  if (hasColumnLocal(raw, "field_exposure_policies", "coach_id")) {
+    raw.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_policy_coach_scope_source_field
+        ON field_exposure_policies (coach_id, scope, athlete_id, source, field_key);
+    `);
+  }
 
   // HALex n'a pas de moteur de migrations : les tables existantes ne sont
   // pas retouchées par `CREATE TABLE IF NOT EXISTS`. Migrations a posteriori :

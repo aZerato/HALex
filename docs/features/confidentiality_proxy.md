@@ -156,6 +156,11 @@ BROUILLON / OFFICIELLE.
 * `halex_get_metrics` ne retourne **que** les clés autorisées ; si aucune
   métrique n'est exposée : liste vide + note explicite « masquées par la
   politique de confidentialité ».
+* **Scopé par coach (multi-coach) :** la `scope='global'` est la politique
+  globale **de ce coach** ; `seedCoachGlobalDefaults` (idempotent, non
+  destructif) la sème à la **création** du coach (API admin) — standard
+  exposés, sensibles masqués par défaut. Un `PolicyService` est construit
+  pour UN `coachId`.
 
 ## 3. Parcours Opt-in (Modale d'Avertissement)
 1. UI Coach : le passage `OFF → ON` d'un champ sensible ouvre une **modale
@@ -168,6 +173,12 @@ BROUILLON / OFFICIELLE.
 4. Le registre conserve `acknowledged_at` (traçabilité).
 
 ## 4. Pare-feu (`src/privacy/filter.ts`) — Frontière Zone 1 → Zone 2
+* **Scopé par coach (multi-coach) :** `PrivacyFilter` est **construit pour
+  un `coach_id`** (il porte son propre `PolicyService`) — il ne voit que
+  les fiches / politiques DE CE coach. La clé Bearer du coach A (MCP
+  HTTP), la session de B (UI), ou `HALEX_MCP_COACH` (STDIO) déterminent
+  ce `coach_id` : la clé de A ne voit que les `ATH-XXX` de A, un code
+  absent du référentiel du coach est « inconnu » (pas de fuite).
 * **Tous** les payloads sortants (MCP, API REST, prévisualisation
   « Ce que voit l'IA ») passent par `PrivacyFilter`.
 * Pseudonymisation : l'agent ne voit que `ATH-XXX` + pseudo ; un code
@@ -217,6 +228,11 @@ BROUILLON / OFFICIELLE.
   chemin, statut — **jamais le corps**, qui peut porter du texte libre).
 
 ## 5. Surface API Privée (Zone 1 — `127.0.0.1` uniquement)
+* **Scopée au coach de session (multi-coach) :** chaque route `/api/v1/*`
+  ne touche que les lignes du `coach_id` de la session courante (la
+  session cookie porte `{ coachId, isAdmin }`). Les routes
+  `/api/v1/admin/*` sont **réservées à l'admin** (403 sinon) et gèrent les
+  comptes — jamais de donnée athlète.
 * `GET/POST /api/v1/connections` — créer (chiffré) / lister les connexions
   (les credentials reviennent masqués `••••`).
 * `POST /api/v1/connections/:id/test|sync` — tester la connexion /

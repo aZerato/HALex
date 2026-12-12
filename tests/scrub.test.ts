@@ -35,10 +35,15 @@ function scrub(input: unknown, c?: Partial<ScrubContext>): { value: any; masked:
   return scrubRawResponse(input, ctx(c));
 }
 
+const COACH_ID = "coach-test";
+
 beforeAll(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "halex-scrub-"));
   mainDb = openDb(path.join(tmpDir, "halex.db"));
-  policy = new PolicyService(mainDb);
+  mainDb.raw
+    .prepare("INSERT INTO coaches (id, username, display_name, is_admin, is_active, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(COACH_ID, "coach", "Coach Test", 0, 1, "salt:hash", Date.now());
+  policy = new PolicyService(mainDb, COACH_ID);
   policy.seedGlobalDefaults();
 });
 
@@ -152,7 +157,10 @@ describe("scrub — politique par champ sur les valeurs de métriques", () => {
 
   it("surcharge athlète : l'item sensible exposé pour CET athlète franchit", () => {
     overrideDb = openDb(path.join(tmpDir, "override.db"));
-    const pol = new PolicyService(overrideDb);
+    overrideDb.raw
+      .prepare("INSERT INTO coaches (id, username, display_name, is_admin, is_active, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(COACH_ID, "coach", "Coach Test", 0, 1, "salt:hash", Date.now());
+    const pol = new PolicyService(overrideDb, COACH_ID);
     pol.seedGlobalDefaults();
     pol.setExposure({
       scope: "athlete",

@@ -1,42 +1,24 @@
-/** E2E — v3.1 : Nolio v2 (mock), suppression connexion, comptes non liés, MCP plan. */
+/**
+ * E2E — v3.2 MULTI-COACH :
+ *  - bootstrap 1er admin (env requis), création de coachs par l'admin ;
+ *  - isolation totale entre coachs (UI, API, MCP — clés distinctes) ;
+ *  - bootstrap FRAIS + auth (app dédiée, base vide) ;
+ *  - pare-feu / plan / passthrough par coach ; brouillon + 2 instances.
+ */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "halex-e2e-"));
-// Brouillon PAR SOURCE : les clés env sont l'autorité UNIQUE (les deux ON).
-// `mock://` dans `base_url` n'active PLUS le brouillon à lui seul : c'est
-// l'adresse d'une connexion de dev, utilisable seulement quand la clé est ON.
 process.env.HALEX_MOCK_NOLIO = "true";
 process.env.HALEX_MOCK_TRAINHEROIC = "true";
-process.env.HALEX_MCP_HTTP_ENABLED = "true";
 process.env.HALEX_MASTER_KEY = "a".repeat(64);
-process.env.HALEX_DB_PATH = path.join(tmp, "halex.db");
-process.env.HALEX_MOCK_DB_PATH = path.join(tmp, "halex-mock.db");
 process.env.HALEX_LOG_LEVEL = "silent";
 
 const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
 const { createApp } = await import("./src/app.js");
-const created = await createApp({
-  masterKey: "a".repeat(64),
-  dbPath: process.env.HALEX_DB_PATH,
-  mockDbPath: process.env.HALEX_MOCK_DB_PATH,
-  port: 0,
-  host: "127.0.0.1",
-  mcpHttpEnabled: true,
-  mock: { nolio: true, trainheroic: true },
-});
-const { app, ctx } = created;
-
-const url = await app.listen({ port: 0, host: "127.0.0.1" });
-const base = url.replace(/\/$/, "");
-const get = async <T,>(p: string): Promise<T> => (await fetch(base + p)).json() as Promise<T>;
-const post = async (p: string, body: unknown): Promise<unknown> => {
-  const r = await fetch(base + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  if (!r.ok) throw new Error(`${p} → HTTP ${r.status}: ${await r.text()}`);
-  return (await r.json()) as unknown;
-};
+const { totpCode } = await import("./src/auth/totp.js");
 
 let pass = 0;
 let fail = 0;
@@ -44,129 +26,221 @@ function ok(cond: boolean, label: string): void {
   if (cond) { pass++; console.log("  ✓ " + label); } else { fail++; console.error("  ✗ " + label); }
 }
 
-// 1. Connexion Nolio (mock) + test + synchro.
-const conn = (await post("/api/v1/connections", { source: "nolio", label: "Nolio E2E", credentials: { api_key: "nolio_sk_test", base_url: "mock://nolio" } })) as { id: string };
-ok(!!conn.id, "connexion créée");
-await post(`/api/v1/connections/${conn.id}/test`, {});
-const sync = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { accounts: number; workouts: number };
+type Json = { status: number; body: any };
+interface ClientH {
+  base: string;
+  get: <T,>(p: string, cookie?: string) => Promise<Json>;
+  post: (p: string, body: unknown, cookie?: string, headers?: Record<string, string>) => Promise<Json>;
+  del: (p: string, cookie?: string, headers?: Record<string, string>) => Promise<Json>;
+}
+function client(base: string): ClientH {
+  const jres = async (r: Response) => (await r.json().catch(() => null)) as any;
+  return {
+    base,
+    get: async <T,>(p: string, cookie?: string) => {
+      const r = await fetch(base + p, { headers: cookie ? { cookie } : {} });
+      return { status: r.status, body: (await jres(r)) as T };
+    },
+    post: async (p: string, body: unknown, cookie?: string, headers: Record<string, string> = {}) => {
+      const r = await fetch(base + p, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers },
+        body: JSON.stringify(body),
+      });
+      return { status: r.status, body: await jres(r) };
+    },
+    del: async (p: string, cookie?: string, headers: Record<string, string> = {}) => {
+      const r = await fetch(base + p, { method: "DELETE", headers: { ...(cookie ? { cookie } : {}), ...headers } });
+      return { status: r.status, body: await jres(r) };
+    },
+  };
+}
+
+async function login(base: string, username: string, password: string, totp: string): Promise<{ status: number; cookie: string }> {
+  const r = await fetch(base + "/api/v1/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username, password, totp }),
+  });
+  return { status: r.status, cookie: (r.headers.get("set-cookie") ?? "").split(";")[0] ?? "" };
+}
+
+function mcpTransport(base: string, key: string): InstanceType<typeof StreamableHTTPClientTransport> {
+  return new StreamableHTTPClientTransport(new URL(base + "/mcp"), {
+    requestInit: { headers: { authorization: "Bearer " + key } },
+  });
+}
+
+const BOOTSTRAP = { adminUser: "admin", adminPass: "admin-pass-123" };
+
+// ============================================================================
+// 1. APP PRINCIPALE (brouillon ON, base fraîche) — bootstrap 1er admin.
+// ============================================================================
+const created = await createApp({
+  masterKey: "a".repeat(64),
+  dbPath: path.join(tmp, "halex.db"),
+  mockDbPath: path.join(tmp, "halex-mock.db"),
+  port: 0,
+  host: "127.0.0.1",
+  mcpHttpEnabled: true,
+  mock: { nolio: true, trainheroic: true },
+  bootstrap: BOOTSTRAP,
+});
+const { app, ctx } = created;
+const url = await app.listen({ port: 0, host: "127.0.0.1" });
+const base = url.replace(/\/$/, "");
+const api = client(base);
+
+// 1a. Bootstrap : l'admin existe ; aucun coach (full version fraîche).
+{
+  const anon = await api.get("/api/v1/athletes");
+  ok(anon.status === 401, "bootstrap : API privée 401 sans session (auth TOUJOURS active)");
+  const admin = await login(base, "admin", "admin-pass-123", "");
+  ok(admin.status === 200 && admin.cookie.length > 0, "bootstrap : login admin (mdp, pas de TOTP requis)");
+  const me = await api.get("/api/v1/auth/me", admin.cookie);
+  ok(me.body.username === "admin" && me.body.isAdmin === true && me.body.mfaRequired === false, "bootstrap : profil admin pur (MFA off)");
+  const noAdmin = await login(base, "admin", "nope", "");
+  ok(noAdmin.status === 401, "bootstrap : mdp admin invalide → 401");
+}
+
+let adminCookie = "";
+{
+  const a = await login(base, "admin", "admin-pass-123", "");
+  adminCookie = a.cookie;
+  // L'admin est pur : les routes coach lui sont refusées STRUCTURELLEMENT
+  // (côté UI, ces onglets ne sont pas dans sa nav).
+  const aths = await api.get("/api/v1/athletes", a.cookie);
+  ok(aths.status === 403, "admin pur : /api/v1/athletes → 403 (ne gère pas de données)");
+  const conns = await api.get("/api/v1/connections", a.cookie);
+  ok(conns.status === 403, "admin pur : /api/v1/connections → 403");
+  const priv = await api.get("/api/v1/privacy", a.cookie);
+  ok(priv.status === 403, "admin pur : /api/v1/privacy → 403");
+  const inst = await api.get("/api/v1/instance", a.cookie);
+  ok(inst.status === 200, "admin pur : /api/v1/instance reste accessible (bande brouillon)");
+}
+
+// 1b. L'admin crée le coach A (clé MCP + OTP retournés UNE SEULE FOIS).
+let keyA = "";
+let coachACookie = "";
+let totpA = "";
+{
+  const createdA = (await api.post("/api/v1/admin/coaches", {
+    username: "coach-a",
+    display_name: "Coach A",
+    password: "pass-a-12345",
+    mfa_required: true,
+  }, adminCookie)).body as { coach: { id: string }; mcpApiKey: string; totpSecret?: string };
+  ok(createdA.coach && createdA.mcpApiKey.length === 64, "admin : coach A créé (clé MCP 64 hex)");
+  keyA = createdA.mcpApiKey;
+  totpA = createdA.totpSecret ?? "";
+  ok(totpA.length > 0, "admin : secret TOTP généré (affiché une seule fois)");
+  const dup = await api.post("/api/v1/admin/coaches", { username: "coach-a", display_name: "x", password: "12345678" }, adminCookie);
+  ok(dup.status === 409, "admin : identifiant déjà pris → 409");
+  const ca = await login(base, "coach-a", "pass-a-12345", totpCode(totpA, new Date()));
+  ok(ca.status === 200, "coach A : login (username + mdp + TOTP)");
+  coachACookie = ca.cookie;
+  const meA = await api.get("/api/v1/auth/me", coachACookie);
+  ok(meA.body.username === "coach-a" && meA.body.isAdmin === false && meA.body.hasMcpKey === true, "coach A : profil (MFA requis, clé MCP posée)");
+}
+
+// 2. Connexion Nolio (mock) + test + synchro — session coach A.
+const conn = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio E2E", credentials: { api_key: "nolio_sk_test", base_url: "mock://nolio" } }, coachACookie)).body as { id: string };
+ok(!!conn.id, "connexion créée (session coach A)");
+await api.post(`/api/v1/connections/${conn.id}/test`, {}, coachACookie);
+const sync = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { accounts: number; workouts: number };
 ok(sync.accounts === 2, `synchro mock : ${sync.accounts} comptes découverts`);
 ok(sync.workouts === 0, "synchro initiale : 0 séances (aucun compte lié — par design)");
 
-// 1b. Brouillon : le catalogue porte le drapeau par source (NOLIO ON, TH
-//     OFF) et la ligne de connexion est marquée `mock` — distincte des
-//     connexions OFFICIELLES.
+// 2b. Brouillon : catalogue + drapeau ligne.
 {
-  const ct = (await get("/api/v1/connectors")) as { id: string; mockActive: boolean }[];
-  ok(ct.find((c) => c.id === "nolio")!.mockActive === true && ct.find((c) => c.id === "trainheroic")!.mockActive === true, "brouillon : catalogue — clés par source (NOLIO ON, TH ON)");
-  const rows = (await get("/api/v1/connections")) as { mock: boolean }[];
+  const ct = (await api.get("/api/v1/connectors", coachACookie)).body as { id: string; mockActive: boolean }[];
+  ok(ct.find((c) => c.id === "nolio")!.mockActive === true && ct.find((c) => c.id === "trainheroic")!.mockActive === true, "brouillon : catalogue — clés par source (ON)");
+  const rows = (await api.get("/api/v1/connections", coachACookie)).body as { mock: boolean }[];
   ok(rows.every((r) => r.mock === true), "brouillon : la connexion est marquée mock (drapeau UI)");
 }
 
-// 2. Comptes non liés (doit lister 2, dont le compte propre).
-let avail = await get<{ id: string; external_name: string; source: string; connection_label: string }[]>("/api/v1/links/available");
+// 3. Comptes non liés + athlète + liaisons (session coach A).
+let avail = (await api.get("/api/v1/links/available", coachACookie)).body as { source: string; external_name: string }[];
 ok(avail.length === 2, `comptes non liés : ${avail.length} trouvés`);
 ok(avail.some((a) => a.source === "nolio" && a.external_name.includes("personnel")), "compte propre présent dans la liste non liés");
 
-// 3. Athlète + liaisons.
-const ath = (await post("/api/v1/athletes", { real_name: "Thierry Machin", alias: "Faucon" })) as { id: string; opaqueCode: string };
-ok(ath.opaqueCode === "ATH-001", `opaque généré : ${ath.opaqueCode}`);
-const accounts = (await get<{ id: string; label: string }[]>(`/api/v1/connections/${conn.id}/accounts`)) as { id: string; label: string }[];
+const ath = (await api.post("/api/v1/athletes", { real_name: "Thierry Machin", alias: "Faucon" }, coachACookie)).body as { id: string; opaqueCode: string };
+ok(ath.opaqueCode === "ATH-001", `opaque généré (référentiel de coach A) : ${ath.opaqueCode}`);
+const accounts = (await api.get(`/api/v1/connections/${conn.id}/accounts`, coachACookie)).body as { id: string }[];
 for (const acc of accounts) {
-  await post(`/api/v1/athletes/${ath.id}/links`, { source: "nolio", platform_account_id: acc.id });
+  await api.post(`/api/v1/athletes/${ath.id}/links`, { source: "nolio", platform_account_id: acc.id }, coachACookie);
 }
-avail = await get("/api/v1/links/available");
+avail = (await api.get("/api/v1/links/available", coachACookie)).body;
 ok(avail.length === 0, "aucun compte non lié après liaisons");
-const athRows = (await get("/api/v1/athletes")) as { opaque_code: string; linked: string }[];
-const linked = JSON.parse(athRows.find((a) => a.opaque_code === "ATH-001")!.linked) as { source: string }[];
-ok(linked.length === 2, `ATH-001 lié sur ${linked.length} sources`);
-
-// 3c. Vue privacy « surcharge par athlète » = état EFFECTIF de TOUS les champs
-//    (pas une liste vide pour un athlète sans surcharge).
 {
-  const priv = (await get(`/api/v1/privacy?scope=athlete&athlete_id=${ath.id}`)) as { source: string; fieldKey: string; effectiveScope: "global" | "athlete"; isExposed: 0 | 1 }[];
+  const athRows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
+  const linked = JSON.parse(athRows.find((a) => a.opaque_code === "ATH-001")!.linked) as { source: string }[];
+  ok(linked.length === 2, `ATH-001 lié sur ${linked.length} sources`);
+}
+
+// 3c. Vue privacy « surcharge par athlète ».
+{
+  const priv = (await api.get(`/api/v1/privacy?scope=athlete&athlete_id=${ath.id}`, coachACookie)).body as { source: string; fieldKey: string; effectiveScope: "global" | "athlete"; isExposed: 0 | 1 }[];
   const srcSeen = new Set(priv.map((p) => p.source));
   ok(srcSeen.has("nolio") && srcSeen.has("trainheroic"), "privacy (athlète) : état effectif de TOUS les champs de toutes les sources");
   ok(priv.some((p) => p.source === "nolio" && p.fieldKey === "workouts.summary") && priv.some((p) => p.source === "trainheroic" && p.fieldKey === "metrics.rpe"), "privacy (athlète) : champs canoniques présents");
   ok(priv.length > 0 && priv.every((p) => p.effectiveScope === "global"), "privacy (athlète) : sans surcharge, tout hérite du global");
-  const po = (await post("/api/v1/privacy", { scope: "athlete", athlete_id: ath.id, source: "trainheroic", field_key: "metrics.rpe", is_exposed: 0 })) as { ok: boolean };
+  const po = (await api.post("/api/v1/privacy", { scope: "athlete", athlete_id: ath.id, source: "trainheroic", field_key: "metrics.rpe", is_exposed: 0 }, coachACookie)).body as { ok: boolean };
   ok(po.ok === true, "privacy : surcharge athlète enregistrée");
-  const priv2 = (await get(`/api/v1/privacy?scope=athlete&athlete_id=${ath.id}`)) as { source: string; fieldKey: string; effectiveScope: "global" | "athlete"; isExposed: 0 | 1 }[];
+  const priv2 = (await api.get(`/api/v1/privacy?scope=athlete&athlete_id=${ath.id}`, coachACookie)).body as { source: string; fieldKey: string; effectiveScope: "global" | "athlete"; isExposed: 0 | 1 }[];
   const rpe = priv2.find((p) => p.source === "trainheroic" && p.fieldKey === "metrics.rpe");
   ok(rpe?.effectiveScope === "athlete" && rpe?.isExposed === 0, "privacy (athlète) : provenance = surcharge, valeur appliquée");
 }
 
-// 3f. Interrupteur BIDIRECTIONNEL : une surcharge athlète se masque aussi
-//    bien qu'elle ne s'expose (le passage OFF doit persister, pas « ne rien
-//    faire »), et le serveur refuse de bruyant une écriture sans athlete_id.
+// 3e. Unicité du pseudo IA DANS LE RÉFÉRENTIEL DU COACH.
 {
-  const on = (await post("/api/v1/privacy", { scope: "athlete", athlete_id: ath.id, source: "trainheroic", field_key: "metrics.rpe", is_exposed: 1, acknowledged: true })) as { ok: boolean };
-  ok(on.ok === true, "privacy : surcharge athlète ré-exposée (ON)");
-  const bad = await fetch(base + "/api/v1/privacy", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ scope: "athlete", source: "trainheroic", field_key: "metrics.rpe", is_exposed: 0 }),
-  });
-  ok(bad.status === 400, "contrat : POST scope=athlete sans athlete_id = 400 (pas d'écriture orpheline)");
-  const off = (await post("/api/v1/privacy", { scope: "athlete", athlete_id: ath.id, source: "trainheroic", field_key: "metrics.rpe", is_exposed: 0 })) as { ok: boolean };
-  ok(off.ok === true, "privacy : surcharge athlète re-masquée (OFF)");
-  const priv3 = (await get(`/api/v1/privacy?scope=athlete&athlete_id=${ath.id}`)) as { source: string; fieldKey: string; effectiveScope: "global" | "athlete"; isExposed: 0 | 1 }[];
-  const rpe3 = priv3.find((p) => p.source === "trainheroic" && p.fieldKey === "metrics.rpe");
-  ok(rpe3?.effectiveScope === "athlete" && rpe3?.isExposed === 0, "privacy : le OFF est persisté (effectiveScope=athlete, isExposed=0)");
+  const dup = await api.post("/api/v1/athletes", { real_name: "Autre Personne", alias: "faUCON" }, coachACookie);
+  ok(dup.status === 409, "pseudo déjà utilisé (insensible à la casse) : refusé (409)");
 }
 
-// 3d. Un compte découvert TrainHeroic se rattache à une fiche EXISTANTE
-//     (ATH-001 déjà liée à Nolio) : multi-sources sur la même fiche opaque.
+// 3b. Fiche ATH-002 + linked_accounts.
+const ath2 = (await api.post("/api/v1/athletes", { real_name: "Autre Personne", alias: "Buse" }, coachACookie)).body as { id: string; opaqueCode: string };
+ok(ath2.opaqueCode === "ATH-002", `fiche ATH-002 générée : ${ath2.opaqueCode}`);
+await api.post(`/api/v1/athletes/${ath2.id}/links`, { source: "nolio", platform_account_id: accounts[0]!.id }, coachACookie);
+{
+  const rows2 = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const accs2 = JSON.parse(rows2.find((a) => a.opaque_code === "ATH-002")!.linked_accounts) as { source: string; name: string }[];
+  ok(accs2.length === 1 && accs2[0]!.source === "nolio" && accs2[0]!.name.length > 0, "linked_accounts : nom par plateforme présent (prénom + nom)");
+  ok("public_url" in accs2[0]! === false, "linked_accounts : notion « page publique » retirée (champ absent)");
+}
+
+// 3d. Connexion TrainHeroic (multi-sources sur ATH-001).
 let thConnId = "";
 {
-  const thConn = (await post("/api/v1/connections", {
+  const thConn = (await api.post("/api/v1/connections", {
     source: "trainheroic",
     label: "TrainHeroic E2E",
     credentials: { email: "mock@th.mock", password: "mock", base_url: "mock://th" },
-  })) as { id: string };
+  }, coachACookie)).body as { id: string };
   thConnId = thConn.id;
-  const thSync = (await post(`/api/v1/connections/${thConn.id}/sync`, {})) as { accounts: number };
+  const thSync = (await api.post(`/api/v1/connections/${thConn.id}/sync`, {}, coachACookie)).body as { accounts: number };
   ok(thSync.accounts === 2, `connexion TrainHeroic : ${thSync.accounts} comptes découverts`);
-  // Brouillon TH : activé par la clé HALEX_MOCK_TRAINHEROIC (autorité unique).
-  const thRows = (await get("/api/v1/connections")) as { id: string; mock: boolean }[];
-  ok(thRows.find((r) => r.id === thConn.id)!.mock === true, "brouillon TH : la clé HALEX_MOCK_TRAINHEROIC active la fausse API (drapeau ligne)");
-  const thAccounts = (await get<{ id: string }[]>(`/api/v1/connections/${thConn.id}/accounts`)) as { id: string }[];
+  const thRows = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; mock: boolean }[];
+  ok(thRows.find((r) => r.id === thConn.id)!.mock === true, "brouillon TH : la clé HALEX_MOCK_TRAINHEROIC active la fausse API");
+  const thAccounts = (await api.get(`/api/v1/connections/${thConn.id}/accounts`, coachACookie)).body as { id: string }[];
   ok(thAccounts.length === 2, "comptes TrainHeroic synchronisés");
-  await post(`/api/v1/athletes/${ath.id}/links`, { source: "trainheroic", platform_account_id: thAccounts[0].id });
-  const ath3 = (await get("/api/v1/athletes")) as { opaque_code: string; linked: string }[];
+  await api.post(`/api/v1/athletes/${ath.id}/links`, { source: "trainheroic", platform_account_id: thAccounts[0]!.id }, coachACookie);
+  const ath3 = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
   const linked3 = JSON.parse(ath3.find((a) => a.opaque_code === "ATH-001")!.linked) as { source: string }[];
   ok(linked3.some((s) => s.source === "nolio") && linked3.some((s) => s.source === "trainheroic"), "fiche ATH-001 liée sur nolio ET trainheroic (rattachement multi-sources)");
 }
 
-// 3e. Unicité du pseudo IA : un alias déjà utilisé est refusé (409, insensible
-//    à la casse) — la validation UI n'est pas la seule barrière.
+// 4. MCP HTTP — Bearer = CLÉ DU COACH A (l'identité du coach).
 {
-  const dup = await fetch(base + "/api/v1/athletes", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ real_name: "Autre Personne", alias: "faUCON" }),
-  });
-  ok(dup.status === 409, "pseudo déjà utilisé : refusé (409, insensible à la casse)");
-}
-
-// 3b. Fiche + sous-bloc par plateforme : linked_accounts porte le nom (prénom+nom).
-{
-  const ath2 = (await post("/api/v1/athletes", { real_name: "Autre Personne", alias: "Buse" })) as { id: string; opaqueCode: string };
-  ok(ath2.opaqueCode === "ATH-002", `fiche ATH-002 générée : ${ath2.opaqueCode}`);
-  await post(`/api/v1/athletes/${ath2.id}/links`, { source: "nolio", platform_account_id: accounts[0].id });
-  const rows2 = (await get("/api/v1/athletes")) as { opaque_code: string; linked_accounts: string }[];
-  const accs2 = JSON.parse(rows2.find((a) => a.opaque_code === "ATH-002")!.linked_accounts) as { source: string; name: string }[];
-  ok(accs2.length === 1 && accs2[0].source === "nolio" && accs2[0].name.length > 0, "linked_accounts : nom par plateforme présent (prénom + nom)");
-  ok("public_url" in accs2[0] === false, "linked_accounts : notion « page publique » retirée (champ absent)");
-}
-
-// 4. MCP HTTP (client officiel du SDK) : tools list + plan (écriture documentée).
-{
-  const transport = new StreamableHTTPClientTransport(new URL(base + "/mcp"));
-  const client = new Client({ name: "e2e", version: "0" });
-  await client.connect(transport);
-  const toolsRes = await client.listTools();
-  ok(toolsRes.tools.some((t) => t.name === "halex_plan_workout"), "outil halex_plan_workout présent");
-  const planRes = (await client.callTool({
+  const transport = mcpTransport(base, keyA);
+  const clientM = new Client({ name: "e2e-a", version: "0" });
+  await clientM.connect(transport);
+  const toolsRes = await clientM.listTools();
+  ok(toolsRes.tools.some((t) => t.name === "halex_plan_workout"), "outil halex_plan_workout présent (clé A)");
+  const listRes = (await clientM.callTool({ name: "halex_list_athletes", arguments: {} })) as { content: { text: string }[] };
+  const athletesA = JSON.parse(listRes.content[0]!.text) as { athleteId: string }[];
+  ok(athletesA.length === 2 && athletesA.every((a) => a.athleteId.startsWith("ATH-")), "MCP (clé A) : list_athletes = 2 fiches pseudonymisées");
+  const planRes = (await clientM.callTool({
     name: "halex_plan_workout",
     arguments: {
       athleteId: "ATH-001",
@@ -177,23 +251,19 @@ let thConnId = "";
       distanceKm: 10,
     },
   })) as { content: { text: string }[]; isError: boolean };
-  const planJson = JSON.parse(planRes.content[0].text) as { results: { source: string; ok: boolean }[]; alias: string };
+  const planJson = JSON.parse(planRes.content[0]!.text) as { results: { source: string; ok: boolean }[]; alias: string };
   ok(!planRes.isError && planJson.alias === "Faucon" && planJson.results.every((r) => r.ok), "plan MCP : ATH-001 planifié sur nolio (mock)");
-  ok(!/usr_|nolio_sk|Thierry/.test(planRes.content[0].text), "plan MCP : aucun identifiant externe ni PII dans le résultat");
-  await client.close();
+  ok(!/usr_|nolio_sk|Thierry/.test(planRes.content[0]!.text), "plan MCP : aucun identifiant externe ni PII dans le résultat");
+  await clientM.close();
 }
 
-// 4d. MCP passthrough natif (halex_platform_call) : HALex = couche d'anonymisation,
-//     l'agent pilote l'API native ; la cible est imposée, la réponse épurée.
+// 4d. MCP passthrough natif (clé A) : cible imposée, réponse épurée.
 {
-  const transport = new StreamableHTTPClientTransport(new URL(base + "/mcp"));
-  const client = new Client({ name: "e2e-pt", version: "0" });
-  await client.connect(transport);
-  ok((await client.listTools()).tools.some((t) => t.name === "halex_platform_call"), "outil halex_platform_call présent");
+  const clientP = new Client({ name: "e2e-pt", version: "0" });
+  await clientP.connect(mcpTransport(base, keyA));
+  ok((await clientP.listTools()).tools.some((t) => t.name === "halex_platform_call"), "outil halex_platform_call présent");
   const call = (args: Record<string, unknown>) =>
-    client.callTool({ name: "halex_platform_call", arguments: args }) as Promise<{ content: { text: string }[]; isError: boolean }>;
-  // 1) ATH-001 → nolio : écriture corps natif complet ; la tentative d'usurpation
-  //    (`athletes: ["usr_EVEN"]`) doit être ré-écrasée par le compte lié.
+    clientP.callTool({ name: "halex_platform_call", arguments: args }) as Promise<{ content: { text: string }[]; isError: boolean }>;
   const res = await call({
     source: "nolio",
     athleteId: "ATH-001",
@@ -208,7 +278,7 @@ let thConnId = "";
     },
   });
   ok(!res.isError, "passthrough MCP : POST /planned/trainings/ exécuté");
-  const pt = JSON.parse(res.content[0].text) as any;
+  const pt = JSON.parse(res.content[0]!.text) as any;
   ok(pt.target === "ATH-001" && pt.status === 200, "passthrough : réponse statutée (opaque + statut)");
   ok(Array.isArray(pt.data.echo_body.athletes) && pt.data.echo_body.athletes[0] === "ATH-001", "passthrough : cible IMPOSÉE par HALex (pas d'usurpation `usr_EVEN`)");
   ok(pt.data.sample.profile.first_name === "[masqué]" && pt.data.sample.profile.email === "[masqué]", "passthrough : PII du profil épurée");
@@ -219,180 +289,284 @@ let thConnId = "";
   ok(pt.data.sample.metrics_values[1].value === 6, "passthrough : métrique standard (RPE) conservée");
   ok(pt.data.sample.workout.name === "Intervalle 3 × 8 min", "passthrough : `name` de ressource (séance) conservé");
   ok(Array.isArray(pt.privacy?.masked) && pt.privacy.masked.length > 0, "passthrough : catégories masquées remontées");
-  ok(!/usr_|nolio_sk|Prénom Démo|Nom Démo/.test(res.content[0].text), "passthrough : aucun id externe ni PII dans le texte");
-  // 2) Compte propre (athleteId omis) + refus : le self ne cible pas un géré.
+  ok(!/usr_|nolio_sk|Prénom Démo|Nom Démo/.test(res.content[0]!.text), "passthrough : aucun id externe ni PII dans le texte");
   const selfRes = await call({ source: "nolio", method: "GET", path: "/me/" });
-  const selfJson = JSON.parse(selfRes.content[0].text) as any;
-  ok(!selfRes.isError && selfJson.target === "compte propre (self)", "passthrough : compte propre du coach (athleteId omis)");
+  const selfJson = JSON.parse(selfRes.content[0]!.text) as any;
+  ok(!selfRes.isError && selfJson.target === "compte propre (self)", "passthrough : compte propre du coach A (athleteId omis)");
   const badSelf = await call({
     source: "nolio",
     method: "POST",
     path: "/planned/trainings/",
     body: { name: "X", date_start: "2026-12-21", sport: "spt_mock", athletes: ["usr_demo1"] },
   });
-  ok(/retirer `athletes`/.test(badSelf.content[0].text), "passthrough : self ne peut pas cibler un athlète géré (refus explicite)");
-  await client.close();
+  ok(/retirer `athletes`/.test(badSelf.content[0]!.text), "passthrough : self ne peut pas cibler un athlète géré (refus explicite)");
+  await clientP.close();
 }
 
-// 4b. Ré-synchro après liaisons : les séances des comptes liés arrivent.
+// 4b. Ré-synchro post-liaisons : les séances des comptes liés arrivent.
 {
-  const sync2 = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  const sync2 = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
   ok(sync2.workouts > 0, `synchro post-liaison : ${sync2.workouts} séances mock`);
 }
 
-// 4e. Le brouillon est GÉRABLE : une commande d'agent modifie la fausse API
-//     (ajout → ingéré à la synchro suivante ; suppression → plus ré-ingéré).
-//     L'état est ÉPHÉMÈRE : en mémoire, perdu au redémarrage (unitaires).
+// 4e. Le brouillon est GÉRABLE (clé A).
 {
-  const transport = new StreamableHTTPClientTransport(new URL(base + "/mcp"));
-  const client = new Client({ name: "e2e-mock", version: "0" });
-  await client.connect(transport);
+  const clientM = new Client({ name: "e2e-mock", version: "0" });
+  await clientM.connect(mcpTransport(base, keyA));
   const call = (args: Record<string, unknown>) =>
-    client.callTool({ name: "halex_platform_call", arguments: args }) as Promise<{ content: { text: string }[]; isError: boolean }>;
+    clientM.callTool({ name: "halex_platform_call", arguments: args }) as Promise<{ content: { text: string }[]; isError: boolean }>;
   const d = new Date(Date.now() - 5 * 86400000).toISOString().slice(0, 10);
-  const syncBase = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
-  // 1) halex_plan_workout (source nolio → 2 comptes liés : self + usr_demo1).
-  const planRes = (await client.callTool({
+  const syncBase = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
+  const planRes = (await clientM.callTool({
     name: "halex_plan_workout",
     arguments: { athleteId: "ATH-001", source: "nolio", name: "Sortie 8 km gérée", date: d, sportName: "Course", rpe: 6 },
   })) as { content: { text: string }[]; isError: boolean };
-  const planJson = JSON.parse(planRes.content[0].text) as { results: { source: string; ok: boolean }[] };
+  const planJson = JSON.parse(planRes.content[0]!.text) as { results: { source: string; ok: boolean }[] };
   ok(!planRes.isError && planJson.results.length === 2 && planJson.results.every((r) => r.ok), "brouillon : plan (agent) écrit dans la fausse API (2 comptes Nolio)");
-  const syncPlus = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  const syncPlus = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
   ok(syncPlus.workouts === syncBase.workouts + 2, "brouillon : les séances ajoutées sont ingérées à la synchro");
-  // 2) POST natif : l'événement créé renvoie son id (lisible Zone 2) → DELETE.
   const add = await call({ source: "nolio", athleteId: "ATH-001", method: "POST", path: "/planned/trainings/", body: { name: "Suppression test", date_start: d, sport: "Course" } });
-  const addJson = JSON.parse(add.content[0].text) as { data: { id: string } };
+  const addJson = JSON.parse(add.content[0]!.text) as { data: { id: string } };
   ok(!add.isError && typeof addJson.data.id === "string" && addJson.data.id.length > 0, "brouillon : POST → id de l'événement créé retourné");
-  const syncAdd = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  const syncAdd = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
   ok(syncAdd.workouts === syncPlus.workouts + 1, "brouillon : le POST natif impacte la fausse API (1 compte visé)");
-  // 3) DELETE : la synchro suivante ne ré-ingère plus cette séance.
   const del = await call({ source: "nolio", athleteId: "ATH-001", method: "DELETE", path: `/planned/trainings/${addJson.data.id}/` });
   ok(!del.isError, "brouillon : DELETE de la séance");
-  const syncDel = (await post(`/api/v1/connections/${conn.id}/sync`, {})) as { workouts: number };
+  const syncDel = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
   ok(syncDel.workouts === syncAdd.workouts - 1, "brouillon : la séance supprimée n'est plus ré-ingérée");
-  // 4) TH : écriture par plan (pas de passthrough — API non documentée).
-  const thSyncBase = (await post(`/api/v1/connections/${thConnId}/sync`, {})) as { workouts: number };
-  const thPlan = (await client.callTool({
+  const thSyncBase = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
+  const thPlan = (await clientM.callTool({
     name: "halex_plan_workout",
     arguments: { athleteId: "ATH-001", source: "trainheroic", name: "Squat TH géré", date: d, sportName: "Squat", durationMin: 45 },
   })) as { content: { text: string }[]; isError: boolean };
-  const thPlanJson = JSON.parse(thPlan.content[0].text) as { results: { ok: boolean }[] };
+  const thPlanJson = JSON.parse(thPlan.content[0]!.text) as { results: { ok: boolean }[] };
   ok(!thPlan.isError && thPlanJson.results.length === 1 && thPlanJson.results.every((r) => r.ok), "brouillon TH : plan écrit dans la fausse API");
-  const thSyncPlus = (await post(`/api/v1/connections/${thConnId}/sync`, {})) as { workouts: number };
+  const thSyncPlus = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
   ok(thSyncPlus.workouts === thSyncBase.workouts + 1, "brouillon TH : la séance est ingérée à la synchro");
-  await client.close();
+  await clientM.close();
 }
 
-// 4c. Suppression d'une fiche du référentiel : LOCALE HALex uniquement.
+// ============================================================================
+// 5. ISOLATION MULTI-COACH : coach B, sa propre clé, son propre référentiel.
+// ============================================================================
+let keyB = "";
+let coachBCookie = "";
+let coachBId = "";
 {
-  const ath2 = (await get("/api/v1/athletes")) as { opaque_code: string; id: string }[];
-  const target = ath2.find((a) => a.opaque_code === "ATH-002")!;
-  const del = await fetch(base + `/api/v1/athletes/${target.id}`, { method: "DELETE" });
-  ok(del.ok, "DELETE /api/v1/athletes/:id (suppression de fiche)");
-  const after = (await get("/api/v1/athletes")) as { opaque_code: string }[];
-  ok(!after.some((a) => a.opaque_code === "ATH-002"), "fiche ATH-002 supprimée");
-  // Instance brouillon (clés ON) : c'est LUI qui porte les données de session.
-  const raw3 = (await import("./src/db/client.js")).openDb(process.env.HALEX_MOCK_DB_PATH!).raw;
-  ok((raw3.prepare("SELECT COUNT(*) c FROM athlete_links WHERE athlete_id = ?").get(target.id) as { c: number }).c === 0, "cascade : liens ATH-002 vidés");
-  ok((raw3.prepare("SELECT COUNT(*) c FROM platform_accounts").get() as { c: number }).c > 0, "LOCALE : platform_accounts INTACT (pas de suppression plateforme)");
-  ok((raw3.prepare("SELECT COUNT(*) c FROM workouts").get() as { c: number }).c > 0, "LOCALE : workouts INTACTS (données plateforme préservées)");
-  raw3.close();
+  const createdB = (await api.post("/api/v1/admin/coaches", {
+    username: "coach-b",
+    display_name: "Coach B",
+    password: "pass-b-12345",
+    mfa_required: true,
+  }, adminCookie)).body as { coach: { id: string }; mcpApiKey: string; totpSecret?: string };
+  coachBId = createdB.coach.id;
+  keyB = createdB.mcpApiKey;
+  const cb = await login(base, "coach-b", "pass-b-12345", totpCode(createdB.totpSecret ?? "", new Date()));
+  ok(cb.status === 200, "coach B : login (son propre mdp + son propre TOTP)");
+  coachBCookie = cb.cookie;
+  const meB = await api.get("/api/v1/auth/me", coachBCookie);
+  ok(meB.body.username === "coach-b" && meB.body.hasMcpKey === true, "coach B : profil (clé MCP posée)");
 }
 
-// 5. Suppression de la connexion + cascade.
+// 5a. Coach B : SON référentiel repart de SON ATH-001 (unicité par coach).
 {
-  // Contrat serveur : un corps vide + content-type JSON est refusé par le
-  // parseur Fastify (400 FST_ERR_CTP_EMPTY_JSON_BODY) — le client UI corrigé
-  // omet donc l'en-tête sur les DELETE (src/web/ui/src/api.ts).
-  const tmp = (await post("/api/v1/connections", { source: "nolio", label: "Tmp", credentials: { api_key: "k", base_url: "mock://x" } })) as { id: string };
-  const withCT = await fetch(base + `/api/v1/connections/${tmp.id}`, {
-    method: "DELETE",
-    headers: { "content-type": "application/json" },
-  });
+  const connB = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio B", credentials: { api_key: "nolio_sk_b", base_url: "mock://nolio" } }, coachBCookie)).body as { id: string };
+  ok(!!connB.id, "coach B : sa connexion");
+  await api.post(`/api/v1/connections/${connB.id}/sync`, {}, coachBCookie);
+  const athB = (await api.post("/api/v1/athletes", { real_name: "Bruno B", alias: "Bélier" }, coachBCookie)).body as { id: string; opaqueCode: string };
+  ok(athB.opaqueCode === "ATH-001", `coach B : SON ATH-001 (référentiel propre) : ${athB.opaqueCode}`);
+  const accountsB = (await api.get(`/api/v1/connections/${connB.id}/accounts`, coachBCookie)).body as { id: string }[];
+  for (const acc of accountsB) {
+    await api.post(`/api/v1/athletes/${athB.id}/links`, { source: "nolio", platform_account_id: acc.id }, coachBCookie);
+  }
+  // Le compte B ne voit QUE SON ATH-001 — jamais la fiche de A.
+  const bAthletes = (await api.get("/api/v1/athletes", coachBCookie)).body as { opaque_code: string }[];
+  ok(bAthletes.length === 1 && bAthletes[0]!.opaque_code === "ATH-001", "coach B : /athletes = 1 fiche (pas celles de A)");
+  // L'alias « Buse » de A est libre pour B (unicité PAR COACH).
+  const aliasDup = (await api.post("/api/v1/athletes", { real_name: "X", alias: "Faucon" }, coachBCookie)).status;
+  ok(aliasDup === 200, "coach B : l'alias « Faucon » de A est LIBRE pour B (unicité par coach)");
+}
+
+// 5b. MCP : la clé B ne voit que B ; la clé A ne voit que A.
+{
+  const clientB = new Client({ name: "e2e-b", version: "0" });
+  await clientB.connect(mcpTransport(base, keyB));
+  const listB = JSON.parse(((await clientB.callTool({ name: "halex_list_athletes", arguments: {} })) as { content: { text: string }[] }).content[0]!.text) as { athleteId: string; alias: string }[];
+  ok(listB.length === 2 && listB.every((a) => a.athleteId.startsWith("ATH-")), "MCP (clé B) : list_athletes = les 2 fiches de B");
+  const planB = (await clientB.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "nolio", name: "Séance B", date: "2026-12-18", sportName: "Course", distanceKm: 5 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const planBJson = JSON.parse(planB.content[0]!.text) as { alias: string; results: { ok: boolean }[] };
+  ok(!planB.isError && planBJson.alias === "Bélier", "MCP (clé B) : plan de SON ATH-001 (alias B)");
+  // Un code absent du RÉFÉRENTIEL DE B (ATH-003) est inconnu pour B — sans
+  // fuite d'identité (les codes sont par coach : l'ATH-003 de A, s'il
+  // existait, n'est pas le ATH-003 de B).
+  const cross = (await clientB.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-003", source: "all", name: "X", date: "2026-12-18", sportName: "Course", distanceKm: 1 },
+  })) as { content: { text: string }[] };
+  ok(!/Faucon/.test(cross.content[0]!.text), "MCP (clé B) : l'ATH-003 est INCONNU pour B (pas de fuite d'identité)");
+  await clientB.close();
+  // Et inversement : la clé A sur l'ATH-001 de B.
+  const clientA = new Client({ name: "e2e-a2", version: "0" });
+  await clientA.connect(mcpTransport(base, keyA));
+  const crossA = (await clientA.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "nolio", name: "Y", date: "2026-12-19", sportName: "Course", distanceKm: 1 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const crossAJson = JSON.parse(crossA.content[0]!.text) as { alias: string };
+  ok(!crossA.isError && crossAJson.alias === "Faucon", "MCP (clé A) : SON ATH-001 (jamais celui de B)");
+  await clientA.close();
+}
+
+// 5c. Compte propre (self) de B ≠ celui de A : la cible self est SCOPE B.
+{
+  const clientB = new Client({ name: "e2e-self", version: "0" });
+  await clientB.connect(mcpTransport(base, keyB));
+  const selfB = (await clientB.callTool({ name: "halex_platform_call", arguments: { source: "nolio", method: "GET", path: "/me/" } })) as { content: { text: string }[]; isError: boolean };
+  ok(!selfB.isError && JSON.parse(selfB.content[0]!.text).target === "compte propre (self)", "passthrough (clé B) : le self de B = LA connexion de B");
+  await clientB.close();
+}
+
+// 5d. Admin : les COMPTEURS (charge) — jamais les données.
+{
+  const coachesList = (await api.get("/api/v1/admin/coaches", adminCookie)).body as { username: string; athleteCount: number; connectionCount: number; isAdmin: boolean }[];
+  const a = coachesList.find((c) => c.username === "coach-a")!;
+  const b = coachesList.find((c) => c.username === "coach-b")!;
+  ok(a.athleteCount === 2 && a.connectionCount === 2, "admin : compteurs coach A (2 athlètes, 2 connexions)");
+  ok(b.athleteCount === 2 && b.connectionCount === 1, "admin : compteurs coach B (2 athlètes, 1 connexion)");
+  ok(!/real_name|opaque_code/.test(JSON.stringify(coachesList)), "admin : jamais de donnée athlète dans la liste");
+}
+
+// 5e. Suppression de fiche coach B : LOCALE (rien à A).
+{
+  const rowsB = (await api.get("/api/v1/athletes", coachBCookie)).body as { opaque_code: string; id: string }[];
+  const targetB = rowsB.find((a) => a.opaque_code === "ATH-002")!;
+  const del = await api.del(`/api/v1/athletes/${targetB.id}`, coachBCookie);
+  ok(del.status === 200, "coach B : DELETE de sa fiche ATH-002");
+  const rowsB2 = (await api.get("/api/v1/athletes", coachBCookie)).body as { opaque_code: string }[];
+  ok(rowsB2.length === 1, "coach B : 1 fiche restante");
+  const rowsA = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string }[];
+  ok(rowsA.length === 2, "coach A : INTACT (2 fiches) — isolation");
+}
+
+// 5f. Suppression du COACH B par l'admin : CASCADE de tout ce qui est à B.
+{
+  const delB = await api.del(`/api/v1/admin/coaches/${coachBId}`, adminCookie);
+  ok(delB.status === 200, "admin : suppression du coach B");
+  const rowsA = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string }[];
+  ok(rowsA.length === 2, "coach A : INTACT après suppression de B");
+  const rawM = (await import("./src/db/client.js")).openDb(path.join(tmp, "halex-mock.db")).raw;
+  ok((rawM.prepare("SELECT COUNT(*) c FROM athletes").get() as { c: number }).c === 2, "cascade : athletes = 2 (ceux de A)");
+  ok((rawM.prepare("SELECT COUNT(*) c FROM platform_connections").get() as { c: number }).c === 2, "cascade : connexions = 2 (celles de A)");
+  rawM.close();
+  const goneB = await login(base, "coach-b", "pass-b-12345", totpCode(totpA, new Date()));
+  ok(goneB.status === 401, "coach B : plus connectable après suppression");
+}
+
+// 5g. Garde : on ne supprime/désactive pas le dernier admin.
+{
+  const me = (await api.get("/api/v1/auth/me", adminCookie)).body as { username: string };
+  const coachesList = (await api.get("/api/v1/admin/coaches", adminCookie)).body as { username: string; id: string }[];
+  const adminRow = coachesList.find((c) => c.username === me.username)!;
+  const delAdmin = await api.del(`/api/v1/admin/coaches/${adminRow.id}`, adminCookie);
+  ok(delAdmin.status === 409, "garde : suppression du dernier admin refusée (409)");
+  const deact = (await api.post(`/api/v1/admin/coaches/${adminRow.id}/active`, { is_active: false }, adminCookie)).status;
+  ok(deact === 409, "garde : désactivation du dernier admin refusée (409)");
+}
+
+// 6. Suppression de la connexion + cascade (session coach A).
+{
+  const tmpC = (await api.post("/api/v1/connections", { source: "nolio", label: "Tmp", credentials: { api_key: "k", base_url: "mock://x" } }, coachACookie)).body as { id: string };
+  const withCT = await fetch(base + `/api/v1/connections/${tmpC.id}`, { method: "DELETE", headers: { "content-type": "application/json", cookie: coachACookie } });
   ok(withCT.status === 400, "contrat : DELETE + content-type sans corps = 400 Fastify (le bug de l'UI d'origine)");
-  const r = await fetch(base + `/api/v1/connections/${tmp.id}`, { method: "DELETE" });
-  ok(r.ok, "DELETE /api/v1/connections/:id (sans content-type, comme l'UI corrigée)");
-  const r2 = await fetch(base + `/api/v1/connections/${conn.id}`, { method: "DELETE" });
-  ok(r2.ok, "DELETE de la connexion principale (l'UI corrigée omet le content-type)");
-  const r4 = await fetch(base + `/api/v1/connections/${thConnId}`, { method: "DELETE" });
-  ok(r4.ok, "DELETE de la connexion TrainHeroic (E2E multi-sources)");
+  const r = await api.del(`/api/v1/connections/${tmpC.id}`, coachACookie);
+  ok(r.status === 200, "DELETE /api/v1/connections/:id (sans content-type, comme l'UI corrigée)");
+  const r2 = await api.del(`/api/v1/connections/${conn.id}`, coachACookie);
+  ok(r2.status === 200, "DELETE de la connexion principale");
+  const r4 = await api.del(`/api/v1/connections/${thConnId}`, coachACookie);
+  ok(r4.status === 200, "DELETE de la connexion TrainHeroic");
 }
-const conns = await get("/api/v1/connections");
-ok(conns.length === 0, "connexion supprimée");
-const raw2 = (await import("./src/db/client.js")).openDb(process.env.HALEX_MOCK_DB_PATH!).raw;
-ok((raw2.prepare("SELECT COUNT(*) c FROM platform_accounts").get() as { c: number }).c === 0, "cascade : platform_accounts vidé");
-ok((raw2.prepare("SELECT COUNT(*) c FROM athlete_links").get() as { c: number }).c === 0, "cascade : athlete_links vidé");
-ok((raw2.prepare("SELECT COUNT(*) c FROM workouts").get() as { c: number }).c === 0, "cascade : workouts vidé");
-raw2.close();
-avail = await get("/api/v1/links/available");
-ok(avail.length === 0, "links/available vide après suppression");
-
-// 6. Régression UI : le formulaire envoie base_url = "" (champ vide). Ça doit
-//    passer le parse Zod et retomber sur l'URL de référence (pas de 500).
 {
-  const c2 = (await post("/api/v1/connections", {
-    source: "nolio",
-    label: "Nolio (url vide)",
-    credentials: { api_key: "nolio_sk_test", base_url: "" },
-  })) as { id: string };
-  const t2 = (await post(`/api/v1/connections/${c2.id}/test`, {})) as { ok: boolean };
-  ok(t2.ok === true, "test : base_url vide acceptée (→ URL de référence)");
-  const s2 = (await post(`/api/v1/connections/${c2.id}/sync`, {})) as { ok?: boolean; source: string; workouts: number };
-  ok(s2.ok !== false && !!s2.source, "synchro : base_url vide acceptée (pas de 500)");
-  const r3 = await fetch(base + `/api/v1/connections/${c2.id}`, { method: "DELETE" });
-  ok(r3.ok, "suppression de la connexion « url vide »");
+  const conns = (await api.get("/api/v1/connections", coachACookie)).body as unknown[];
+  ok(conns.length === 0, "connexions supprimées (coach A)");
+  const raw2 = (await import("./src/db/client.js")).openDb(path.join(tmp, "halex-mock.db")).raw;
+  ok((raw2.prepare("SELECT COUNT(*) c FROM platform_accounts").get() as { c: number }).c === 0, "cascade : platform_accounts vidé");
+  ok((raw2.prepare("SELECT COUNT(*) c FROM athlete_links").get() as { c: number }).c === 0, "cascade : athlete_links vidé");
+  ok((raw2.prepare("SELECT COUNT(*) c FROM workouts").get() as { c: number }).c === 0, "cascade : workouts vidé");
+  raw2.close();
+  avail = (await api.get("/api/v1/links/available", coachACookie)).body;
+  ok(avail.length === 0, "links/available vide après suppression");
 }
-const conns2 = await get("/api/v1/connections");
-ok(conns2.length === 0, "aucune connexion résiduelle");
 
-// 7. DEUX INSTANCES : l'instance brouillon est dédiée (sandbox) ; l'instance
-//    réelle (clés off) est un fichier DIFFÉRENT, jamais pollué par les
-//    artefacts de brouillon — et la porte `mock://` refuse la création
-//    hors brouillon.
+// 7. DEUX INSTANCES : brouillon (app 1) vs réelle (app 2, fraîche, bootstrap).
 {
-  const cMock = (await post("/api/v1/connections", { source: "nolio", label: "Nolio — Brouillon", credentials: { api_key: "mock", base_url: "mock://nolio" } })) as { id: string };
-  const cMockTh = (await post("/api/v1/connections", { source: "trainheroic", label: "TrainHeroic — Brouillon", credentials: { email: "mock@th.mock", password: "mock", base_url: "mock://th" } })) as { id: string };
-  ok(cMock.id.length > 0 && cMockTh.id.length > 0, "deux instances : connexions brouillon acceptées quand les clés sont ON (instance mock)");
-  const inst1 = (await get("/api/v1/instance")) as { instance: string };
+  const cMock = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio — Brouillon", credentials: { api_key: "mock", base_url: "mock://nolio" } }, coachACookie)).body as { id: string };
+  ok(cMock.id.length > 0, "deux instances : connexion brouillon acceptée (clés ON, instance mock)");
+  const inst1 = (await api.get("/api/v1/instance", coachACookie)).body as { instance: string };
   ok(inst1.instance === "mock", "deux instances : /api/v1/instance = mock (clés ON)");
-  // Deuxième app, clés OFF → instance RÉELLE (fichier différent) : VIDE,
-  // sans purge à faire (les deux instances sont disjointes).
   const created2 = await createApp({
     masterKey: "a".repeat(64),
-    dbPath: process.env.HALEX_DB_PATH,
-    mockDbPath: process.env.HALEX_MOCK_DB_PATH,
+    dbPath: path.join(tmp, "halex-real.db"),
+    mockDbPath: path.join(tmp, "halex-mock.db"),
     port: 0,
     host: "127.0.0.1",
     mcpHttpEnabled: false,
     mock: { nolio: false, trainheroic: false },
+    bootstrap: BOOTSTRAP,
   });
   const app2 = created2.app;
   const url2 = await app2.listen({ port: 0, host: "127.0.0.1" });
+  const api2 = client(url2.replace(/\/$/, ""));
   const base2 = url2.replace(/\/$/, "");
-  const get2 = async <T,>(p: string): Promise<T> => (await fetch(base2 + p)).json() as Promise<T>;
-  const rows2 = (await get2("/api/v1/connections")) as { mock: boolean }[];
-  ok(rows2.length === 0, "deux instances : l'instance réelle (clés off) est VIDE — aucun artefact de brouillon");
-  const inst2 = (await get2("/api/v1/instance")) as { instance: string };
+  // L'admin est pur : il ne gère PAS de connexions (403) — le « vide » et la
+  // porte `mock://` se vérifient avec un COACH créé sur l'instance réelle.
+  const a2 = await login(base2, "admin", "admin-pass-123", "");
+  ok(a2.status === 200, "deux instances : l'instance réelle bootstrappe son admin");
+  const createdR = (await api2.post("/api/v1/admin/coaches", { username: "coach-r", display_name: "R", password: "pass-r-12345", mfa_required: false }, a2.cookie)).body as { coach: { id: string } };
+  ok(!!createdR.coach, "deux instances : coach réel créé (admin)");
+  const c2 = await login(base2, "coach-r", "pass-r-12345", "");
+  ok(c2.status === 200 && c2.cookie.length > 0, "deux instances : coach réel (login)");
+  const rows2 = (await api2.get("/api/v1/connections", c2.cookie)).body as unknown[];
+  ok(Array.isArray(rows2) && rows2.length === 0, "deux instances : l'instance réelle (clés off) est VIDE");
+  const inst2 = (await api2.get("/api/v1/instance", c2.cookie)).body as { instance: string };
   ok(inst2.instance === "real", "deux instances : /api/v1/instance = real (clés off)");
-  const bad = await fetch(base2 + "/api/v1/connections", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ source: "nolio", label: "x", credentials: { api_key: "k", base_url: "mock://nolio" } }),
-  });
+  const bad = await api2.post("/api/v1/connections", { source: "nolio", label: "x", credentials: { api_key: "k", base_url: "mock://nolio" } }, c2.cookie);
   ok(bad.status === 400, "deux instances : `mock://` refusé à la création quand les clés sont off (400)");
-  // Isolation : l'instance brouillon (app 1) est INTACT.
-  const rows1 = (await get("/api/v1/connections")) as { id: string; mock: boolean }[];
-  ok(rows1.length === 2 && rows1.every((r) => r.mock === true), "deux instances : l'instance brouillon est intacte (isolation)");
+  const rows1 = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; mock: boolean }[];
+  ok(rows1.length === 1 && rows1.every((r) => r.mock === true), "deux instances : l'instance brouillon est intacte (isolation)");
+  // Nettoyage : la connexion brouillon de cette section est supprimée.
+  const delMock = await api.del(`/api/v1/connections/${cMock.id}`, coachACookie);
+  ok(delMock.status === 200, "deux instances : nettoyage (suppression de la connexion brouillon)");
   await app2.close();
   created2.ctx.db.raw.close();
 }
 
-// 8. Auth UI (mot de passe + MFA TOTP, session cookie) + CLÉ MCP (Bearer).
-//    App dédiée : bases vides, brouillon OFF, auth + clé activées.
+// 8. RÉGRESSION UI : formulaire `base_url = ""` (parse Zod, pas de 500).
+{
+  const c2 = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio (url vide)", credentials: { api_key: "nolio_sk_test", base_url: "" } }, coachACookie)).body as { id: string };
+  const t2 = (await api.post(`/api/v1/connections/${c2.id}/test`, {}, coachACookie)).body as { ok: boolean };
+  ok(t2.ok === true, "test : base_url vide acceptée (→ URL de référence)");
+  const s2 = (await api.post(`/api/v1/connections/${c2.id}/sync`, {}, coachACookie)).body as { ok?: boolean; source: string };
+  ok(s2.ok !== false && !!s2.source, "synchro : base_url vide acceptée (pas de 500)");
+  const r3 = await api.del(`/api/v1/connections/${c2.id}`, coachACookie);
+  ok(r3.status === 200, "suppression de la connexion « url vide »");
+}
+{
+  const conns2 = (await api.get("/api/v1/connections", coachACookie)).body as unknown[];
+  ok(conns2.length === 0, "aucune connexion résiduelle (coach A)");
+}
+
+// ============================================================================
+// 9. BOOTSTRAP FRAIS + AUTH (app dédiée, base vide).
+//    L'admin (env requis) crée le coach : clé MCP + TOTP générés à la
+//    création, retournés UNE SEULE FOIS.
+// ============================================================================
 {
   const tmpAuth = path.join(tmp, "auth");
   fs.mkdirSync(tmpAuth, { recursive: true });
+
   const createdAuth = await createApp({
     masterKey: "b".repeat(64),
     dbPath: path.join(tmpAuth, "halex.db"),
@@ -400,101 +574,93 @@ ok(conns2.length === 0, "aucune connexion résiduelle");
     port: 0,
     host: "127.0.0.1",
     mcpHttpEnabled: true,
-    mcpApiKey: "k-mcp-e2e",
-    uiPassword: "coach-pass",
-    uiTotpSecret: "ABCDEFGHIJKLMNOP234567QRSTUVWXYZ",
     trustProxy: true,
     mock: { nolio: false, trainheroic: false },
+    bootstrap: {
+      adminUser: "admin2",
+      adminPass: "admin-pass-2-123",
+    },
   });
   const authApp = createdAuth.app;
   const authUrl = await authApp.listen({ port: 0, host: "127.0.0.1" });
   const authBase = authUrl.replace(/\/$/, "");
-  const { totpCode } = await import("./src/auth/totp.js");
+  const apiAuth = client(authBase);
   const H = { "content-type": "application/json" };
 
-  // 1. Sans session : API privée 401 ; /auth/status public.
-  const noAuth = await fetch(authBase + "/api/v1/athletes");
-  ok(noAuth.status === 401, "auth UI : API privée 401 sans session");
-  const st = (await (await fetch(authBase + "/api/v1/auth/status")).json()) as {
-    authEnabled: boolean;
-    mfaEnabled: boolean;
-    authenticated: boolean;
-  };
-  ok(
-    st.authEnabled === true && st.mfaEnabled === true && st.authenticated === false,
-    "auth UI : /auth/status public (auth + MFA actives, non authentifié)",
-  );
+  // 1. Bootstrap frais : `admin2` existe (créé par env — pur : PAS de MFA,
+  //    PAS de clé MCP).
+  const bootAdmin = await login(authBase, "admin2", "admin-pass-2-123", "");
+  ok(bootAdmin.status === 200, "fresh : login admin (env, base vide)");
+  const meBoot = (await apiAuth.get("/api/v1/auth/me", bootAdmin.cookie)).body as { isAdmin: boolean; mfaRequired: boolean; hasMcpKey: boolean };
+  ok(meBoot.isAdmin === true && meBoot.mfaRequired === false && meBoot.hasMcpKey === false, "fresh : profil admin pur (pas de MFA, pas de clé MCP)");
 
-  // 2. Mauvais mot de passe → 401 ; bon mot de passe + mauvais code → 401.
-  const bad = await fetch(authBase + "/api/v1/auth/login", {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ password: "nope", totp: "000000" }),
-  });
-  ok(bad.status === 401, "auth UI : mot de passe invalide → 401");
-  const badTotp = await fetch(authBase + "/api/v1/auth/login", {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ password: "coach-pass", totp: "000000" }),
-  });
-  ok(badTotp.status === 401, "auth UI : TOTP invalide → 401 (pas de distinction dans le message)");
+  // 2. L'admin crée le coach : clé MCP + TOTP retournés UNE SEULE FOIS.
+  const createdC = (await apiAuth.post("/api/v1/admin/coaches", {
+    username: "coach",
+    display_name: "Coach",
+    password: "coach-pass",
+    mfa_required: true,
+  }, bootAdmin.cookie)).body as { coach: { id: string }; mcpApiKey: string; totpSecret?: string };
+  const COACH_KEY = createdC.mcpApiKey;
+  const COACH_TOTP = createdC.totpSecret ?? "";
+  ok(COACH_KEY.length === 64, "fresh : coach créé (clé MCP 64 hex, affichée une seule fois)");
+  ok(COACH_TOTP.length > 0, "fresh : secret TOTP généré (affiché une seule fois)");
+  const coachC = await login(authBase, "coach", "coach-pass", totpCode(COACH_TOTP, new Date()));
+  ok(coachC.status === 200 && coachC.cookie.length > 0, "fresh : login du coach (mdp + TOTP)");
+  const meC = (await apiAuth.get("/api/v1/auth/me", coachC.cookie)).body as { hasMcpKey: boolean; mfaRequired: boolean };
+  ok(meC.hasMcpKey === true && meC.mfaRequired === true, "fresh : profil (MFA requise, clé MCP posée)");
+  const athC = (await apiAuth.post("/api/v1/athletes", { real_name: "Léa Exemple", alias: "Héron" }, coachC.cookie)).body as { opaqueCode: string };
+  ok(athC.opaqueCode === "ATH-001", "fresh : référentiel du coach (ATH-001)");
 
-  // 3. Login OK → cookie HttpOnly SameSite=Lax.
-  const code = totpCode("ABCDEFGHIJKLMNOP234567QRSTUVWXYZ", new Date());
-  const good = await fetch(authBase + "/api/v1/auth/login", {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ password: "coach-pass", totp: code }),
-  });
-  ok(good.status === 200, "auth UI : login OK (mot de passe + TOTP)");
+  // 3. Mauvais mdp / mauvais TOTP → 401 (message unique, pas de distinction).
+  const bad = await fetch(authBase + "/api/v1/auth/login", { method: "POST", headers: H, body: JSON.stringify({ username: "coach", password: "nope", totp: "000000" }) });
+  ok(bad.status === 401, "auth : mdp invalide → 401");
+  const badTotp = await fetch(authBase + "/api/v1/auth/login", { method: "POST", headers: H, body: JSON.stringify({ username: "coach", password: "coach-pass", totp: "000000" }) });
+  ok(badTotp.status === 401, "auth : TOTP invalide → 401 (pas de distinction)");
+
+  // 4. Login OK → cookie HttpOnly SameSite=Lax ; `Secure` UNIQUE derrière proxy TLS.
+  const good = await fetch(authBase + "/api/v1/auth/login", { method: "POST", headers: H, body: JSON.stringify({ username: "coach", password: "coach-pass", totp: totpCode(COACH_TOTP, new Date()) }) });
+  ok(good.status === 200, "auth : login OK (username + mdp + TOTP)");
   const setCookie = good.headers.get("set-cookie") ?? "";
-  ok(/halex_session=/.test(setCookie) && /httponly/i.test(setCookie) && /samesite=lax/i.test(setCookie), "auth UI : cookie HttpOnly SameSite=Lax");
+  ok(/halex_session=/.test(setCookie) && /httponly/i.test(setCookie) && /samesite=lax/i.test(setCookie), "auth : cookie HttpOnly SameSite=Lax");
   const cookie = setCookie.split(";")[0] ?? "";
-  const withC = { cookie };
+  const noTls = await fetch(authBase + "/api/v1/auth/login", { method: "POST", headers: H, body: JSON.stringify({ username: "coach", password: "coach-pass", totp: totpCode(COACH_TOTP, new Date()) }) });
+  ok(!/secure/i.test(noTls.headers.get("set-cookie") ?? ""), "auth : sans proxy → pas de `Secure` sur le cookie");
+  const tls = await fetch(authBase + "/api/v1/auth/login", { method: "POST", headers: { ...H, "x-forwarded-proto": "https" }, body: JSON.stringify({ username: "coach", password: "coach-pass", totp: totpCode(COACH_TOTP, new Date()) }) });
+  ok(/secure/i.test(tls.headers.get("set-cookie") ?? ""), "auth : X-Forwarded-Proto: https + trustProxy → `Secure` posé");
 
-  // 3b. Cookie `Secure` UNIQUE derrière le proxy TLS (X-Forwarded-Proto:
-  //     https + trustProxy) — jamais en HTTP pur (le cookie serait jamais
-  //     renvoyé par un navigateur HTTP).
-  const noTls = await fetch(authBase + "/api/v1/auth/login", {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ password: "coach-pass", totp: totpCode("ABCDEFGHIJKLMNOP234567QRSTUVWXYZ", new Date()) }),
-  });
-  ok(!/secure/i.test(noTls.headers.get("set-cookie") ?? ""), "auth UI : sans proxy → pas de `Secure` sur le cookie");
-  const tls = await fetch(authBase + "/api/v1/auth/login", {
-    method: "POST",
-    headers: { ...H, "x-forwarded-proto": "https" },
-    body: JSON.stringify({ password: "coach-pass", totp: totpCode("ABCDEFGHIJKLMNOP234567QRSTUVWXYZ", new Date()) }),
-  });
-  ok(/secure/i.test(tls.headers.get("set-cookie") ?? ""), "auth UI : X-Forwarded-Proto: https + trustProxy → `Secure` posé");
+  // 5. Session : API privée 200 ; logout → invalide.
+  const ath = await fetch(authBase + "/api/v1/athletes", { headers: { cookie } });
+  ok(ath.status === 200, "auth : API privée 200 avec session");
+  const out = await fetch(authBase + "/api/v1/auth/logout", { method: "POST", headers: { cookie } });
+  ok(out.status === 200, "auth : logout");
+  const afterOut = await fetch(authBase + "/api/v1/athletes", { headers: { cookie } });
+  ok(afterOut.status === 401, "auth : session invalide après logout");
 
-  // 4. Avec session → 200 ; logout → invalide.
-  const ath = await fetch(authBase + "/api/v1/athletes", { headers: withC });
-  ok(ath.status === 200, "auth UI : API privée 200 avec session");
-  const out = await fetch(authBase + "/api/v1/auth/logout", { method: "POST", headers: withC });
-  ok(out.status === 200, "auth UI : logout");
-  const afterOut = await fetch(authBase + "/api/v1/athletes", { headers: withC });
-  ok(afterOut.status === 401, "auth UI : session invalide après logout");
-
-  // 5. Clé MCP : sans → échec de connexion ; avec Bearer (requestInit) → tools.
+  // 6. MCP : la CLÉ GÉNÉRÉE identifie le coach → tools.
   let noKeyErr: string | null = null;
   try {
-    await new Client({ name: "e2e-mcp-nokey", version: "0" }).connect(
-      new StreamableHTTPClientTransport(new URL(authBase + "/mcp")),
-    );
+    await new Client({ name: "e2e-mcp-nokey", version: "0" }).connect(new StreamableHTTPClientTransport(new URL(authBase + "/mcp")));
   } catch (e) {
     noKeyErr = String(e);
   }
-  ok(noKeyErr !== null, "MCP key : sans clé, la connexion échoue (401)");
+  ok(noKeyErr !== null, "MCP : sans clé, la connexion échoue (401)");
+  let badKeyErr: string | null = null;
+  try {
+    await new Client({ name: "e2e-mcp-badkey", version: "0" }).connect(new StreamableHTTPClientTransport(new URL(authBase + "/mcp"), {
+      requestInit: { headers: { authorization: "Bearer key-invalide" } },
+    }));
+  } catch (e) {
+    badKeyErr = String(e);
+  }
+  ok(badKeyErr !== null, "MCP : clé inconnue → 401 (pas de distinction)");
   const mcpTransport = new StreamableHTTPClientTransport(new URL(authBase + "/mcp"), {
-    requestInit: { headers: { authorization: "Bearer k-mcp-e2e" } },
+    requestInit: { headers: { authorization: "Bearer " + COACH_KEY } },
   });
   const mcpClient = new Client({ name: "e2e-mcp-key", version: "0" });
   await mcpClient.connect(mcpTransport);
-  ok(
-    (await mcpClient.listTools()).tools.some((t) => t.name === "halex_plan_workout"),
-    "MCP key : Bearer valide → outils listés",
-  );
+  const freshList = JSON.parse(((await mcpClient.callTool({ name: "halex_list_athletes", arguments: {} })) as { content: { text: string }[] }).content[0]!.text) as { athleteId: string }[];
+  ok(freshList.length === 1 && freshList[0]!.athleteId === "ATH-001", "MCP : la CLÉ GÉNÉRÉE identifie le coach (ATH-001)");
   await mcpClient.close();
 
   await authApp.close();

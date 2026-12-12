@@ -1,7 +1,8 @@
 # Architecture Technique — HALex
 
 ## 1. Vision & Positionnement
-**HALex** est une application locale / auto-hébergée conçue comme un **sas de confidentialité et d'agrégation multi-plateformes** pour coach sportif :
+**HALex** est une application locale / auto-hébergée conçue comme un **sas de confidentialité et d'agrégation multi-plateformes** pour coach sportif. **Multi-coach (tenancy)** : un déploiement héberge plusieurs coachs **entièrement isolés** (chacun porte son référentiel `ATH-XXX`, ses connexions Nolio/TrainHeroic, ses politiques, SA clé MCP Bearer, SON OTP TOTP) — gérés par un **admin pur** qui ne voit que les comptes et des compteurs (jamais les données). L'isolation est **structurelle** (colonne `coach_id` + FK CASCADE, instances pare-feu/planification/passthrough **construites** par `coach_id`) : pas de « filtre oublié » possible.
+
 1. **Zéro changement pour les athlètes :** ils continuent d'utiliser leurs plateformes habituelles (**Nolio**, **TrainHeroic**, et d'autres sources à venir).
 2. **Unification des comptes sous pseudonyme :** dans l'interface privée HALex, le coach relie les comptes externes d'un athlète sous un identifiant opaque (`ATH-042`) et un pseudo (*Faucon*).
 3. **Pare-feu de confidentialité :** les données personnelles identifiantes (PII), traces GPS et secrets API sont bloqués structurellement. Les champs sensibles (commentaires libres, poids, santé/biométrie) sont **masqués par défaut** et déblocables champ par champ par le coach avec avertissement explicite.
@@ -51,6 +52,13 @@
 └───────────────────────────────────────────────────────────────────┘
 ```
 
+**Multi-coach :** le pare-feu est **par coach** — `PrivacyFilter`,
+`Planner` et `PassthroughGateway` sont **construits pour un `coach_id`**
+(session UI, ou la clé MCP Bearer qui IDENTIFIE le coach en HTTP, ou
+`HALEX_MCP_COACH` en STDIO). La clé Bearer du coach A ne voit que les
+`ATH-XXX` de A ; le compte propre (self) de B est LA connexion de B.
+L'admin pur ne possède aucune instance : il gère les comptes.
+
 ---
 
 ## 3. Stack Technique
@@ -77,16 +85,25 @@ halex/
 │       └── mcp.md                   # Serveur MCP & API anonymisée (Zone 2)
 ├── src/
 │   ├── index.ts                      # Point d'entrée principal (App Web/API + MCP HTTP optionnel)
-│   ├── app.ts                        # Assemblage Fastify : UI statique + API privées + /mcp
-│   ├── planner.ts                    # Planification : résolution opaque→comptes liés (écriture, Zone 1)
+│   ├── app.ts                        # Assemblage Fastify : UI statique + API privées scopées + /mcp
+│   ├── coaches.ts                    # CoachService : comptes, login, clé MCP (SHA-256), OTP, garde
+│   ├── planner.ts                    # Planification : résolution opaque→comptes liés (écriture, Zone 1, scopée)
+│   ├── passthrough.ts                # Gateway passthrough natif : cible imposée + réponse épurée (scopée)
 │   ├── mcp-stdio.ts                  # Point d'entrée dédié MCP STDIO (stdout strictement JSON-RPC)
-│   ├── config.ts                     # Chargement & validation Zod (.env, HALEX_MASTER_KEY)
+│   ├── config.ts                     # Chargement & validation Zod (.env, HALEX_MASTER_KEY, bootstrap)
 │   ├── config-loader.ts              # Accès paresseux au config partagé
+│   ├── mock-reset.ts                 # Ré-initialisation de l'instance brouillon
+│   ├── auth/
+│   │   ├── password.ts               # scrypt natif (`saltHex:hashHex`)
+│   │   ├── totp.ts                   # TOTP RFC 6238 (génération/vérif, fenêtre ±1)
+│   │   ├── session.ts                # Sessions UI en mémoire (12 h glissantes) — porte {coachId, isAdmin}
+│   │   └── cookies.ts                # Cookie `halex_session` (parse/serialize)
 │   ├── crypto/
-│   │   └── vault.ts                  # Chiffrement/déchiffrement AES-256-GCM des credentials
+│   │   └── vault.ts                  # Chiffrement/déchiffrement AES-256-GCM (credentials + secrets TOTP)
 │   ├── db/
-│   │   ├── schema.ts                 # Schéma Drizzle SQLite
-│   │   └── client.ts                 # Ouverture SQLite + création idempotente des tables
+│   │   ├── schema.ts                 # Schéma Drizzle SQLite (coaches + tenancy `coach_id`)
+│   │   ├── client.ts                 # Ouverture SQLite + création idempotente des tables
+│   │   └── migrate.ts                # Bootstrap 1er admin (pur) — version fraîche, PAS de migration
 │   ├── connectors/
 │   │   ├── contract.ts               # Interface PlatformConnector + FieldManifest déclaratif
 │   │   ├── registry.ts               # Registre extensible des connecteurs disponibles
@@ -97,26 +114,34 @@ halex/
 │   ├── sync/
 │   │   └── orchestrator.ts           # Synchronisation manuelle / planifiée vers SQLite
 │   ├── privacy/
-│   │   ├── policy-service.ts         # Règles globales et par athlète + audit des confirmations
-│   │   └── filter.ts                 # Pare-feu : pseudonymisation + allowlist avant Zone 2
+│   │   ├── policy-service.ts         # Règles par coach (global + surcharge athlète) + audit + graine par coach
+│   │   ├── filter.ts                 # Pare-feu : pseudonymisation + allowlist avant Zone 2 (scopée par coach)
+│   │   └── scrub.ts                  # Épureur JSON récursif du passthrough (PII/GPS/secrets/opaque)
 │   ├── mcp/
-│   │   ├── server.ts                 # Définition des outils MCP (lecture + planification documentée)
+│   │   ├── server.ts                 # Définition des outils MCP (lecture + 2 écritures documentées)
 │   │   ├── format.ts                 # Réponses MCP (texte JSON / erreurs)
 │   │   └── tools/
 │   │       ├── athletes.ts            # halex_list_athletes
 │   │       ├── workouts.ts            # halex_get_workouts (par source, summaryOnly)
 │   │       ├── metrics.ts             # halex_get_metrics + halex_get_privacy_manifest
-│   │       └── plans.ts               # halex_plan_workout (seule écriture, exception documentée)
+│   │       ├── plans.ts               # halex_plan_workout (planification ciblée)
+│   │       └── platform.ts            # halex_platform_call (passthrough natif)
 │   └── web/
 │       └── ui/                       # Application Coach (React + Vite + Tailwind)
+│                                       #   Login + Connexions + Athlètes + Privacy + Ma sécurité + Admin
 ├── tests/
 │   ├── vault.test.ts                 # AES-256-GCM : roundtrip, IV, refus clé erronée
-│   ├── privacy-filter.test.ts        # Tests stricts anti-fuite PII / GPS / champs masqués
+│   ├── privacy-filter.test.ts        # Tests stricts anti-fuite PII / GPS / champs masqués (par coach)
+│   ├── scrub.test.ts                 # Épureur passthrough : PII/GPS/secrets/opaque
+│   ├── session.test.ts               # Sessions UI : {coachId, isAdmin}, expiration glissante
+│   ├── totp.test.ts                  # TOTP : codes, fenêtre, secrets
 │   ├── connectors.test.ts            # Tests de normalisation par connecteur
 │   ├── sync.test.ts                  # Pipeline synchro complet (mock) + idempotence
 │   ├── mock-state.test.ts            # État brouillon : gérable, éphémère, clé par source
+│   ├── mock-reset.test.ts            # Ré-initialisation de l'instance brouillon
 │   └── nolio-v2.test.ts              # Intégration API v2 réelle (émulation HTTP locale 127.0.0.1)
-├── e2e-e2e.ts                        # E2E bout-en-bout (mock) : UI, liaison, MCP plan, cascade suppression
+├── e2e-e2e.ts                        # E2E bout-en-bout (mock) : bootstrap, multi-coach, isolation, MCP, bootstrap frais + auth
+├── Dockerfile / docker-compose.yml / Caddyfile   # Déploiement NAS (Caddy TLS Let's Encrypt, volume /data)
 ├── .env.example
 ├── package.json
 └── tsconfig.json
@@ -149,19 +174,25 @@ halex/
   affiche une bande « instance brouillon » et marque les connexions
   BROUILLON / OFFICIELLE.
 - `HALEX_LOG_LEVEL` : Niveau de journalisation Fastify (`info`, `error`, `silent`…).
-- `HALEX_UI_PASSWORD` (**optionnel**) : mot de passe coach — présente,
-  toute l'API privée `/api/v1/*` exige une session (cookie HttpOnly,
-  12 h glissantes, en mémoire). Absente = auth désactivée (développement
-  127.0.0.1 pur).
-- `HALEX_UI_TOTP_SECRET` (**optionnel**) : secret MFA (base32, RFC 6238) —
-  présent, le login exige mot de passe **et** code TOTP 6 chiffres.
-  Générateur : `npm run totp:gen` ; compatible n'importe quelle appli
-  d'authentification (URI `otpauth://totp/HALEX?secret=…&digits=6&period=30&algorithm=SHA1`).
-- `HALEX_MCP_API_KEY` (**optionnel**) : clé Bearer du MCP Streamable HTTP
-  (`/mcp`) — présente, `Authorization: Bearer <clé>` exigé (compatible
-  Claude Desktop `headers` / Claude Code `--header`). Sans effet sur le
-  MCP STDIO. Absente = `/mcp` accessible à toute la LAN (avertissement au
-  démarrage).
+- **Bootstrap multi-coach (1er lancement UNIQUEMENT) :** l'auth est
+  **toujours active** (il y a toujours au moins un admin) ; l'UI exige
+  username + mot de passe + code TOTP (le champ TOTP est toujours saisi,
+  ignoré si le compte n'a pas de MFA — pas de fuite « qui a MFA »).
+  - `HALEX_ADMIN_USERNAME` + `HALEX_ADMIN_PASSWORD` : le 1er **admin**
+    (pur — gère les coachs, **aucune** donnée à lui). **Requis** au 1er
+    lancement (base vide) — sinon **refus de démarrage** (pas de mode dev).
+    Après le 1er lancement, les comptes vivent dans la base : ces env ne
+    sont PLUS lus (supprimables du `.env`).
+  - **Nouveaux coachs** : créés par l'admin (UI « Administration ») —
+    mot de passe posé par l'admin, secret TOTP + clé MCP **générés** et
+    affichés UNE SEULE FOIS (jamais re-chargeables) — full version
+    fraîche, PAS de migration legacy / « héritier ».
+- `HALEX_MCP_COACH` (**optionnel**) : username du coach que le processus
+  **MCP STDIO** représente : posée ⇒ ce coach (refus s'il est
+  introuvable/désactivé) ; absente + exactement **1** coach actif ⇒
+  sélection implicite ; absente + **plusieurs** coachs actifs ⇒ **refus de
+  démarrage** (message clair). Sans effet sur le MCP HTTP (la clé Bearer y
+  identifie le coach).
 - `HALEX_TRUST_PROXY` : `true` quand Caddy (reverse proxy TLS) est devant
   l'app — `req.ip` lit `X-Forwarded-For` (le rate-limiter du login voit le
   vrai client) et le cookie de session gagne le drapeau `Secure` derrière
@@ -191,8 +222,12 @@ halex/
   transparente (dossier dans le projet) : chown du dossier au uid de
   l'user `node` de l'image (1000) **avant** le 1er lancement
   (`docker run --rm -v ./data:/d alpine chown -R 1000:1000 /d`).
-* **Secrets** : `HALEX_MASTER_KEY` + clés de brouillon viennent du `.env`
-  de l'hôte via `env_file` (JAMAIS dans l'image — cf `.dockerignore`).
+* **Secrets** : `HALEX_MASTER_KEY` + clés de brouillon + **env de
+  bootstrap** (`HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD`)
+  viennent du `.env` de l'hôte via `env_file` (JAMAIS dans l'image — cf
+  `.dockerignore`). Le 1er lancement **refuse de démarrer** sans
+  `HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD` ; après, les comptes
+  vivent dans la base (ces env ne sont plus lus).
   `HALEX_HOST=0.0.0.0` est imposé par le compose (le défaut code est
   `127.0.0.1`).
 * **Entrée publique & TLS** (`Caddyfile`, service `caddy` du compose) :
@@ -214,7 +249,10 @@ halex/
   `HALEX_MCP_HTTP_ENABLED=true`). Le MCP **STDIO** ne vit pas dans ce
   container : il est lancé par l'agent (ex. Hermes) avec le MÊME `.env` et
   accès au MÊME `data` (volume partagé s'il tourne aussi sur le NAS) — il
-  opère donc sur la MÊME instance que l'app web (même sélecteur).
+  opère donc sur la MÊME instance que l'app web (même sélecteur) et
+  **représente UN coach** : `HALEX_MCP_COACH=<username>` (absente +
+  exactement 1 coach actif ⇒ implicite ; absente + plusieurs ⇒ refus de
+  démarrage).
 * **Brouillon dans le container** : `docker compose exec halex npm run mock:reset`
   ré-initialise l'instance brouillon (fichier supprimé ; base vide +
   fixtures re-semés au redémarrage) — l'instance réelle n'est jamais touchée.

@@ -5,19 +5,34 @@ import { registry } from "../connectors/registry.js";
 import { HARD_BLOCKED_ALWAYS } from "../connectors/contract.js";
 
 /**
- * Registre de gouvernance champ par champ.
+ * Graine la politique globale d'un coach à partir des manifestes
+ * (y compris les `hard_blocked`, jamais exposables) — IDEMPOTENT et
+ * NON DESTRUCTIF : seules les lignes MANQUANTES sont créées ; l'état du
+ * coach (ses toggles) est jamais réinitialisé.
  *
- * - `scope = 'global'` : politique globale (défauts issus des manifestes).
- * - `scope = 'athlete'` : surcharge par athlète (prioritaire).
- *
- * Confidentialité par défaut (protection des données de santé/identité —
- * Loi 25 (Québec), RGPD, HIPAA, … sont des exemples de lois qui convergent
- * vers le même objectif) : tout champ `sensitive_hidden_by_default` est
- * créé à `is_exposed = 0` ; le passer à 1 exige un horodatage de
- * confirmation (la modale d'avertissement UI).
- * Les `hard_blocked` sont structurellement inexportables : même une ligne
- * `is_exposed = 1` ne peut jamais les faire franchir le filtre.
+ * Appelé à la création d'un coach (API admin) : la politique globale de
+ * CE coach part « standard exposés, sensibles masqués par défaut » —
+ * jamais de fuite par omission.
  */
+export function seedCoachGlobalDefaults(raw: import("better-sqlite3").Database, coachId: string): void {
+  for (const c of registry.list()) {
+    for (const field of [...HARD_BLOCKED_ALWAYS, ...c.fieldManifest]) {
+      const existing = raw
+        .prepare(
+          `SELECT 1 FROM field_exposure_policies
+           WHERE coach_id = ? AND scope = 'global' AND source = ? AND field_key = ?`,
+        )
+        .get(coachId, c.id, field.key);
+      if (existing) continue;
+      raw
+        .prepare(
+          `INSERT INTO field_exposure_policies (id, coach_id, scope, athlete_id, source, field_key, is_exposed, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(randomUUID(), coachId, "global", null, c.id, field.key, field.classification === "standard" ? 1 : 0, Date.now());
+    }
+  }
+}
 
 export interface FieldState {
   source: string;
@@ -40,25 +55,38 @@ interface PolicyRow {
   scope: string;
 }
 
+/**
+ * Registre de gouvernance champ par champ — SCOPÉ PAR COACH.
+ *
+ * - `scope = 'global'` : la politique globale DE CE COACH (ses athlètes).
+ * - `scope = 'athlete'` : surcharge par athlète (prioritaire).
+ *
+ * Confidentialité par défaut (protection des données de santé/identité —
+ * Loi 25 (Québec), RGPD, HIPAA, … sont des exemples de lois qui convergent
+ * vers le même objectif) : tout champ `sensitive_hidden_by_default` est
+ * créé à `is_exposed = 0` ; le passer à 1 exige un horodatage de
+ * confirmation (la modale d'avertissement UI).
+ * Les `hard_blocked` sont structurellement inexportables : même une ligne
+ * `is_exposed = 1` ne peut jamais les faire franchir le filtre.
+ *
+ * MULTI-COACH : chaque `coach` a SA politique (les `scope='global'` sont
+ * par-coach). Un `PolicyService` est CONSTRUIT pour UN `coachId` — il ne
+ * voit que les lignes de ce coach.
+ */
 export class PolicyService {
-  constructor(private readonly db: Db) {}
+  constructor(
+    private readonly db: Db,
+    private readonly coachId: string,
+  ) {}
 
   /** Tous les champs connus : manifestes des connecteurs + blocs structurels. */
   private allFieldDefs(): FieldManifestEntry[] {
     return [...HARD_BLOCKED_ALWAYS, ...registry.list().flatMap((c) => c.fieldManifest)];
   }
 
-  /**
-   * Graine la politique globale à partir des manifestes des connecteurs
-   * (y compris les champs `hard_blocked`, jamais exposables).
-   * Idempotent : ne crée que les lignes manquantes.
-   */
+  /** Graine la politique globale DE CE COACH (idempotent, non destructif). */
   seedGlobalDefaults(): void {
-    for (const c of registry.list()) {
-      for (const field of [...HARD_BLOCKED_ALWAYS, ...c.fieldManifest]) {
-        this.upsertPolicy("global", null, c.id, field.key, field.classification === "standard" ? 1 : 0);
-      }
-    }
+    seedCoachGlobalDefaults(this.db.raw, this.coachId);
   }
 
   private upsertPolicy(scope: "global" | "athlete", athleteId: string | null, source: string, fieldKey: string, isExposed: 0 | 1): void {
@@ -71,9 +99,9 @@ export class PolicyService {
     const existing = raw
       .prepare(
         `SELECT id FROM field_exposure_policies
-         WHERE scope = ? AND source = ? AND field_key = ? AND athlete_id IS ?`,
+         WHERE coach_id = ? AND scope = ? AND source = ? AND field_key = ? AND athlete_id IS ?`,
       )
-      .get(scope, source, fieldKey, athleteId) as { id: string } | undefined;
+      .get(this.coachId, scope, source, fieldKey, athleteId) as { id: string } | undefined;
     if (existing) {
       raw
         .prepare("UPDATE field_exposure_policies SET is_exposed = ?, updated_at = ? WHERE id = ?")
@@ -81,10 +109,19 @@ export class PolicyService {
     } else {
       raw
         .prepare(
-          `INSERT INTO field_exposure_policies (id, scope, athlete_id, source, field_key, is_exposed, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO field_exposure_policies (id, coach_id, scope, athlete_id, source, field_key, is_exposed, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(randomUUID(), scope, scope === "athlete" ? athleteId : null, source, fieldKey, isExposed, Date.now());
+        .run(
+          randomUUID(),
+          this.coachId,
+          scope,
+          scope === "athlete" ? athleteId : null,
+          source,
+          fieldKey,
+          isExposed,
+          Date.now(),
+        );
     }
   }
 
@@ -123,14 +160,15 @@ export class PolicyService {
       this.db.raw
         .prepare(
           `UPDATE field_exposure_policies SET acknowledged_at = ?
-           WHERE scope = ? AND source = ? AND field_key = ? AND athlete_id IS ?`,
+           WHERE coach_id = ? AND scope = ? AND source = ? AND field_key = ? AND athlete_id IS ?`,
         )
-        .run(Date.now(), input.scope, input.source, input.fieldKey, input.scope === "athlete" ? input.athleteId : null);
+        .run(Date.now(), this.coachId, input.scope, input.source, input.fieldKey, input.scope === "athlete" ? input.athleteId : null);
     }
   }
 
   /**
-   * État effectif d'un champ : la surcharge athlète l'emporte sur le global.
+   * État effectif d'un champ : la surcharge athlète l'emporte sur le global
+   * (les DEUX dans ce coach).
    */
   effectiveState(athleteId: string | null, source: string, fieldKey: string): FieldState {
     let row: { is_exposed: 0 | 1; scope: string } | undefined;
@@ -138,17 +176,17 @@ export class PolicyService {
       row = this.db.raw
         .prepare(
           `SELECT is_exposed, scope FROM field_exposure_policies
-           WHERE scope = 'athlete' AND athlete_id = ? AND source = ? AND field_key = ?`,
+           WHERE coach_id = ? AND scope = 'athlete' AND athlete_id = ? AND source = ? AND field_key = ?`,
         )
-        .get(athleteId, source, fieldKey) as { is_exposed: 0 | 1; scope: string } | undefined;
+        .get(this.coachId, athleteId, source, fieldKey) as { is_exposed: 0 | 1; scope: string } | undefined;
     }
     if (!row) {
       row = this.db.raw
         .prepare(
           `SELECT is_exposed, scope FROM field_exposure_policies
-           WHERE scope = 'global' AND source = ? AND field_key = ?`,
+           WHERE coach_id = ? AND scope = 'global' AND source = ? AND field_key = ?`,
         )
-        .get(source, fieldKey) as { is_exposed: 0 | 1; scope: string } | undefined;
+        .get(this.coachId, source, fieldKey) as { is_exposed: 0 | 1; scope: string } | undefined;
     }
     const field = this.allFieldDefs().find((f) => f.key === fieldKey);
     return {
@@ -174,14 +212,13 @@ export class PolicyService {
     return this.effectiveState(athleteId, source, fieldKey).isExposed;
   }
 
-  /** Vue complète pour l'UI Coach : global ou surcharge athlète. */
+  /** Vue complète pour l'UI Coach : global (de ce coach) ou surcharge athlète. */
   listForView(input: { scope: "global" | "athlete"; athleteId?: string }): FieldState[] {
     if (input.scope === "athlete") {
       if (!input.athleteId) throw new Error("athleteId requis pour un scope athlète.");
       // Vue par athlète = état EFFECTIF de TOUS les champs de toutes les
       // sources : la surcharge athlète l'emporte s'il y en a une, sinon le
-      // défaut global s'affiche (le coach voit l'intégralité des réglages et
-      // peut les ajuster sans partir d'une liste vide).
+      // défaut global (de ce coach) s'affiche.
       const out: FieldState[] = [];
       for (const source of registry.list().map((c) => c.id)) {
         for (const f of this.fieldsForSource(source)) {
@@ -191,11 +228,13 @@ export class PolicyService {
       return out;
     }
     const rows = this.db.raw
-      .prepare(`SELECT source, field_key, is_exposed, scope
-                FROM field_exposure_policies
-                WHERE scope = 'global'
-                ORDER BY source, field_key`)
-      .all() as PolicyRow[];
+      .prepare(
+        `SELECT source, field_key, is_exposed, scope
+         FROM field_exposure_policies
+         WHERE coach_id = ? AND scope = 'global'
+         ORDER BY source, field_key`,
+      )
+      .all(this.coachId) as PolicyRow[];
     return rows.map((r) => this.toFieldState(r));
   }
 

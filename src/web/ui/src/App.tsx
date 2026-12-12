@@ -1,22 +1,31 @@
 import { useEffect, useState } from "react";
-import { api } from "./api.js";
+import { api, type Me } from "./api.js";
 import { Connections } from "./views/Connections.js";
 import { Athletes } from "./views/Athletes.js";
 import { Privacy } from "./views/Privacy.js";
+import { Security } from "./views/Security.js";
+import { Admin } from "./views/Admin.js";
 import { Login } from "./Login.js";
 
-type View = "connections" | "athletes" | "privacy";
+type View = "connections" | "athletes" | "privacy" | "security" | "admin";
 
 type AuthState =
   | { status: "checking" }
-  | { status: "off" }
-  | { status: "login"; mfa: boolean }
-  | { status: "ok" };
+  | { status: "login" }
+  | { status: "ok"; me: Me };
 
-const NAV: { id: View; index: string; label: string }[] = [
+// Nav PAR RÔLE : l'admin est pur — il ne voit que « Ma sécurité » +
+// « Administration » (les écrans coach ne le concernent pas ; côté
+// serveur, les routes coach lui sont refusées en 403).
+const NAV_COACH: { id: View; index: string; label: string }[] = [
   { id: "connections", index: "01", label: "Connexions plateformes" },
   { id: "athletes", index: "02", label: "Référentiel des athlètes" },
   { id: "privacy", index: "03", label: "Gouvernance & confidentialité" },
+  { id: "security", index: "04", label: "Ma sécurité" },
+];
+const NAV_ADMIN: { id: View; index: string; label: string }[] = [
+  { id: "security", index: "04", label: "Ma sécurité" },
+  { id: "admin", index: "05", label: "Administration" },
 ];
 
 export default function App() {
@@ -24,19 +33,22 @@ export default function App() {
   const [mockInstance, setMockInstance] = useState(false);
   const [auth, setAuth] = useState<AuthState>({ status: "checking" });
 
-  // Porte d'auth : l'AUTORITÉ est le serveur (`HALEX_UI_PASSWORD` posée ⇒
-  // session cookie exigée sur /api/v1/*). Pas de secret côté client : un
-  // statut public décide ce qu'on affiche.
+  // Porte d'auth : l'AUTORITÉ est le serveur (il y a toujours au moins un
+  // admin : l'auth est TOUJOURS active). Le profil de session (role admin,
+  // MFA, clé MCP) vient de /api/v1/auth/me APRÈS login.
   useEffect(() => {
     // Relatif : l'app est « à la racine » derrière Caddy (cf. Caddyfile).
     fetch("api/v1/auth/status")
-      .then((r) => r.json() as Promise<{ authEnabled: boolean; mfaEnabled: boolean; authenticated: boolean }>)
+      .then((r) => r.json() as Promise<{ authenticated: boolean }>)
       .then((s) => {
-        if (!s.authEnabled) setAuth({ status: "off" });
-        else if (s.authenticated) setAuth({ status: "ok" });
-        else setAuth({ status: "login", mfa: s.mfaEnabled });
+        if (!s.authenticated) setAuth({ status: "login" });
+        else
+          api
+            .me()
+            .then((me) => setAuth({ status: "ok", me }))
+            .catch(() => setAuth({ status: "login" }));
       })
-      .catch(() => setAuth({ status: "off" }));
+      .catch(() => setAuth({ status: "login" }));
   }, []);
 
   // Instance courante : au moins une clé brouillon ON ⇒ toute la session
@@ -61,8 +73,23 @@ export default function App() {
     );
   }
   if (auth.status === "login") {
-    return <Login mfa={auth.mfa} onOk={() => setAuth({ status: "ok" })} />;
+    return (
+      <Login
+        onOk={() =>
+          api
+            .me()
+            .then((me) => setAuth({ status: "ok", me }))
+            .catch(() => setAuth({ status: "login" }))
+        }
+      />
+    );
   }
+
+  const me = auth.me;
+  const nav = me.isAdmin ? NAV_ADMIN : NAV_COACH;
+  // Garde : un état de vue obsolète (ex. re-login en tant qu'admin) retombe
+  // sur la 1re vue autorisée — jamais un écran hors nav.
+  const effectiveView: View = nav.some((n) => n.id === view) ? view : nav[0]!.id;
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -76,26 +103,35 @@ export default function App() {
               HAL<span className="text-signal">ex</span>
             </h1>
           </div>
-          <div className="hidden md:block text-right">
+          <div className="text-right">
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
-              Protégé les données des athlètes
+              {me.isAdmin ? "Provisionne les coachs" : "Protégé les données des athlètes"}
             </p>
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-dim mt-1">
-              Favoriser la confiance
+              Connecté : {me.username}
+              {me.isAdmin ? " · administration" : ""}
             </p>
+            <button
+              onClick={() => {
+                void api.logout().then(() => window.location.reload());
+              }}
+              className="mt-2 px-3 py-1.5 border border-signal/40 font-mono text-[10px] tracking-[0.2em] uppercase text-signal hover:bg-signal/10 transition-colors"
+            >
+              Déconnexion
+            </button>
           </div>
         </div>
       </header>
 
       <nav className="border-b hairline">
-        <div className="max-w-6xl mx-auto px-6 flex">
-          {NAV.map((n) => (
+        <div className="max-w-6xl mx-auto px-6 flex overflow-x-auto">
+          {nav.map((n) => (
             <button
               key={n.id}
               onClick={() => setView(n.id)}
               className={
-                "flex items-baseline gap-3 px-5 py-3 border-b-2 transition-colors " +
-                (view === n.id
+                "flex items-baseline gap-3 px-5 py-3 border-b-2 transition-colors whitespace-nowrap " +
+                (effectiveView === n.id
                   ? "border-signal text-paper"
                   : "border-transparent text-paper-faint hover:text-paper-dim")
               }
@@ -124,26 +160,18 @@ export default function App() {
       )}
 
       <main className="flex-1">
-        {view === "connections" && <Connections />}
-        {view === "athletes" && <Athletes />}
-        {view === "privacy" && <Privacy />}
+        {effectiveView === "connections" && <Connections />}
+        {effectiveView === "athletes" && <Athletes />}
+        {effectiveView === "privacy" && <Privacy />}
+        {effectiveView === "security" && <Security me={me} />}
+        {effectiveView === "admin" && me.isAdmin && <Admin />}
       </main>
 
       <footer className="border-t hairline">
-        <div className="max-w-6xl mx-auto px-6 py-4 flex justify-between">
-          <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
+        <div className="max-w-6xl mx-auto px-6 py-4">
+          <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint text-center">
             HALex — auto-hébergé · SQLite local
           </p>
-          {auth.status === "ok" && (
-            <button
-              onClick={() => {
-                void api.logout().then(() => window.location.reload());
-              }}
-              className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint hover:text-paper transition-colors"
-            >
-              Déconnexion
-            </button>
-          )}
         </div>
       </footer>
     </div>

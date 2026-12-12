@@ -9,8 +9,19 @@ Exposer au LLM (**Claude**, **Hermes Agent**, ou un **LLM local**) un ensemble d
 1. **MCP `STDIO` (`src/mcp-stdio.ts`) :**
    - Lancement direct en sous-processus par Claude Desktop, Hermes Agent ou OpenCode.
    - Aucun log sur `stdout` (`console.error` uniquement).
+   - **Multi-coach : le processus STDIO REPRÉSENTE UN COACH** —
+     `HALEX_MCP_COACH=<username>` (posée : ce coach, refus s'il est
+     introuvable/désactivé ; absente + exactement 1 coach actif : sélection
+     implicite ; absente + plusieurs coachs actifs : **refus de
+     démarrage** avec message clair). Le pare-feu / la planification / le
+     passthrough sont construits SCOPÉS à ce `coach_id` : l'agent ne voit
+     que les `ATH-XXX` de ce coach.
 2. **MCP `Streamable HTTP` (`/mcp` sur Fastify) :**
    - Optionnel pour connecter un agent distant sur réseau privé ou conteneur local.
+   - La **clé Bearer du coach** est TOUJOURS requise : elle IDENTIFIE le
+     coach (recherche par SHA-256 — le plaintext n'est jamais stocké) ;
+     chaque session MCP reçoit des instances pare-feu/planification/
+     passthrough **construites pour ce `coach_id`**.
 
 ---
 
@@ -162,21 +173,36 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 
 ---
 
-## 5. Authentification (Optionnelle) — Clé MCP
+## 5. Authentification — Clé MCP par Coach
 
-`/mcp` n'est **pas protégé par défaut** (app LAN : l'anonymisation
-ATH-XXX + le pare-feu de champs **sont** la protection, pas un mot de
-passe). Pour restreindre l'accès, poser `HALEX_MCP_API_KEY` dans le
-`.env` :
+**Multi-coach : la clé Bearer EST l'identité du coach.** `/mcp` exige
+TOUJOURS l'en-tête `Authorization: Bearer <clé>` sur **tous** les frames
+(POST / GET / DELETE) — sinon 401 + `WWW-Authenticate: Bearer`. La clé
+n'est pas un simple secret partagé : elle **résout le `coach_id`**
+(recherche par **SHA-256** — le plaintext n'est JAMAIS stocké,
+comparaison en temps constant) et le serveur construit les instances
+pare-feu / planification / passthrough **scopées à ce coach** :
 
-- `/mcp` exige alors l'en-tête `Authorization: Bearer <clé>` sur
-  **tous** les frames (POST / GET / DELETE) — sinon 401 +
-  `WWW-Authenticate: Bearer`.
-- Comparaison en **temps constant**.
+- **La clé du coach A ne voit que les `ATH-XXX` de A** (référentiel,
+  politique de champs, passthrough compris). Un code absent du
+  référentiel du coach (ex. l'`ATH-002` de A vu par la clé de B) est
+  **inconnu** — erreur sans fuite d'identité.
 - **Aucun effet sur le MCP STDIO** (`npm run mcp`, Hermes Agent) :
-  processus local, aucun réseau — ni clé, ni HTTP.
-- L'auth UI coach (mot de passe + MFA) ne s'applique **pas** à `/mcp` :
-  c'est une clé indépendante (l'agent ne porte pas la session du coach).
+  processus local, aucun réseau — le coach y est désigné par
+  `HALEX_MCP_COACH` (cf §2), pas par une clé.
+- L'auth UI coach (username + mot de passe + MFA) ne s'applique **pas**
+  à `/mcp` : c'est une clé indépendante (l'agent ne porte pas la session
+  du coach).
+- **Un compte désactivé est refusé** (401, pas de distinction).
+
+**Origine de la clé :**
+- **Coachs créés par l'admin** : une clé est **générée** à la création et
+  affichée **UNE SEULE FOIS** (`POST /api/v1/admin/coaches`) — à
+  transmettre hors bande.
+- **Auto-service** : chaque coach peut **réinitialiser SA clé**
+  (`POST /api/v1/auth/mcp-key`) — l'ancienne est immédiatement morte.
+  L'admin peut aussi réinitialiser n'importe quelle clé
+  (`POST /api/v1/admin/coaches/:id/mcp-key`).
 
 ### Configuration côté Claude (compatible)
 
@@ -186,9 +212,13 @@ sous `/halex` — le préfixe est retiré par Caddy avant le proxy, cf
 est la MÊME en HTTP ou HTTPS). Le port 3400 n'est plus publié :
 l'unique entrée est HTTPS via Caddy.
 
+`<clé>` = la **clé MCP du coach** que l'agent doit représenter : celle
+générée par l'admin à la création du compte, ou celle posée par
+l'auto-service (`POST /api/v1/auth/mcp-key`).
+
 **claude.ai (web)** — *bêta, org par org* : *Customize → Connectors →
 Add custom connector* → **No sign-in** → section **Request headers** :
-name `Authorization`, value `Bearer <HALEX_MCP_API_KEY>`. Si la section
+name `Authorization`, value `Bearer <clé>`. Si la section
 *Request headers* n'apparaît pas, ton organisation n'a pas encore la
 bêta — utiliser **Claude Code** / **Claude Desktop** ci-contre
 (non-bêta, toujours disponibles).
@@ -200,7 +230,7 @@ bêta — utiliser **Claude Code** / **Claude Desktop** ci-contre
   "mcpServers": {
     "halex": {
       "url": "https://your-domain.example/halex/mcp",
-      "headers": { "Authorization": "Bearer <HALEX_MCP_API_KEY>" }
+      "headers": { "Authorization": "Bearer <clé>" }
     }
   }
 }
@@ -222,7 +252,10 @@ new StreamableHTTPClientTransport(new URL("https://your-domain.example/halex/mcp
 ```
 
 **Variante STDIO** (Claude sur le NAS, ou machine avec le CLI Docker) :
-pas de clé, pas de réseau — Claude lance le serveur dans le conteneur :
+pas de clé, pas de réseau — Claude lance le serveur dans le conteneur. Le
+processus **représente UN coach** : `HALEX_MCP_COACH=<username>` dans le
+`.env` (absente + exactement 1 coach actif ⇒ implicite ; plusieurs ⇒
+refus de démarrage) :
 ```bash
 claude mcp add halex -- docker compose -f /chemin/projet/HALex/docker-compose.yml exec -T halex npm run mcp
 ```

@@ -15,22 +15,59 @@
 * **Identifiants chiffrés :** `platform_connections.credentials_ciphertext`
   contient uniquement le ciphertext AES-256-GCM (préfixe `v1:`) — jamais le
   plaintext (voir `src/crypto/vault.ts`).
+* **Multi-coach (tenancy) :** un déploiement héberge plusieurs coachs
+  **entièrement isolés** — chacun porte son référentiel `ATH-XXX`, ses
+  connexions, ses politiques, SA clé MCP et SON OTP. La colonne `coach_id`
+  (FK `ON DELETE CASCADE` vers `coaches`) scope directement `athletes`,
+  `platform_connections` et `field_exposure_policies` ; le reste
+  (`platform_accounts`, `athlete_links`, `workouts`, `metrics`) est scopé
+  **transitivement** par les FK (pas de colonne à double-maintenir).
+  `opaque_code` est UNIQUE **par coach** : chaque coach repart de `ATH-001`
+  sur SON référentiel. L'admin (`is_admin = 1`) est **pur** : aucune ligne
+  `athlete` / `platform_connection` ne pointe sur lui.
 
 ---
 
 ## 2. Schéma Relationnel
 
+### `coaches` — Comptes (le cœur du multi-tenant)
+* `id` — TEXT PK (UUID)
+* `username` — TEXT NOT NULL UNIQUE — identifiant de login (insensible à la
+  casse au lookup)
+* `display_name` — TEXT NOT NULL — nom d'affichage
+* `is_admin` — INTEGER (0/1) — **admin pur** : gère les coachs (clé MCP,
+  OTP, mot de passe, activer/supprimer) ; **aucune** donnée
+  athlète/connexion à lui (structurellement : aucune FK ne pointe sur
+  lui). Le compte « coach » classique a `is_admin = 0`.
+* `is_active` — INTEGER (0/1) — compte désactivé = login refusé, clé MCP
+  refusée, STDIO non sélectionnable.
+* `password_hash` — TEXT NOT NULL — `saltHex:hashHex` (scrypt, natif
+  `node:crypto` — cf `src/auth/password.ts`).
+* `mfa_required` — INTEGER (0/1) — le login exige-t-il le code TOTP.
+* `totp_secret` — TEXT NULL — secret base32 **chiffré** (vault AES-256-GCM,
+  même format `v1:` que les credentials plateformes) ; NULL = pas de MFA.
+* `mcp_api_key_hash` — TEXT NULL — **SHA-256** de la clé MCP Bearer ; le
+  **plaintext n'est JAMAIS stocké** (lookup par hachage).
+* `mcp_key_created_at` — INTEGER — horodatage de la clé courante (UI).
+* `created_at` / `updated_at` — INTEGER.
+
 ### `athletes` — Référentiel privé (Zone 1)
 * `id` — TEXT PK (UUID)
+* `coach_id` — FK → `coaches.id` (ON DELETE CASCADE) — le coach qui porte
+  cette fiche (tenancy)
 * `real_name` — TEXT NOT NULL — nom réel (Zone 1 uniquement, jamais exposé)
 * `alias` — TEXT NOT NULL — pseudo IA (ex. `Faucon`)
-* `opaque_code` — TEXT NOT NULL UNIQUE — code opaque séquentiel `ATH-001`, `ATH-002`…
-  (géné : `MAX(SUBSTR(opaque_code, 5)) + 1`)
+* `opaque_code` — TEXT NOT NULL — code opaque séquentiel `ATH-001`,
+  `ATH-002`… **UNIQUE PAR COACH** (index `uq_athlete_coach_opaque` sur
+  (`coach_id`, `opaque_code`) ; généré `MAX(SUBSTR(opaque_code, 5)) + 1`
+  **dans le référentiel du coach**) — chaque coach repart de SON `ATH-001`
 * `coach_notes` — TEXT — notes privées du coach (jamais transmises au MCP)
 * `created_at` — INTEGER (Unix ts)
 
 ### `platform_connections` — Connexions chiffrées (Zone 1)
 * `id` — TEXT PK (UUID)
+* `coach_id` — FK → `coaches.id` (ON DELETE CASCADE) — le coach qui a
+  configuré cette connexion (sa Nolio / sa TH)
 * `source` — TEXT — id du connecteur dans le registre (`nolio`, `trainheroic`)
 * `label` — TEXT — libellé affiché dans l'UI
 * `credentials_ciphertext` — TEXT NOT NULL — AES-256-GCM des identifiants
@@ -40,7 +77,9 @@
 
 ### `platform_accounts` — Comptes plateforme (Zone 1)
 * `id` — TEXT PK (UUID interne)
-* `connection_id` — FK → `platform_connections.id` (ON DELETE CASCADE)
+* `connection_id` — FK → `platform_connections.id` (ON DELETE CASCADE) —
+  scopé **transitivement** au coach par la connexion (pas de colonne
+  `coach_id` à double-maintenir)
 * `external_id` — TEXT — identifiant externe brut (Zone 1, jamais exposé)
 * `external_name` — TEXT — nom brut retourné par la plateforme (Zone 1)
 * `source` — TEXT
@@ -48,9 +87,11 @@
 
 ### `athlete_links` — Association ATH-XXX ↔ compte
 * `id` — TEXT PK (UUID)
-* `athlete_id` — FK → `athletes.id` (CASCADE)
+* `athlete_id` — FK → `athletes.id` (CASCADE) — scopé transitivement au
+  coach
 * `source` — TEXT — plateforme d'origine du compte lié
-* `platform_account_id` — FK → `platform_accounts.id` (CASCADE)
+* `platform_account_id` — FK → `platform_accounts.id` (CASCADE) — scopé
+  transitivement au coach
 * `linked_at` — INTEGER
 * UNIQUE (`athlete_id`, `source`, `platform_account_id`)
 
@@ -72,6 +113,7 @@
 * `duration_min` — INTEGER
 * `recorded_at` — INTEGER
 * UNIQUE (`source`, `external_workout_id`, `platform_account_id`)
+* (scopé **transitivement** au coach via `platform_account_id`)
 
 ### `metrics` — Métriques quotidiennes / readiness par source
 * `id` — TEXT PK (UUID)
@@ -82,9 +124,14 @@
   manifeste : `hrv_rmssd`, `resting_hr`, `sleep_quality`, `fatigue`, `rpe`,
   `body_weight`, `free_text`, …
 * `recorded_at` — INTEGER
+* (scopé **transitivement** au coach via `platform_account_id`)
 
 ### `field_exposure_policies` — Registre de gouvernance champ par champ
 * `id` — TEXT PK (UUID)
+* `coach_id` — FK → `coaches.id` (ON DELETE CASCADE) — **SCOPÉ PAR COACH** :
+  la `scope = 'global'` est la politique globale **de ce coach** (ses
+  athlètes) ; un `PolicyService` est construit pour UN `coachId` — il ne
+  voit que les lignes de ce coach
 * `scope` — TEXT — `global` | `athlete`
 * `athlete_id` — TEXT — UUID HALex si `scope = 'athlete'`, sinon NULL
 * `source` — TEXT — source du champ
@@ -93,7 +140,7 @@
 * `is_exposed` — INTEGER (0/1) — `0` = masqué ; `1` = exposé
 * `acknowledged_at` — INTEGER — acquittement de l'avertissement (audit de la confirmation du coach)
 * `updated_at` — INTEGER
-* UNIQUE (`scope`, `athlete_id`, `source`, `field_key`)
+* UNIQUE (`coach_id`, `scope`, `athlete_id`, `source`, `field_key`)
 
 **Règles d'évaluation (effective state) :**
 1. Une ligne `scope = 'athlete'` l'emporte sur le `global`.
@@ -102,9 +149,12 @@
 3. Passage de `sensitive_hidden_by_default` à `1` sans `acknowledged` → refusé
    par `PolicyService.setExposure` (`SensitiveFieldError`).
 
-**Graine initiale :** `PolicyService.seedGlobalDefaults()` crée, à chaque
-démarrage, les lignes `global` de chaque manifeste de connecteur —
-`standard` → 1, tout le reste → 0 (confidentialité par défaut).
+**Graine initiale (par coach) :** `seedCoachGlobalDefaults(raw, coachId)`
+(`src/privacy/policy-service.ts`) crée, **pour ce coach**, les lignes
+`global` de chaque manifeste de connecteur — `standard` → 1, tout le reste
+→ 0 (confidentialité par défaut). **Idempotent et non destructif** : seules
+les lignes MANQUANTES sont créées ; l'état du coach (ses toggles) n'est
+jamais réinitialisé. C'est appelé à la **création** d'un coach (API admin).
 
 ### `passthrough_audit` — Traçabilité du passthrough natif (Zone 1)
 * `id` — TEXT PK (UUID)
@@ -155,3 +205,32 @@ Manifestes par connecteur : `src/connectors/nolio/connector.ts` et
 
 L'idempotence est garantie par les index uniques : une re-synchronisation
 met à jour, ne duplique pas.
+
+---
+
+## 5. Comptes & Bootstrap (version fraîche)
+
+`src/db/migrate.ts` porte LA seule opération qui n'est PAS couverte par le
+simple `CREATE TABLE IF NOT EXISTS` :
+
+* **Bootstrap (1er lancement, `coaches` vide) :** `HALEX_ADMIN_USERNAME` +
+  `HALEX_ADMIN_PASSWORD` sont **requis** (sinon refus de démarrage — pas de
+  mode dev). Crée le 1er **admin** (pur : `mfa_required = 0`,
+  `totp_secret = NULL`, `mcp_api_key_hash = NULL` — AUCUNE donnée à lui).
+* **Coachs créés par l'admin :** `CoachService.create` (API admin) génère
+  SA clé MCP (hachée SHA-256) + SON TOTP (chiffré vault), retournés
+  **UNE SEULE FOIS**, et appelle `seedCoachGlobalDefaults`.
+
+**Idempotent** : `coaches` non vide ⇒ NE FAIT RIEN (les comptes vivent dans
+la base ; les env de bootstrap ne sont PLUS lus et peuvent être retirés du
+`.env` après le 1er lancement).
+
+Full version fraîche : **PAS** de migration legacy, PAS de « coach
+héritier » — les anciennes variables `HALEX_FIRST_COACH_USERNAME` /
+`HALEX_UI_PASSWORD` / `HALEX_UI_TOTP_SECRET` / `HALEX_MCP_API_KEY`
+n'existent plus.
+
+Suppression d'un coach = `DELETE FROM coaches` → **CASCADE** SQLite sur
+ses `athletes`, `platform_connections`, `field_exposure_policies` (et
+transitivement comptes/liens/séances/métriques). Garde : pas de suppression
+ni désactivation du **dernier admin actif**.

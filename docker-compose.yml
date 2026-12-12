@@ -10,9 +10,15 @@
 #   https://your-domain.example/halex/mcp      → MCP Streamable HTTP (si
 #   HALEX_MCP_HTTP_ENABLED=true dans .env)
 #
-# Sécurité (optionnel, dans le .env de l'hôte) :
-#   HALEX_UI_PASSWORD / HALEX_UI_TOTP_SECRET → MFA coach de l'UI (login)
-#   HALEX_MCP_API_KEY                       → clé Bearer du /mcp
+# Bootstrap multi-coach (1er lancement UNIQUEMENT, dans le .env de l'hôte) :
+#   HALEX_ADMIN_USERNAME / HALEX_ADMIN_PASSWORD → le 1er admin (pur : gère
+#   les coachs, AUCUNE donnée à lui) — REQUIS au 1er lancement (base vide),
+#   sinon refus de démarrage. Après le 1er lancement, les comptes vivent
+#   dans la base : ces env ne sont PLUS lus (supprimables).
+#   Chaque coach créé par l'admin reçoit SA clé MCP Bearer + SON TOTP
+#   (générés à la création, affichés une seule fois) — les anciennes
+#   variables HALEX_UI_PASSWORD / HALEX_UI_TOTP_SECRET / HALEX_MCP_API_KEY
+#   n'existent PLUS (full version fraîche, pas de migration legacy).
 name: halex
 
 services:
