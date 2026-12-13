@@ -346,6 +346,66 @@ let thConnId = "";
   await clientM.close();
 }
 
+// 4f. BIBLIOTHÈQUE + planification STRUCTURÉE (clé A).
+{
+  const clientS = new Client({ name: "e2e-struct", version: "0" });
+  await clientS.connect(mcpTransport(base, keyA));
+  ok((await clientS.listTools()).tools.some((t) => t.name === "halex_search_exercises"), "outil halex_search_exercises présent");
+  const searchRes = (await clientS.callTool({
+    name: "halex_search_exercises",
+    arguments: { athleteId: "ATH-001", query: "squat", limit: 5 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const searchJson = JSON.parse(searchRes.content[0]!.text) as { alias: string; matches: { exerciseId: number; title: string; units: (string | null)[] }[] };
+  ok(
+    !searchRes.isError && searchJson.alias === "Faucon" && searchJson.matches.length > 0 && searchJson.matches.every((m) => typeof m.exerciseId === "number" && m.units.length === 2),
+    "bibliothèque : recherche « squat » → id + titre + unités (ATH-001)",
+  );
+  const sq = searchJson.matches.find((m) => /squat/i.test(m.title))!;
+  const d2 = new Date(Date.now() - 4 * 86400000).toISOString().slice(0, 10);
+  const structBase = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
+  const structRes = (await clientS.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-001",
+      source: "trainheroic",
+      name: "Squat structuré",
+      date: d2,
+      exercises: [
+        { exerciseId: sq.exerciseId, sets: 5, reps: 5, weight: [100, 102.5, 105], weightUnit: "lb" },
+        { exerciseId: sq.exerciseId, sets: 3, reps: 8, rpe: 8, superset: "Accessoires" },
+      ],
+      description: "Charge progressive sur les 3 premières séries.",
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const structJson = JSON.parse(structRes.content[0]!.text) as { results: { ok: boolean }[] };
+  ok(!structRes.isError && structJson.results.length === 1 && structJson.results.every((r) => r.ok), "structurée TH : plan (agent) écrit dans la fausse API");
+  const structSync = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
+  ok(structSync.workouts === structBase.workouts + 1, "structurée TH : la séance est ingérée à la synchro");
+  // Nolio : la planification STRUCTURÉE est REFUSÉE (pas de bibliothèque).
+  const structNolio = (await clientS.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "nolio", name: "X struct", date: d2, exercises: [{ exerciseId: sq.exerciseId, sets: 1, reps: 1 }] },
+  })) as { content: { text: string }[]; isError: boolean };
+  const structNolioJson = JSON.parse(structNolio.content[0]!.text) as { results: { ok: boolean; message: string }[] };
+  ok(
+    !structNolio.isError && structNolioJson.results.length === 2 && structNolioJson.results.every((r) => !r.ok && /STRUCTURÉE/.test(r.message)),
+    "Nolio : la planification STRUCTURÉE est refusée (pas de bibliothèque)",
+  );
+  // TEXTE sans sportName : Nolio refusé, TH accepte (bloc texte sans sport).
+  const noSport = (await clientS.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "all", name: "Sans sport", date: d2 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const noSportJson = JSON.parse(noSport.content[0]!.text) as { results: { source: string; ok: boolean; message: string }[] };
+  ok(
+    noSportJson.results.length === 3 &&
+      noSportJson.results.filter((r) => r.source === "nolio").every((r) => !r.ok && /sportName/.test(r.message)) &&
+      noSportJson.results.filter((r) => r.source === "trainheroic").every((r) => r.ok),
+    "TEXTE sans sportName : Nolio refusé, TH accepté (bloc texte sans sport)",
+  );
+  await clientS.close();
+}
+
 // ============================================================================
 // 5. ISOLATION MULTI-COACH : coach B, sa propre clé, son propre référentiel.
 // ============================================================================

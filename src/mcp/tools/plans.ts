@@ -9,6 +9,13 @@ import { json, err } from "../format.js";
  * Documenté comme exception à la règle « lecture seule » : l'agent peut
  * planifier une séance chez les plateformes liées de l'athlète, jamais en
  * dehors. Le résultat ne contient que l'opaque + le récapitulatif.
+ *
+ * Deux formes :
+ *   - TEXTE (pas d'`exercises`) : sport/distance/RPE/durée — Nolio, ou bloc
+ *     texte TrainHeroic. `sportName` requis pour Nolio.
+ *   - STRUCTURÉE (`exercises`) : TrainHeroic uniquement — exercices de la
+ *     BIBLIOTHÈQUE (`halex_search_exercises`) avec séries/reps/poids/RPE/
+ *     supersets, publiée dans le calendrier de l'athlète.
  */
 export function registerPlanTools(server: McpServer, planner: Planner): void {
   server.registerTool(
@@ -17,20 +24,50 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
       title: "Planifier une séance sur les plateformes",
       description:
         "Traduit une demande d'entraînement vers les plateformes de l'athlète " +
-        "(Nolio : écriture réelle ; TrainHeroic : refus explicite, API en lecture seule). " +
-        "Exemple : « ajoute une sortie de 10 km pour Faucon » → planifie sur la source liée. " +
-        "Renvoie uniquement le code opaque, le pseudo et le récapitulatif — jamais d'identifiant externe.",
+        "(Nolio : POST /planned/trainings/ ; TrainHeroic : publication dans le " +
+        "calendrier de l'athlète, visible dans son app). " +
+        "Deux formes : (1) TEXTE — `sportName` (+ distance/durée/RPE/description) : " +
+        "« ajoute une sortie de 10 km pour Faucon » ; (2) STRUCTURÉE — `exercises` " +
+        "(TrainHeroic uniquement) : exercices de la BIBLIOTHÈQUE avec séries/reps/" +
+        "poids par série/RPE/supersets. Workflow attendu : `halex_search_exercises` " +
+        "pour « faire le lien » nom → exerciseId, proposer au coach, soumettre après " +
+        "validation. Renvoie uniquement le code opaque, le pseudo et le " +
+        "récapitulatif — jamais d'identifiant externe.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
         source: z.enum(["nolio", "trainheroic", "all"]).default("all").describe("Plateforme cible (défaut : toutes les sources liées)"),
         name: z.string().min(1).describe("Titre de la séance, ex. « Sortie 10 km endurance »"),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu"),
-        sportName: z.string().min(1).describe("Sport au sens de la plateforme, ex. « Course » / « Cyclisme »"),
+        sportName: z.string().min(1).optional().describe("Sport du catalogue de la plateforme, ex. « Course » / « Cyclisme » — REQUIS pour la planification TEXTE sur Nolio ; ignoré pour une planification STRUCTURÉE (`exercises`), et optionnel pour un bloc texte TrainHeroic"),
         time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("Heure de départ HH:MM"),
         durationMin: z.number().int().min(5).max(720).optional().describe("Durée en minutes"),
         distanceKm: z.number().min(0.1).max(400).optional().describe("Distance en km"),
         rpe: z.number().int().min(0).max(10).optional().describe("RPE cible (0-10)"),
         description: z.string().max(1000).optional().describe("Description libre (visible par l'athlète)"),
+        exercises: z
+          .array(
+            z.object({
+              exerciseId: z.number().int().describe("Id de la bibliothèque (résultat de `halex_search_exercises`)"),
+              sets: z.number().int().min(1).max(10).optional().describe("Nombre de séries (1-10)"),
+              reps: z
+                .union([z.number().int().min(0), z.array(z.number().int().min(0)).min(1).max(10)])
+                .optional()
+                .describe("Répétitions : scalaire (toutes les séries) ou tableau par série, ex. [5, 5, 3]"),
+              weight: z
+                .union([z.number().min(0), z.array(z.number().min(0)).min(1).max(10)])
+                .optional()
+                .describe("Charge : scalaire ou par série, ex. [100, 102.5, 105]"),
+              weightUnit: z.string().optional().describe("Unité de la charge (« kg » / « lb ») — voir `units` de `halex_search_exercises` ; défaut « lb »"),
+              rpe: z.number().int().min(0).max(10).optional().describe("RPE cible de l'exercice (0-10)"),
+              instruction: z.string().max(500).optional().describe("Note d'encouragement de l'exercice (visible par l'athlète)"),
+              superset: z.string().max(100).optional().describe("Libellé de superset : les exercices qui partagent le libellé forment UN bloc (superset)"),
+              blockTitle: z.string().max(100).optional().describe("Titre du bloc (sinon le libellé de superset, sinon le titre bibliothèque)"),
+              blockInstruction: z.string().max(500).optional().describe("Instruction du bloc (repos, enchaînement…)"),
+            }),
+          )
+          .min(1)
+          .optional()
+          .describe("Planification STRUCTURÉE (bibliothèque TrainHeroic uniquement) — à l'absence : planification TEXTE. Les `exerciseId` viennent de `halex_search_exercises`"),
       },
     },
     async (input) => {
@@ -43,6 +80,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         distanceKm: input.distanceKm,
         rpe: input.rpe,
         description: input.description,
+        exercises: input.exercises,
       });
       if (out.note) return err(out.note);
       const allOk = out.results.length > 0 && out.results.every((r) => r.ok);

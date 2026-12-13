@@ -87,23 +87,56 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 - **Description :** Permet à l'agent IA de savoir quels champs sont actuellement autorisés ou masqués pour un athlète donné, afin d'éviter de redemander des données volontairement bloquées par le coach.
 - **Entrées :** `athleteId` (`string`).
 
+### `halex_search_exercises` — bibliothèque d'exercices (lecture)
+- **Description :** Recherche floue dans la **bibliothèque** d'exercices
+  du compte TrainHeroic **lié à l'athlète** — celle du coach, donc **y
+  compris les exercices qu'il y a ajoutés** (la liste reflète l'état
+  actuel). Prépare la planification STRUCTURÉE : l'agent « fait le lien »
+  nom → `exerciseId`, fait sa proposition au coach, et soumet via
+  `halex_plan_workout` (`exercises`) après validation.
+- **Entrées :** `athleteId` (`string`), `query` (`string`, ex. « deadlift »),
+  `limit` (`number`, défaut 10, max 25).
+- **Sortie :** `{athleteId, alias, matches: [{exerciseId, title, units}]}` —
+  `units` = unités suivies, **positionnelles** (param 1 puis param 2, ex.
+  `["reps", "lb"]` ; param 2 n'est pas toujours la charge). Jamais de nom
+  réel ni d'identifiant d'athlète — les ids sont ceux de la bibliothèque
+  (nécessaires à l'écriture, pas des ids de comptes).
+- **Réfus lisible :** opaque inconnu, ou athlète sans compte TrainHeroic lié.
+
 ### `halex_plan_workout` — exception d'écriture documentée
 - **Description :** Traduit une demande d'entraînement en écriture vers les
   plateformes **liées** de l'athlète désigné (ex. *« ajoute une sortie de
-  10 km pour Faucon »* → planifiée sur Nolio ; TrainHeroic renvoie un motif
-  de refus explicite : la planification n'est pas encore câblée sur la
-  source réelle (SDK) — brouillon uniquement).
+  10 km pour Faucon »* → planifiée sur Nolio **et/ou** publiée dans le
+  calendrier TrainHeroic de l'athlète).
+- **Deux formes :**
+  - **TEXTE** (pas d'`exercises`) : `sportName` + distance/durée/RPE/
+    description. `sportName` **requis** sur Nolio (sport du catalogue,
+    résolu vers l'id opaque `spt_…`) ; optionnel sur TrainHeroic (un bloc
+    texte sans sport est accepté — ex. récupération/mobilité).
+  - **STRUCTURÉE** (`exercises`) : **TrainHeroic uniquement** — exercices
+    de la **bibliothèque** (`exerciseId` via `halex_search_exercises`)
+    avec séries/reps/poids (scalaire ou **par série**), RPE, et
+    `superset` (même libellé = **un bloc** = un superset TH). Nolio la
+    refuse sans ambiguïté (« pas de bibliothèque »). La `description`
+    devient la **note de séance** (visible par l'athlète).
 - **Entrées :**
   - `athleteId` (`string`, ex. `"ATH-042"`)
   - `source` (`"nolio"` | `"trainheroic"` | `"all"`, défaut `all`)
   - `name` (`string`) — titre de la séance
   - `date` (`YYYY-MM-DD`), `time` (`HH:MM`, optionnel)
-  - `sportName` (`string`) — sport au sens de la plateforme (résolu par le
-    connecteur vers son identifiant opaque, ex. `spt_…`)
+  - `sportName` (`string`, optionnel — requis TEXTE Nolio, ignoré STRUCTURÉE)
   - `durationMin`, `distanceKm`, `rpe` (0-10), `description` — optionnels
+  - `exercises` (tableau optionnel — forme STRUCTURÉE ; `exerciseId`,
+    `sets`, `reps`/`weight` scalaire ou tableau, `weightUnit` (« kg »/« lb »,
+    défaut « lb »), `rpe`, `instruction`, `superset`, `blockTitle`,
+    `blockInstruction`)
 - **Traitement :** `src/planner.ts` résout `ATH-XXX` → comptes liés
   (Zone 1), déchiffre les credentials (Zone 1), appelle `planWorkout` du
-  connecteur (Nolio : `POST /api/v2/planned/trainings/`).
+  connecteur (Nolio : `POST /api/v2/planned/trainings/` ; TrainHeroic :
+  calendrier « coach-writable » de l'athlète — `buildSession` + `publish`
+  du SDK, la même écriture que l'app web TH ; STRUCTURÉE : les blocs sont
+  **validés contre la bibliothèque AVANT toute écriture** — échec = rien
+  d'écrit, brouillon partiel abandonné).
 - **Sortie :** `{athleteId, alias, results: [{source, ok, message}]}` —
   opaque + pseudo + récapitulatif ; une source en échec ne bloque pas les
   autres. Opaque inconnu → erreur sans révéler d'identité. 
@@ -169,6 +202,7 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 - *« Donne-moi les séances TrainHeroic de ATH-042 sur les 2 dernières semaines. »* → appelle `halex_get_workouts(athleteId: "ATH-042", source: "trainheroic", ...)`.
 - *« Compare la charge muscu (TrainHeroic) et le volume course (Nolio) de Faucon ce mois-ci. »* → appelle `halex_get_workouts(athleteId: "ATH-042", source: "all", ...)`.
 - *« Ajoute une sortie de 10 km d'endurance pour Faucon jeudi à 7h, RPE 5. »* → appelle `halex_plan_workout(athleteId: "ATH-042", source: "all", name: "Sortie 10 km endurance", date: <jeudi>, time: "07:00", sportName: "Course", distanceKm: 10, rpe: 5)` ; l'agent relaie le `results` (quelle source a reçu la séance, ou pourquoi elle a été refusée).
+- *« Programme une séance de squat pour Faucon : 5 × 5 à 100/102.5/105, plus un superset gainage. »* → workflow STRUCTURÉE : `halex_search_exercises(athleteId: "ATH-042", query: "squat")` pour « faire le lien » nom → `exerciseId` → **l'agent fait sa proposition au coach** (exercice, charges, supersets) → le coach valide → `halex_plan_workout(athleteId: "ATH-042", source: "trainheroic", name: "Squat", date: <date>, exercises: [{ exerciseId, sets: 5, reps: 5, weight: [100, 102.5, 105], weightUnit: "lb" }, { …, superset: "Gainage" }])` ; la séance STRUCTURÉE apparaît dans le calendrier TrainHeroic de l'athlète (exercices, séries, poids par série — pas un simple texte).
 - *« Programme un intervalle 10' / 15' / 5' avec allure pour Faucon jeudi »* → appelle `halex_platform_call(source: "nolio", athleteId: "ATH-042", method: "POST", path: "/planned/trainings/", body: { name, date_start, sport, workout: [ {kind:"step", targets:[{type:"zone"}]}, {kind:"repeat", times:4, steps:[…]}, … ] })` : le corps natif (nœuds `workout`, cibles pace/zone) transite **intact** à part la cible imposée par HALex ; pour valider le corps d'abord : `dry_run: true` dans le corps.
 
 ---

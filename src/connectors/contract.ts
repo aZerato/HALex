@@ -81,13 +81,24 @@ export interface PlatformConnector {
   /**
    * Écriture : planifier une séance sur la plateforme.
    * Optionnel — un connecteur qui ne l'implémente pas renvoie une erreur
-   * explicite (ex. TrainHeroic, API en lecture seule).
+   * explicite (« source sans écriture »).
    */
   planWorkout?(
     creds: Record<string, string>,
     account: PlatformAccountRef,
     plan: PlanInput,
   ): Promise<PlanResult>;
+  /**
+   * Recherche dans la BIBLIOTHÈQUE d'exercices de la plateforme (lecture).
+   * Sert la planification structurée : l'agent « fait le lien » nom →
+   * `exerciseId`. Optionnel — un connecteur qui ne l'implémente pas renvoie
+   * un refus explicite (« source sans bibliothèque »).
+   */
+  searchLibrary?(
+    creds: Record<string, string>,
+    query: string,
+    limit: number,
+  ): Promise<ExerciseMatch[]>;
   /**
    * Passthrough natif : exécute une requête brute de l'API plateforme
    * (TOUTES les fonctionnalités de l'API sont atteignables — ex. Nolio :
@@ -137,6 +148,49 @@ export interface PassthroughResponseMeta {
   metricKeyById?: Record<string, string | null>;
 }
 
+/** Un exercice de la bibliothèque (résultat de `searchLibrary`). */
+export interface ExerciseMatch {
+  /** Id de l'exercice dans la bibliothèque de la plateforme. */
+  exerciseId: number;
+  /** Titre de l'exercice. */
+  title: string;
+  /**
+   * Unités suivies, positionnelles (param1 puis param2) — ex. `["reps", "lb"]`.
+   * Non sémantique : param2 n'est pas toujours la charge.
+   */
+  units: (string | null)[];
+}
+
+/**
+ * Un exercice d'une planification STRUCTURÉE (bibliothèque de la plateforme).
+ * L'`exerciseId` vient de la bibliothèque (résolu par `halex_search_exercises`).
+ * `reps`/`weight` : un scalaire (toutes les séries) ou un tableau par série.
+ * `superset` : les exercices qui partagent le même libellé forment UN bloc
+ * (superset) ; à l'absence, chacun a son propre bloc.
+ */
+export interface PlannedExercise {
+  /** Id de l'exercice dans la bibliothèque de la plateforme. */
+  exerciseId: number;
+  /** Nombre de séries (1-10). */
+  sets?: number;
+  /** Répétitions : scalaire ou par série. */
+  reps?: number | number[];
+  /** Charge : scalaire ou par série. */
+  weight?: number | number[];
+  /** Unité de la charge (« lb » / « kg »). */
+  weightUnit?: string;
+  /** RPE cible 0-10. */
+  rpe?: number;
+  /** Note d'encouragement (visible par l'athlète). */
+  instruction?: string;
+  /** Libellé de superset (groupement en un bloc). */
+  superset?: string;
+  /** Titre du bloc (sinon le libellé de superset). */
+  blockTitle?: string;
+  /** Instruction du bloc (repos, enchaînement…). */
+  blockInstruction?: string;
+}
+
 /** Demande de planification (Zone 2 → Zone 1, via l'opaque ATH-XXX). */
 export interface PlanInput {
   /** Libellé de la séance (« Sortie 12 km endurance »). */
@@ -145,8 +199,12 @@ export interface PlanInput {
   date: string;
   /** Heure de départ (HH:MM), optionnel. */
   time?: string;
-  /** Nom du sport, résolu par le connecteur vers son id opaque. */
-  sportName: string;
+  /**
+   * Nom du sport, résolu par le connecteur vers son id opaque. Requis pour la
+   * planification TEXTE (Nolio, ou bloc texte TrainHeroic) ; ignoré pour une
+   * planification STRUCTURÉE (`exercises`).
+   */
+  sportName?: string;
   /** Durée en minutes (optionnel). */
   durationMin?: number;
   /** Distance en km (optionnel). */
@@ -155,6 +213,11 @@ export interface PlanInput {
   rpe?: number;
   /** Description libre (optionnel). */
   description?: string;
+  /**
+   * Planification STRUCTURÉE (exercises de la bibliothèque) — TrainHeroic.
+   * À l'absence : planification TEXTE (sport / cardio / note libre).
+   */
+  exercises?: PlannedExercise[];
 }
 
 /** Résultat d'une planification (sanité : jamais d'identifiant externe). */

@@ -1,6 +1,6 @@
 import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
-import type { PlanInput } from "./connectors/contract.js";
+import type { ExerciseMatch, PlanInput } from "./connectors/contract.js";
 import { loadConnectionCredentials } from "./sync/orchestrator.js";
 
 /**
@@ -38,6 +38,15 @@ export interface PlanOutcome {
   alias: string;
   results: PlanOutcomeRow[];
   /** Renvoyé si l'opaque est inconnu (sans révéler d'identité). */
+  note?: string;
+}
+
+/** Résultat d'une recherche de bibliothèque (sanité : ids + titres, pas de PII). */
+export interface LibraryOutcome {
+  athleteId: string;
+  alias: string;
+  matches: ExerciseMatch[];
+  /** Renvoyé si l'opaque est inconnu, ou si aucun compte TrainHeroic n'est lié. */
   note?: string;
 }
 
@@ -107,5 +116,39 @@ export class Planner {
       }
     }
     return { athleteId: opaqueCode, alias: athlete.alias, results };
+  }
+
+  /**
+   * Recherche de BIBLIOTHÈQUE (TrainHeroic) — le « fait le lien » nom →
+   * `exerciseId` avant une planification STRUCTURÉE. La bibliothèque est
+   * celle du compte TrainHeroic LIÉ À L'ATHLÈTE (donc celle du coach —
+   * y compris les exercices qu'il y a ajoutés) : l'agent liste, propose,
+   * le coach valide, l'agent soumet (`planWorkout` avec `exercises`).
+   */
+  async searchLibrary(opaqueCode: string, query: string, limit: number): Promise<LibraryOutcome> {
+    const athlete = this.resolveAthlete(opaqueCode);
+    if (!athlete) {
+      return { athleteId: opaqueCode, alias: "", matches: [], note: `Athlète inconnu : ${opaqueCode}` };
+    }
+    const linked = this.linkedAccounts(athlete.id).filter((l) => l.source === "trainheroic");
+    if (linked.length === 0) {
+      return {
+        athleteId: opaqueCode,
+        alias: athlete.alias,
+        matches: [],
+        note: "Aucun compte TrainHeroic lié à cet athlète — la bibliothèque n'est pas accessible.",
+      };
+    }
+    const seen = new Map<number, ExerciseMatch>();
+    for (const acc of linked) {
+      const connector = registry.get("trainheroic");
+      if (!connector.searchLibrary) continue;
+      const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connection_id);
+      const rows = await connector.searchLibrary(creds, query, limit);
+      for (const r of rows) {
+        if (!seen.has(r.exerciseId)) seen.set(r.exerciseId, r);
+      }
+    }
+    return { athleteId: opaqueCode, alias: athlete.alias, matches: [...seen.values()] };
   }
 }

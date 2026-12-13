@@ -269,7 +269,13 @@ export interface MockPlanWindow {
  */
 export function mockPlannedWorkout(opts: MockPlanWindow): RawWorkout {
   const { source, account, plan } = opts;
-  const seed = hashSeed("plan:" + source + ":" + account + ":" + plan.date + ":" + plan.name + ":" + plan.sportName);
+  // La graine couvre AUSSI la forme STRUCTURÉE : deux plans de même nom/
+  // date mais d'exercices différents doivent produire des ids distincts
+  // (idempotence à la re-synchronisation).
+  const exSig = (plan.exercises ?? [])
+    .map((e) => [e.exerciseId, e.sets, e.reps, e.weight, e.rpe, e.superset].join("/"))
+    .join("|");
+  const seed = hashSeed("plan:" + source + ":" + account + ":" + plan.date + ":" + plan.name + ":" + (plan.sportName ?? exSig));
   const rand = mulberry32(seed);
   const suffix = Math.floor(rand() * 9000 + 1000);
   // Résumé fidèle à la source : Nolio = `training` (distance/allure/RPE),

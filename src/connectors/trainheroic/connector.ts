@@ -1,17 +1,24 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  BLOCK_TYPE_CONDITIONING,
+  ExerciseLibrary,
   TrainHeroicClient,
   TrainHeroicHttpError,
+  buildSession,
   fetchAthleteWorkouts,
   fetchCoachAthleteWorkouts,
   fetchCoachRoster,
   loginTrainHeroic,
+  parseWorkoutDate,
   presentAthleteWorkouts,
+  resolveBuildProgramId,
   type AthleteWorkoutView,
+  type BlockSpec,
+  type ExerciseSpec,
   type ProgramWorkout,
 } from "@trainheroic-unofficial/js";
-import type { FieldManifestEntry, PlatformAccountRef, PlatformConnector } from "../contract.js";
+import type { ExerciseMatch, FieldManifestEntry, PlatformAccountRef, PlatformConnector, PlannedExercise } from "../contract.js";
 import type { PlanInput, PlanResult, RawMetric, RawWorkout } from "../contract.js";
 import { mockPlannedWorkout } from "../mock.js";
 import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
@@ -31,6 +38,10 @@ import { isMockSource } from "../../config-loader.js";
  * En brouillon (clé `HALEX_MOCK_TRAINHEROIC` — autorité UNIQUE) : fausse
  * API en mémoire — état gérable (les écritures d'agent y sont appliquées),
  * éphémère (perdu au redémarrage), zéro réseau.
+ *
+ * Écriture réelle (`planWorkout`) : le calendrier « coach-writable » de
+ * l'athlète lié — la même écriture que l'app web TrainHeroic (« My
+ * Athletes → calendrier »), via `buildSession` + `publish` du SDK.
  */
 
 const thManifest: FieldManifestEntry[] = [
@@ -90,6 +101,114 @@ const credsSchema = z.object({
 /** Brouillon : l'autorité UNIQUE est la clé env `HALEX_MOCK_TRAINHEROIC`. */
 function isMockBase(): boolean {
   return isMockSource("trainheroic");
+}
+
+/**
+ * Brouillon : petite bibliothèque d'exercices DÉTERMINISTE (zéro réseau) —
+ * miroir de la bibliothèque réelle pour la recherche (`searchLibrary`).
+ */
+const MOCK_LIBRARY: { id: number; title: string; units: (string | null)[] }[] = [
+  { id: 1, title: "Barbell Back Squat", units: ["reps", "lb"] },
+  { id: 2, title: "Trap Bar Deadlift", units: ["reps", "lb"] },
+  { id: 3, title: "Overhead Press", units: ["reps", "lb"] },
+  { id: 4, title: "Lat Pulldown", units: ["reps", "lb"] },
+  { id: 5, title: "Dumbbell Curl", units: ["reps", "lb"] },
+  { id: 6, title: "Plank", units: ["sec", null] },
+  { id: 7, title: "Running", units: ["min", null] },
+];
+
+/** Recherche brouillon : TOUTES les tokens doivent être dans le titre. */
+function mockSearchLibrary(query: string, limit: number): ExerciseMatch[] {
+  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return MOCK_LIBRARY.filter((e) => tokens.every((t) => e.title.toLowerCase().includes(t)))
+    .slice(0, limit)
+    .map((e) => ({ exerciseId: e.id, title: e.title, units: e.units }));
+}
+
+/**
+ * Séance TEXTE (aucune `exercises`) : un bloc 100 % libre — titre + note
+ * (sport · durée · distance · RPE · départ) + la description de l'agent.
+ */
+function textBlocks(plan: PlanInput): BlockSpec[] {
+  const meta: string[] = [];
+  if (plan.durationMin != null) meta.push(`${plan.durationMin} min`);
+  if (plan.distanceKm != null) meta.push(`${plan.distanceKm} km`);
+  if (plan.rpe != null) meta.push(`RPE cible ${plan.rpe}`);
+  if (plan.time) meta.push(`départ ${plan.time}`);
+  const head = [plan.sportName ?? "", ...meta].filter((t): t is string => t !== "").join(" · ");
+  const instruction = [head, plan.description ?? ""].filter((t): t is string => t !== "").join("\n");
+  return [{ title: plan.name, type: BLOCK_TYPE_CONDITIONING, instruction, exercises: [] }];
+}
+
+/**
+ * Séance STRUCTURÉE : les exercices de `plan.exercises` sont groupés par
+ * libellé `superset` (même libellé = UN bloc = un superset TH) ; sans
+ * libellé, chacun a son bloc. Titre du bloc : `blockTitle`, sinon le
+ * libellé de superset, sinon le titre bibliothèque de l'exercice. Le type
+ * de bloc est implicite : Hypertrophy (défaut SDK d'un bloc à exercices).
+ */
+async function structuredBlocks(library: ExerciseLibrary, plan: PlanInput): Promise<BlockSpec[]> {
+  const order: string[] = [];
+  const groups = new Map<string, PlannedExercise[]>();
+  for (const e of plan.exercises ?? []) {
+    const key = e.superset?.trim() ? "s:" + e.superset.trim() : "e:" + e.exerciseId;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      order.push(key);
+    }
+    groups.get(key)!.push(e);
+  }
+  const blocks: BlockSpec[] = [];
+  for (const key of order) {
+    const exs = groups.get(key)!;
+    const label = key.startsWith("s:") ? key.slice(2) : undefined;
+    const first = exs[0]!;
+    const title = first.blockTitle?.trim() || label || (await exerciseTitle(library, first.exerciseId));
+    const instruction = first.blockInstruction?.trim() || undefined;
+    blocks.push({ title, instruction, exercises: exs.map(toExerciseSpec) });
+  }
+  return blocks;
+}
+
+/** Titre bibliothèque d'un exercice (repli lisible si introuvable). */
+async function exerciseTitle(library: ExerciseLibrary, id: number): Promise<string> {
+  const row = await library.get(id);
+  return typeof row?.["title"] === "string" ? row["title"] : `Exercice ${id}`;
+}
+
+/**
+ * `PlannedExercise` (contrat HALex) → `ExerciseSpec` (SDK) : on n'envoie que
+ * ce qui est posé — le SDK diffuse un scalaire sur toutes les séries.
+ * `reps` → `primaryUnit` « reps » ; `weight` → `secondaryUnit` (défaut
+ * « lb » — charge, temps, distance : l'unité est celle de la bibliothèque).
+ */
+function toExerciseSpec(e: PlannedExercise): ExerciseSpec {
+  const spec: ExerciseSpec = { id: e.exerciseId };
+  if (e.sets != null) spec.sets = e.sets;
+  if (e.reps != null) {
+    spec.reps = e.reps;
+    spec.primaryUnit = "reps";
+  }
+  if (e.weight != null) {
+    spec.weight = e.weight;
+    spec.secondaryUnit = e.weightUnit ?? "lb";
+  }
+  if (e.rpe != null) spec.rpe = e.rpe;
+  if (e.instruction?.trim()) spec.instr = e.instruction;
+  return spec;
+}
+
+/**
+ * Note de séance (STRUCTURÉE) : la description de l'agent, précédée du
+ * récapitulatif (départ · durée) si l'agent n'en donne pas.
+ */
+function sessionInstruction(plan: PlanInput): string | undefined {
+  const meta: string[] = [];
+  if (plan.time) meta.push(`départ ${plan.time}`);
+  if (plan.durationMin != null) meta.push(`${plan.durationMin} min`);
+  const head = meta.join(" · ");
+  const parts = [head, plan.description ?? ""].filter((t): t is string => t !== "");
+  return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
 /**
@@ -276,6 +395,25 @@ export const trainHeroicConnector: PlatformConnector = {
       }));
   },
 
+  async searchLibrary(
+    credsRaw: Record<string, string>,
+    query: string,
+    limit: number,
+  ): Promise<ExerciseMatch[]> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase()) {
+      // Brouillon : petite bibliothèque déterministe (zéro réseau).
+      return mockSearchLibrary(query, limit);
+    }
+    // Réel : la bibliothèque du compte (y compris les exercices ajoutés par
+    // le coach). Recherche floue, classée — l'agent « fait le lien »
+    // nom → exerciseId avant la planification structurée.
+    const client = clientFor(creds);
+    const library = new ExerciseLibrary(client);
+    const matches = await library.search(query, limit);
+    return matches.map((m) => ({ exerciseId: m.id, title: m.title, units: m.units }));
+  },
+
   async planWorkout(
     credsRaw: Record<string, string>,
     account: PlatformAccountRef,
@@ -295,14 +433,58 @@ export const trainHeroicConnector: PlatformConnector = {
         message: `Séance ajoutée au brouillon TrainHeroic pour le ${plan.date} (visible après synchronisation).`,
       };
     }
-    // Le SDK sait écrire (calendriers), mais la planification HALex n'est
-    // pas encore câblée sur la source réelle : brouillon uniquement.
-    return {
-      ok: false,
-      date: plan.date,
-      name: plan.name,
-      message:
-        "Planification TrainHeroic : pas encore câblée sur la source réelle (SDK) — disponible en mode brouillon.",
-    };
+    // Écriture réelle : le calendrier « coach-writable » de l'athlète lié —
+    // la même écriture que l'app web TrainHeroic (« My Athletes →
+    // calendrier ») : createWorkoutForDay → blocs → publish.
+    // Le compte lié doit être un athlète du ROSTER du compte coach (un
+    // compte personnel n'a pas de calendrier résolvable — 4xx).
+    // Deux formes, même `buildSession` :
+    //   - TEXTE (pas d'`exercises`) : un bloc 100 % libre (titre + note).
+    //   - STRUCTURÉE (`exercises`) : blocs d'exercices de la BIBLIOTHÈQUE
+    //     (séries/reps/poids/RPE/supersets) — `buildSession` valide les
+    //     unités contre la bibliothèque AVANT d'écrire (échec = rien
+    //     écrit, brouillon abandonné).
+    const client = clientFor(creds);
+    const library = new ExerciseLibrary(client);
+    try {
+      const athleteId = Number(account.externalId);
+      const programId = await resolveBuildProgramId(client, { athleteId, date: plan.date });
+      const structured = (plan.exercises ?? []).length > 0;
+      const blocks = structured ? await structuredBlocks(library, plan) : textBlocks(plan);
+      const res = await buildSession(client, {
+        programId,
+        blocks,
+        // STRUCTURÉE : la vraie bibliothèque valide chaque slot posé
+        // (TEXTE : aucun exercice à valider → index vide).
+        index: structured ? library : { currentDefaultsMany: async () => new Map() },
+        date: parseWorkoutDate(plan.date),
+        publish: true,
+        // STRUCTURÉE : la description de l'agent en note de séance (le
+        // bloc TEXTE porte déjà son instruction dedans).
+        instruction: structured ? sessionInstruction(plan) : undefined,
+      });
+      return {
+        ok: true,
+        externalEventId: String(res.workoutId),
+        date: plan.date,
+        name: plan.name,
+        message: structured
+          ? `Séance STRUCTURÉE publiée dans le calendrier TrainHeroic de l'athlète pour le ${plan.date} (${blocks.length} bloc(s), ${plan.exercises!.length} exercice(s)).`
+          : `Séance publiée dans le calendrier TrainHeroic de l'athlète pour le ${plan.date}.`,
+      };
+    } catch (e) {
+      // Échec d'écriture : le SDK a déjà abandonné le brouillon partiel
+      // (discardFailedDraft) — motif lisible, jamais d'identifiant.
+      const status = e instanceof TrainHeroicHttpError ? e.status : 0;
+      const detail = e instanceof Error ? e.message : "Erreur inattendue.";
+      return {
+        ok: false,
+        date: plan.date,
+        name: plan.name,
+        message:
+          `Écriture TrainHeroic réelle refusée${status > 0 ? ` (HTTP ${status})` : ""} : ${detail} — ` +
+          "le compte lié doit être un compte coach dont l'athlète est dans le roster.",
+      };
+    }
   },
 };

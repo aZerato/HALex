@@ -6,6 +6,7 @@ import { registerAthleteTools } from "./tools/athletes.js";
 import { registerWorkoutTools } from "./tools/workouts.js";
 import { registerMetricTools } from "./tools/metrics.js";
 import { registerPlanTools } from "./tools/plans.js";
+import { registerLibraryTools } from "./tools/library.js";
 import { registerPlatformTools } from "./tools/platform.js";
 
 /**
@@ -22,6 +23,7 @@ export function createHalexMcpServer(filter: PrivacyFilter, planner: Planner, ga
   registerWorkoutTools(server, filter);
   registerMetricTools(server, filter);
   registerPlanTools(server, planner);
+  registerLibraryTools(server, planner);
   registerPlatformTools(server, gateway);
   return server;
 }

@@ -336,6 +336,27 @@ export const nolioConnector: PlatformConnector = {
     plan: PlanInput,
   ): Promise<PlanResult> {
     const creds = nolioCredsSchema.parse(credsRaw);
+    // Nolio n'a PAS de bibliothèque d'exercices : la planification STRUCTURÉE
+    // (`exercises`) est refusée sans ambiguïté — la planification Nolio est
+    // TEXTE (sport du catalogue + distance/RPE/durée).
+    if ((plan.exercises ?? []).length > 0) {
+      return {
+        ok: false,
+        date: plan.date,
+        name: plan.name,
+        message:
+          "Nolio : la planification STRUCTURÉE (bibliothèque d'exercices) n'est pas implémentée — " +
+          "passez une planification TEXTE (`sportName`) ou visez `source: \"trainheroic\"`.",
+      };
+    }
+    if (!plan.sportName) {
+      return {
+        ok: false,
+        date: plan.date,
+        name: plan.name,
+        message: "Planification Nolio (TEXTE) : `sportName` requis (sport du catalogue Nolio).",
+      };
+    }
     if (isMockBase()) {
       // Écriture brouillon : la séance entre dans l'état partagé — visible
       // à la synchronisation suivante (façon « la fausse API est modifiée »).

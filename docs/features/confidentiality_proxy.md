@@ -20,8 +20,19 @@ Un connecteur est *déclaratif* et implémente :
   déchiffre les credentials (Zone 1) et ne remonte en Zone 2 que
   l'opaque + le pseudo + le récapitulatif de la demande : jamais
   d'identifiant externe, jamais de nom réel. Un connecteur sans
-  implémentation renvoie un motif de refus explicite (ex. TrainHeroic,
-  API publique en lecture seule).
+  implémentation renvoie un motif de refus explicite (« source sans
+  écriture »). Deux formes de `plan` : **TEXTE** (`sportName` +
+  distance/durée/RPE/description — Nolio, bloc texte TrainHeroic) et
+  **STRUCTURÉE** (`exercises` : exercices de la bibliothèque,
+  séries/reps/poids/RPE/supersets — TrainHeroic uniquement).
+* `searchLibrary?(creds, query, limit)` — **bibliothèque d'exercices**
+  (lecture, optionnelle) : la bibliothèque du compte de la plateforme
+  (TrainHeroic : `ExerciseLibrary.search` du SDK — **y compris les
+  exercices ajoutés par le coach**). Sert l'étape « fait le lien » nom →
+  `exerciseId` avant une planification STRUCTURÉE (outil MCP
+  `halex_search_exercises`, voir `mcp.md`). Un connecteur sans
+  implémentation renvoie un motif de refus explicite (« source sans
+  bibliothèque »).
 * `passthroughCall?(creds, account, req)` — **passthrough natif**
   (optionnel) : exécute une requête **brute** de l'API plateforme —
   TOUTES les fonctionnalités de l'API sont atteignables (ex. Nolio :
@@ -130,8 +141,19 @@ BROUILLON / OFFICIELLE.
   séance + notes par exercice, sensible masqué par défaut ; le `detail`
   n'emporte que du structurel et des notes **coach**).
 * **Écriture :** passthrough non implémenté (refus explicite) ;
-  `planWorkout` non câblée sur la source réelle (le SDK sait écrire —
-  calendrier, à venir) — **brouillon uniquement** pour l'instant.
+  `planWorkout` **câblée** sur la source réelle : le calendrier
+  « coach-writable » de l'athlète lié — même écriture que l'app web TH
+  (`buildSession` + `publish` du SDK), en **deux formes** :
+  - **TEXTE** (pas d'`exercises`) : un bloc 100 % libre (titre + note
+    sport · durée · distance · RPE · départ + description) ;
+  - **STRUCTURÉE** (`exercises`) : blocs d'exercices de la
+    **bibliothèque** (ids résolus via `searchLibrary` —
+    `halex_search_exercises`), séries/reps/poids par série, RPE, et
+    `superset` (même libellé = un bloc). Les unités sont **validées
+    contre la bibliothèque AVANT toute écriture** : échec = rien d'écrit
+    (le brouillon partiel est abandonné). Nolio **n'a pas** d'écriture
+    structurée (refus explicite, pas de bibliothèque).
+  Le brouillon reste le chemin de test (état éphémère, zéro réseau).
 
 ---
 

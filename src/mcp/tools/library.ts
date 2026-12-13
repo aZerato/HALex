@@ -1,0 +1,46 @@
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Planner } from "../../planner.js";
+import { json, err } from "../format.js";
+
+/**
+ * `halex_search_exercises` — la BIBLIOTHÈQUE d'exercices TrainHeroic (lecture).
+ *
+ * Sert la planification STRUCTURÉE : l'agent « fait le lien » nom →
+ * `exerciseId` (la liste reflète les exercices ajoutés par le coach),
+ * fait sa proposition au coach, et soumet via `halex_plan_workout`
+ * (`exercises`) après validation. Jamais de PII : ids + titres + unités.
+ */
+export function registerLibraryTools(server: McpServer, planner: Planner): void {
+  server.registerTool(
+    "halex_search_exercises",
+    {
+      title: "Rechercher dans la bibliothèque d'exercices TrainHeroic",
+      description:
+        "Recherche floue dans la BIBLIOTHÈQUE d'exercices du compte TrainHeroic lié à " +
+        "l'athlète — celle du coach, donc Y COMPRIS les exercices qu'il y a ajoutés " +
+        "(la liste reflète l'état actuel). À utiliser AVANT `halex_plan_workout` avec " +
+        "`exercises` : « fait le lien » nom → exerciseId ; l'agent fait sa proposition " +
+        "au coach, qui valide, puis l'agent soumet. " +
+        "Renvoie `exerciseId` + `title` + `units` (unités suivies, ex. [\"reps\", \"lb\"] — " +
+        "à indiquer via `weightUnit` de la planification). " +
+        "Jamais d'identifiant externe ni de nom réel.",
+      inputSchema: {
+        athleteId: z.string().min(1).describe("Identifiant opaque, ex. ATH-042"),
+        query: z.string().min(1).describe("Nom (partiel) de l'exercice, ex. « deadlift » ou « squat »"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(25)
+          .default(10)
+          .describe("Nombre maximal de résultats"),
+      },
+    },
+    async (input) => {
+      const out = await planner.searchLibrary(input.athleteId, input.query, input.limit);
+      if (out.note) return err(out.note);
+      return json({ athleteId: out.athleteId, alias: out.alias, matches: out.matches });
+    },
+  );
+}
