@@ -100,6 +100,21 @@ export interface PlatformConnector {
     limit: number,
   ): Promise<ExerciseMatch[]>;
   /**
+   * HISTORIQUE d'entraînement de la plateforme (lecture LIVE, Zone 1).
+   * Sert l'outil `halex_get_training_history` : au-delà de la fenêtre de
+   * sync (90 j), lit l'historique complet d'un compte (séances, par
+   * exercice, records, rapports) via l'API native de la plateforme.
+   * Renvoie la donnée **brute** (Zone 1) — le lecteur
+   * (`src/history.ts`) la façonne + applique la politique par champ avant
+   * Zone 2. Optionnel — un connecteur qui ne l'implémente pas renvoie un
+   * refus explicite (« source sans historique »).
+   */
+  history?(
+    creds: Record<string, string>,
+    account: PlatformAccountRef,
+    query: HistoryQuery,
+  ): Promise<unknown>;
+  /**
    * Passthrough natif : exécute une requête brute de l'API plateforme
    * (TOUTES les fonctionnalités de l'API sont atteignables — ex. Nolio :
    * `POST /planned/trainings/` avec la structure `workout` complète,
@@ -160,6 +175,23 @@ export interface ExerciseMatch {
    */
   units: (string | null)[];
 }
+
+/**
+ * Requête d'HISTORIQUE d'entraînement (Zone 2 → Zone 1, via l'opaque).
+ * Union discriminée par `kind` :
+ *  - `workouts` : les SÉANCES sur une fenêtre (au-delà des 90 j de sync) ;
+ *  - `exercise` : l'historique d'UN exercice (toutes ses occurrences) ;
+ *  - `records` : records personnels (working max, PR / 1RM) ;
+ *  - `analytics` : rapport PAR ATHLÈTE (readiness / training-summary /
+ *    lift-1rm / working-max) — scoping `userIds` de l'athlète lié.
+ * La fenêtre (`startDate`/`endDate`) est OPTIONNELLE : à l'absence, la source
+ * lit sa profondeur par défaut (90 j pour TrainHeroic).
+ */
+export type HistoryQuery =
+  | { kind: "workouts"; startDate?: string; endDate?: string }
+  | { kind: "exercise"; exerciseId: number; startDate?: string; endDate?: string }
+  | { kind: "records" }
+  | { kind: "analytics"; metric: string; date?: string; dateStart?: string; dateEnd?: string; exerciseId?: number };
 
 /**
  * Un exercice d'une planification STRUCTURÉE (bibliothèque de la plateforme).

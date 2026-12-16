@@ -84,20 +84,36 @@ passthrough natif, cible **imposée** par HALex). Voir `docs/features/mcp.md`.
 
 ---
 
-## Déploiement NAS (Docker + Caddy)
+## Préparer le package de déploiement
 
-`docker-compose.yml` + `Caddyfile` du projet :
+Le **domaine public** (DDNS) n'est **pas** commité : il vit UNIQUEMENT
+dans `.env.prod` (`HALEX_DEPLOY_HOST` — gitignored ; cf
+`.env.prod.example`). Le `Caddyfile` est **généré** depuis
+`Caddyfile.template` :
 
 ```bash
-# 1re fois :
-docker compose up -d --build
-# suivi :
-docker compose up -d
+npm run package:prod
+```
+
+- lit `HALEX_DEPLOY_HOST` dans `.env.prod` (refus si invalide) ;
+- génère le `Caddyfile` (racine du repo + dans le package) ;
+- assemble **`dist/halex-prod/`** : source + `Dockerfile` +
+  `docker-compose.yml` + `Caddyfile` + `INSTALL.txt` — **pas** de `.env`,
+  **pas** de volume, **pas** de `node_modules`.
+
+## Déploiement (Docker + Caddy)
+
+**Le copier-coller est à toi** : le contenu de `dist/halex-prod/` vers le
+dossier du projet sur l'hôte de déploiement (le `.env` y reste tel quel),
+puis :
+
+```bash
+docker compose up -d --build   # 1re fois ou MAJ
 ```
 
 - **Caddy** est le seul frontal : Let's Encrypt **auto** (challenge HTTP-01
   port 80), proxy → `halex:3400` ; le port 3400 **n'est pas** publié. Le modem
-  redirige 80 + 443 vers le NAS. `HALEX_TRUST_PROXY=true` est posé par
+  redirige 80 + 443 vers l'hôte. `HALEX_TRUST_PROXY=true` est posé par
   `docker-compose` (X-Forwarded-For + cookie `Secure`) — rien à faire dans
   `.env`.
 - **Bases** : volume nommé `halex_data` (les 2 instances SQLite + WAL) —
@@ -106,7 +122,8 @@ docker compose up -d
   - `https://<domaine>/halex/` → UI Coach + API privée ;
   - `https://<domaine>/halex/mcp` → MCP Streamable HTTP (si
     `HALEX_MCP_HTTP_ENABLED=true`).
-- **MAJ du code** : recopier les fichiers changés sur le NAS puis
+- **MAJ du code** : `npm run package:prod` (regénère `Caddyfile` +
+  `dist/halex-prod/`), copier le package sur l'hôte, puis
   `docker compose up -d --build` (le build embarque le code).
 - **Base FRAÎCHE (purg)** : `docker volume rm -f halex_data` (+ `caddy_data`
   pour repartir le TLS) puis `docker compose up -d --build`. ⚠️

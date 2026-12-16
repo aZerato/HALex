@@ -1,4 +1,4 @@
-# HALex — image de production (auto-hébergement local / NAS).
+# HALex — image de production (auto-hébergement local).
 #
 # Base `node:22-slim` (Debian, glibc) volontairement : `better-sqlite3` est un
 # module NATIF — les prebuilds officielles couvrent glibc (x64/arm64) ;

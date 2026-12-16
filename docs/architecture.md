@@ -141,7 +141,7 @@ halex/
 │   ├── mock-reset.test.ts            # Ré-initialisation de l'instance brouillon
 │   └── nolio-v2.test.ts              # Intégration API v2 réelle (émulation HTTP locale 127.0.0.1)
 ├── e2e-e2e.ts                        # E2E bout-en-bout (mock) : bootstrap, multi-coach, isolation, MCP, bootstrap frais + auth
-├── Dockerfile / docker-compose.yml / Caddyfile   # Déploiement NAS (Caddy TLS Let's Encrypt, volume /data)
+├── Dockerfile / docker-compose.yml / Caddyfile   # Déploiement (Caddy TLS Let's Encrypt, volume /data)
 ├── .env.example
 ├── package.json
 └── tsconfig.json
@@ -214,7 +214,7 @@ halex/
   Volume **nommé** `data` (nom complet `halex_data` avec le préfixe projet)
   posé sur `/data`, pas de bind-mount `./data` : au 1er usage, Docker
   l'initialise **par l'image** — dont le `/data` est `chown node:node` —
-  donc le container (user `node`) y écrit toujours, quel que soit le NAS ;
+  donc le container (user `node`) y écrit toujours, quel que soit l'hôte ;
   un bind-mount auto-créé par Docker serait `root:root` →
   « unable to open database file ». Inspection / sauvegarde des fichiers :
   `docker run --rm -v halex_data:/d alpine ls -ln /d` (exporter vers un
@@ -231,24 +231,28 @@ halex/
   `HALEX_HOST=0.0.0.0` est imposé par le compose (le défaut code est
   `127.0.0.1`).
 * **Entrée publique & TLS** (`Caddyfile`, service `caddy` du compose) :
-  Caddy gère le **Let's Encrypt** du domaine `your-domain.example`
-  **tout seul** (demande + renouvellement ~30 j avant, challenge HTTP-01
-  sur le port 80) et proxy `https://<domaine>/halex/…` → `halex:3400`
+  Caddy gère le **Let's Encrypt** du domaine de déploiement **tout seul**
+  (demande + renouvellement ~30 j avant, challenge HTTP-01 sur le port 80)
+  et proxy `https://<domaine>/halex/…` → `halex:3400`. Le `Caddyfile` est
+  **GÉNÉRÉ** (pas commité) par `npm run package:prod`
+  (`scripts/package-prod.mjs`) depuis `Caddyfile.template`, le domaine
+  venant de `HALEX_DEPLOY_HOST` dans `.env.prod` (gitignored — le SEUL
+  endroit où le domaine vit).
   (préfixe `/halex` **retiré** avant le proxy — l'app reste « à la
   racine », la racine du domaine reste libre ; un redirect 308 `/halex`
   → `/halex/` impose le slash final que la résolution relative des
   assets exige). La clé privée ne rentre JAMAIS dans le conteneur HALex
   (elle vit dans le volume `caddy_data` de Caddy). Le modem redirige
-  **80 + 443** vers le NAS ; le port 3400 n'est plus publié.
+  **80 + 443** vers l'hôte ; le port 3400 n'est plus publié.
   DDNS-friendly : le cert suit le **domaine**, pas l'IP — rien à
   re-copier quand l'IP publique bouge. Un **seul** composant détient le
-  cert du domaine (pas le NAS, pas d'autre reverse proxy).
-* **Lancement** : `docker compose up -d --build` — l'entrée publique est
-  Caddy : `https://your-domain.example/halex/` (UI + API) et
-  `https://your-domain.example/halex/mcp` (si
-  `HALEX_MCP_HTTP_ENABLED=true`). Le MCP **STDIO** ne vit pas dans ce
+  cert du domaine (pas un autre conteneur, pas d'autre reverse proxy).
+* **Lancement** : `docker compose up -d --build` (package préparé par
+  `npm run package:prod`) — l'entrée publique est Caddy :
+  `https://<domaine>/halex/` (UI + API) et `https://<domaine>/halex/mcp`
+  (si `HALEX_MCP_HTTP_ENABLED=true`). Le MCP **STDIO** ne vit pas dans ce
   container : il est lancé par l'agent (ex. Hermes) avec le MÊME `.env` et
-  accès au MÊME `data` (volume partagé s'il tourne aussi sur le NAS) — il
+  accès au MÊME `data` (volume partagé s'il tourne aussi sur le même hôte) — il
   opère donc sur la MÊME instance que l'app web (même sélecteur) et
   **représente UN coach** : `HALEX_MCP_COACH=<username>` (absente +
   exactement 1 coach actif ⇒ implicite ; absente + plusieurs ⇒ refus de

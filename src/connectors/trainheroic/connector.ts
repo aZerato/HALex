@@ -6,21 +6,34 @@ import {
   TrainHeroicClient,
   TrainHeroicHttpError,
   buildSession,
+  fetchAthleteMainLiftPRs,
   fetchAthleteWorkouts,
   fetchCoachAthleteWorkouts,
   fetchCoachRoster,
+  fetchExerciseHistoryDetail,
+  fetchExerciseHistoryList,
+  fetchWorkingMaxes,
   loginTrainHeroic,
   parseWorkoutDate,
   presentAthleteWorkouts,
+  queryAnalytics,
   resolveBuildProgramId,
+  type AnalyticsMetric,
   type AthleteWorkoutView,
   type BlockSpec,
   type ExerciseSpec,
   type ProgramWorkout,
 } from "@trainheroic-unofficial/js";
-import type { ExerciseMatch, FieldManifestEntry, PlatformAccountRef, PlatformConnector, PlannedExercise } from "../contract.js";
+import type {
+  ExerciseMatch,
+  FieldManifestEntry,
+  HistoryQuery,
+  PlatformAccountRef,
+  PlatformConnector,
+  PlannedExercise,
+} from "../contract.js";
 import type { PlanInput, PlanResult, RawMetric, RawWorkout } from "../contract.js";
-import { mockPlannedWorkout } from "../mock.js";
+import { mockHistory, mockPlannedWorkout } from "../mock.js";
 import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
 import { isMockSource } from "../../config-loader.js";
 
@@ -487,4 +500,75 @@ export const trainHeroicConnector: PlatformConnector = {
       };
     }
   },
+
+  async history(
+    credsRaw: Record<string, string>,
+    account: PlatformAccountRef,
+    query: HistoryQuery,
+  ): Promise<unknown> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase()) {
+      // Brouillon : historique DÉTERMINISTE (zéro réseau) — miroir des quatre
+      // kinds pour la lecture (`halex_get_training_history`).
+      return mockHistory(account.externalId, query);
+    }
+    const client = clientFor(creds);
+    const athleteId = Number(account.externalId);
+    switch (query.kind) {
+      case "workouts": {
+        // Fenêtre par défaut : `[today-90d, today+horizon]` — le « futur »
+        // (séances planifiées) est inclus, comme le sync. Le lecteur façonne
+        // les vues (Zone 1 → Zone 2).
+        const window = {
+          startDate: query.startDate ?? isoDaysAgo(90),
+          endDate: query.endDate ?? isoDaysFromNow(PLANNING_HORIZON_DAYS),
+        };
+        return readRealWorkouts(creds, account, window);
+      }
+      case "exercise": {
+        // L'historique d'UN exercice : ses PRs + toutes ses occurrences.
+        // `ExerciseHistoryDetail` ne porte pas de `title` : on le résout
+        // dans la liste d'exercices de l'athlète (le lecteur façonne).
+        const [detail, list] = await Promise.all([
+          fetchExerciseHistoryDetail(client, query.exerciseId, athleteId),
+          fetchExerciseHistoryList(client),
+        ]);
+        const title =
+          list.find((e) => Number(e.id) === query.exerciseId)?.title ?? `Exercice ${query.exerciseId}`;
+        return { title, detail };
+      }
+      case "records":
+        return Promise.all([fetchWorkingMaxes(client), fetchAthleteMainLiftPRs(client, athleteId)]).then(
+          ([workingMaxes, mainLift]) => ({ workingMaxes, mainLift }),
+        );
+      case "analytics":
+        // Rapport PAR ATHLÈTE : scoping `userIds` de l'athlète lié.
+        // `exerciseId` requis par `lift-1rm-history` / `working-max-history`.
+        return queryAnalytics(client, {
+          metric: query.metric as AnalyticsMetric,
+          userIds: [athleteId],
+          ...(query.date ? { date: query.date } : {}),
+          ...(query.dateStart ? { dateStart: query.dateStart } : {}),
+          ...(query.dateEnd ? { dateEnd: query.dateEnd } : {}),
+          ...(query.exerciseId != null ? { exerciseId: query.exerciseId } : {}),
+        });
+    }
+  },
 };
+
+/** Il y a `n` jours (YYYY-MM-DD) — fond de l'historique (passé). */
+function isoDaysAgo(n: number): string {
+  return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+}
+
+/** Dans `n` jours (YYYY-MM-DD) — horizon de planification (le « futur »). */
+function isoDaysFromNow(n: number): string {
+  return new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * Horizon de planification (jours) — MIRROR du sync (`orchestrator.ts`) :
+ * l'historique `workouts` lit jusqu'à `today + N` pour inclure les séances
+ * PLANIFIÉES (le « futur »), comme la synchronisation.
+ */
+const PLANNING_HORIZON_DAYS = 30;

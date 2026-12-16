@@ -1,13 +1,14 @@
-# HALex — déploiement local (NAS).
+# HALex — déploiement local (Docker + Caddy).
 #
 # Lancement : `docker compose up -d --build` (première fois) ou
 #             `docker compose up -d` (suivi).
 #
-# Entrée publique : Caddy (TLS Let's Encrypt auto — le Caddyfile du projet
-# porte le domaine). Le modem redirige 80 + 443 vers le NAS ; le port 3400
-# n'est PLUS publié.
-#   https://your-domain.example/halex/          → UI Coach + API
-#   https://your-domain.example/halex/mcp      → MCP Streamable HTTP (si
+# Entrée publique : Caddy (TLS Let's Encrypt auto — le Caddyfile, GÉNÉRÉ
+# par `npm run package:prod` depuis `Caddyfile.template` + `.env.prod`
+# (`HALEX_DEPLOY_HOST`), porte le domaine). Le modem redirige 80 + 443
+# vers l'hôte de déploiement ; le port 3400 n'est PLUS publié.
+#   https://<domaine>/halex/          → UI Coach + API
+#   https://<domaine>/halex/mcp      → MCP Streamable HTTP (si
 #   HALEX_MCP_HTTP_ENABLED=true dans .env)
 #
 # Bootstrap multi-coach (1er lancement UNIQUEMENT, dans le .env de l'hôte) :

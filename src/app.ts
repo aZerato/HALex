@@ -14,6 +14,7 @@ import { PrivacyFilter } from "./privacy/filter.js";
 import { SyncOrchestrator, loadConnectionCredentials } from "./sync/orchestrator.js";
 import { Planner } from "./planner.js";
 import { PassthroughGateway } from "./passthrough.js";
+import { HistoryReader } from "./history.js";
 import { registry } from "./connectors/registry.js";
 import { encryptCredentials } from "./crypto/vault.js";
 import { createHalexMcpServer } from "./mcp/server.js";
@@ -750,6 +751,7 @@ async function buildApp(ctx: AppContext) {
             new PrivacyFilter(db, coachId),
             new Planner(db, config.masterKey, coachId),
             new PassthroughGateway(db, config.masterKey, coachId),
+            new HistoryReader(db, config.masterKey, coachId),
           );
           await server.connect(transport);
           transport.onclose = () => {

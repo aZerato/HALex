@@ -30,6 +30,12 @@ export interface SafeWorkout {
   source: string;
   summary: Record<string, unknown>;
   durationMin: number | null;
+  /**
+   * Séance PLANIFIÉE (le « futur ») : dérivée de la date (`date >= aujourd'hui`),
+   * AUCUNE colonne BDD (HALex n'a pas de moteur de migrations). `true` =
+   * à venir (prescrite, pas encore faite), `false` = déjà faite.
+   */
+  planned?: boolean;
   detail?: Record<string, unknown>;
   comments?: string;
 }
@@ -132,6 +138,8 @@ export class PrivacyFilter {
       .prepare(`SELECT a.id, a.source FROM athlete_links l JOIN platform_accounts a ON a.id = l.platform_account_id WHERE l.athlete_id = ? AND l.source IN (${sources.map(() => "?").join(",")})`)
       .all(athlete.id, ...sources) as { id: string; source: string }[];
 
+    // Séance PLANIFIÉE (le « futur ») : dérivée de la date (AUCUNE colonne BDD).
+    const todayIso = new Date().toISOString().slice(0, 10);
     const workouts: SafeWorkout[] = [];
     for (const acc of accounts) {
       const rows = this.db.raw
@@ -151,6 +159,7 @@ export class PrivacyFilter {
           source: r.source,
           summary: JSON.parse(r.summary_json) as Record<string, unknown>,
           durationMin: r.duration_min,
+          planned: r.date >= todayIso,
           ...(exposedDetail && !input.summaryOnly && r.detail_json
             ? { detail: JSON.parse(r.detail_json) as Record<string, unknown> }
             : {}),

@@ -5,7 +5,7 @@
  * données — indispensable aux tests et au démo local.
  */
 
-import type { PlanInput, RawMetric, RawWorkout } from "./contract.js";
+import type { HistoryQuery, PlanInput, RawMetric, RawWorkout } from "./contract.js";
 
 function hashSeed(input: string): number {
   let h = 0x811c9dc5;
@@ -298,6 +298,130 @@ export function mockPlannedWorkout(opts: MockPlanWindow): RawWorkout {
     detail: null,
     durationMin: plan.durationMin ?? null,
   };
+}
+
+/**
+ * Brouillon : HISTORIQUE TrainHeroic DÉTERMINISTE (zéro réseau) — miroir des
+ * quatre kinds de `history` pour la lecture live (`halex_get_training_history`).
+ * Les dates sont relatives à aujourd'hui (dans la fenêtre par défaut 90 j)
+ * pour que la lecture retourne du contenu ; les ids sont stables.
+ * Renvoie la forme BRUTE (Zone 1) — le lecteur la façonne (whitelist +
+ * politique par champ) avant Zone 2.
+ */
+export function mockHistory(_accountId: string, query: HistoryQuery): unknown {
+  const d = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+  switch (query.kind) {
+    case "workouts":
+      return [
+        {
+          id: 101,
+          date: d(2),
+          title: "Séance démo — Force",
+          program: "Programme démo",
+          team: "Équipe démo",
+          instruction: null,
+          notes: "Note libre de l'athlète (brouillon).",
+          rpe: 7,
+          logged: true,
+          personal: false,
+          blocks: [
+            {
+              order: 0,
+              title: "Force",
+              instruction: null,
+              isTest: false,
+              exercises: [
+                {
+                  exerciseId: 1,
+                  title: "Barbell Back Squat",
+                  instruction: null,
+                  notes: null,
+                  units: ["reps", "lb"],
+                  prescribed: ["5", "100"],
+                  performed: ["5", "95"],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: 102,
+          date: d(9),
+          title: "Séance démo — Hypertrophie",
+          program: "Programme démo",
+          team: "Équipe démo",
+          instruction: null,
+          notes: null,
+          rpe: 8,
+          logged: true,
+          personal: false,
+          blocks: [
+            {
+              order: 0,
+              title: "Hypertrophie",
+              instruction: null,
+              isTest: false,
+              exercises: [
+                {
+                  exerciseId: 3,
+                  title: "Overhead Press",
+                  instruction: null,
+                  notes: null,
+                  units: ["reps", "lb"],
+                  prescribed: ["3", "60"],
+                  performed: ["3", "55"],
+                },
+              ],
+            },
+          ],
+        },
+      ];
+    case "exercise":
+      // Forme brute `{ title, detail }` — comme le vrai connecteur TH.
+      return {
+        title: "Barbell Back Squat",
+        detail: {
+          liftPRs: [{ weight: 200, reps: 1, dateCompleted: d(30), units: "lb", setNumber: 1 }],
+          history: [
+            {
+              dateCompleted: d(2),
+              notes: null,
+              isLift: true,
+              param1Type: 2,
+              param2Type: 5,
+              bestEstimated1RM: 105,
+              sets: [
+                { setNumber: 1, rawValue1: 5, rawValue2: 95 },
+                { setNumber: 2, rawValue1: 5, rawValue2: 95 },
+              ],
+            },
+            {
+              dateCompleted: d(30),
+              notes: null,
+              isLift: true,
+              param1Type: 2,
+              param2Type: 5,
+              bestEstimated1RM: 100,
+              sets: [{ setNumber: 1, rawValue1: 1, rawValue2: 200 }],
+            },
+          ],
+        },
+      };
+    case "records":
+      return {
+        workingMaxes: [{ exercise_id: 1, title: "Barbell Back Squat", value: 200, type_suffix: "lb" }],
+        mainLift: {
+          athleteId: 1,
+          athleteName: "Prénom Démo",
+          prs: [{ title: "Squat", weight: 200, reps: 1, units: "lb", date: d(30) }],
+        },
+      };
+    case "analytics":
+      return [
+        { date: d(1), readiness: 82, sleep: 7.5, energy: 7 },
+        { date: d(2), readiness: 78, sleep: 6.8, energy: 6 },
+      ];
+  }
 }
 
 export interface MockPassthroughWindow {

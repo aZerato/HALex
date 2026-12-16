@@ -14,6 +14,17 @@ import type { PlatformConnector } from "../connectors/contract.js";
  * - trace `last_sync_at` / `last_sync_error` (jamais de secret dans le message).
  */
 
+/**
+ * Horizon de planification (jours) : les séances PLANIFIÉES (à date future)
+ * sont lues jusqu'à `today + N` (au-delà des 90 j de passé).
+ */
+const PLANNING_HORIZON_DAYS = 30;
+
+/** Date d'aujourd'hui + N jours (YYYY-MM-DD). */
+function isoDaysFromNow(n: number): string {
+  return new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+}
+
 export interface SyncResult {
   connectionId: string;
   source: string;
@@ -30,9 +41,13 @@ export class SyncOrchestrator {
   ) {}
 
   /**
-   * Synchronise la connexion donnée sur la fenêtre `[today-90d, today]`.
-   * `creds` : identifiants en clair, uniquement en mémoire (jamais persistés
-   * en clair — le ciphertext est le seul support de repos).
+   * Synchronise la connexion donnée. Fenêtre par défaut (à l'absence de
+   * `window`) : les SÉANCES s'étendent sur `[today-90d, today + horizon de
+   * planification]` — le futur est inclus pour ingérer les séances
+   * PLANIFIÉES (le « futur ») ; les MÉTRIQUES restent sur `[today-90d, today]`
+   * (pas de valeurs quotidiennes futures). `creds` : identifiants en clair,
+   * uniquement en mémoire (jamais persistés en clair — le ciphertext est le
+   * seul support de repos).
    */
   async syncConnection(
     connectionId: string,
@@ -45,9 +60,11 @@ export class SyncOrchestrator {
     if (!conn) throw new Error("Connexion introuvable.");
     const connector: PlatformConnector = registry.get(conn.source as "nolio" | "trainheroic");
 
-    const endIso = new Date().toISOString().slice(0, 10);
+    const todayIso = new Date().toISOString().slice(0, 10);
     const startIso = window?.startDate ?? new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
-    const win = window ?? { startDate: startIso, endDate: endIso };
+    // Séances : horizon de planification (futur) ; métriques : passé seul.
+    const workoutsWin = window ?? { startDate: startIso, endDate: isoDaysFromNow(PLANNING_HORIZON_DAYS) };
+    const metricsWin = window ?? { startDate: startIso, endDate: todayIso };
 
     // 1. Comptes (upsert par external_id).
     const accounts = await connector.listAccounts(creds);
@@ -70,12 +87,12 @@ export class SyncOrchestrator {
     for (const acc of linked) {
       const ref = { externalId: acc.external_id, externalName: "" };
       try {
-        const workoutsRows = await connector.fetchWorkouts(creds, ref, win);
+        const workoutsRows = await connector.fetchWorkouts(creds, ref, workoutsWin);
         for (const w of workoutsRows) {
           this.upsertWorkout(acc.id, conn.source, w);
           workouts++;
         }
-        const metricsRows = await connector.fetchMetrics(creds, ref, win);
+        const metricsRows = await connector.fetchMetrics(creds, ref, metricsWin);
         for (const m of metricsRows) {
           this.upsertMetric(acc.id, conn.source, m);
           metrics++;

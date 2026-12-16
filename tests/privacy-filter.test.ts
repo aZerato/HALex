@@ -79,7 +79,9 @@ beforeAll(() => {
         "m-1",
         "trainheroic",
         "acc-1",
-        "2026-12-01",
+        // Date RELATIVE à « maintenant » (toujours dans la fenêtre `days: 14`) —
+        // une date absolue (ex. 2026-12-01) finit par sortir de la fenêtre.
+        new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10),
         JSON.stringify({ hrv_rmssd: 52, resting_hr: 58, sleep_quality: 3, fatigue: 4, rpe: 8, body_weight: 78.2, free_text: "raideur au réveil" }),
         Date.now(),
       );

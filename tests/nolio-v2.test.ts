@@ -48,6 +48,18 @@ const TRAININGS = [
   },
 ];
 
+// Séances PLANIFIÉES (`/planned/trainings/`) — le « futur ».
+const PLANNED_TRAININGS = [
+  {
+    id: "ptrn_1",
+    name: "Sortie planifiée",
+    date_start: "2026-11-30",
+    time: "07:00",
+    sport: "spt_run",
+    description: "sortie à venir",
+  },
+];
+
 const ITEMS = [
   { id: "mti_1", key: "HRV", name: "Variabilité FC (HRV RMSSD)" },
   { id: "mti_2", key: "RPE", name: "RPE (effort perçu)" },
@@ -99,6 +111,7 @@ beforeAll(async () => {
 
     if (req.method === "GET" && p === "/api/v2/me/athletes/") return send(200, pageOf(ATHLETES, u.searchParams));
     if (req.method === "GET" && p === "/api/v2/real/trainings/") return send(200, pageOf(TRAININGS, u.searchParams));
+    if (req.method === "GET" && p === "/api/v2/planned/trainings/") return send(200, pageOf(PLANNED_TRAININGS, u.searchParams));
     if (req.method === "GET" && p === "/api/v2/metrics/items/") return send(200, pageOf(ITEMS, u.searchParams));
     if (req.method === "GET" && p === "/api/v2/metrics/values/") return send(200, pageOf(VALUES, u.searchParams));
     if (req.method === "GET" && p === "/api/v2/sports/") return send(200, pageOf(SPORTS, u.searchParams));
@@ -155,7 +168,10 @@ describe("connecteur Nolio — API v2 (émulation locale)", () => {
     const rows = await connector.fetchWorkouts(creds(hostRoot()), { externalId: "usr_0001", externalName: "" }, window);
     const lastAthlete = requests.filter((r) => r.path === "/api/v2/real/trainings/").at(-1)?.query.get("athlete");
     expect(lastAthlete).toBe("usr_0001");
-    expect(rows).toHaveLength(2);
+    // 2 séances réelles + 1 planifiée (le « futur », lue sur /planned/trainings/).
+    expect(rows).toHaveLength(3);
+    // La séance planifiée est ingérée (après les réelles) et porte sa description.
+    expect(rows.at(-1)).toMatchObject({ externalWorkoutId: "ptrn_1", date: "2026-11-30", title: "Sortie planifiée" });
     const first = rows[0]!;
     expect(first).toMatchObject({
       externalWorkoutId: "trn_1",

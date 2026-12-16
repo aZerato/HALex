@@ -73,6 +73,7 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
   1. Résout `ATH-042` en interne (Zone 1).
   2. Charge les séances correspondantes en conservant `source` (`"trainheroic"` ou `"nolio"`).
   3. Applique `privacy/filter.ts` : supprime `external_workout_id`, tout PII et tout champ non autorisé par `field_exposure_policies`.
+  4. Marque `planned: true` les séances à date **future** (le « futur », planifiées, pas encore faites) — dérivé de la date (`date ≥ aujourd'hui`), **aucune colonne BDD** (HALex n'a pas de moteur de migrations). La synchronisation ingère donc les séances **planifiées** (le futur, jusqu'à `today + 30 j`) : une séance planifiée par l'agent est **lue** et visible ici.
 
 ### `halex_get_metrics`
 - **Description :** Récupère les métriques quotidiennes / readiness d'un athlète par source sur une période.
@@ -82,6 +83,53 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
   - `days` (`number`, défaut `14`, max `90`)
 - **Traitement :**
   - Ne retourne **que** les clés explicitement autorisées dans `field_exposure_policies` pour cet athlète et cette source. Si aucun champ métrique n'est activé, retourne une liste vide accompagnée d'une note indiquant que les métriques sont masquées par la politique de confidentialité.
+
+### `halex_get_training_history` — historique d'entraînement (lecture LIVE)
+- **Description :** Lit l'**historique d'entraînement complet** du compte
+  TrainHeroic **lié à l'athlète** — **au-delà de la fenêtre de
+  synchronisation (90 j)**, en lecture **LIVE** via l'API native (SDK).
+  Complète `halex_get_workouts` (qui lit la base locale synchronisée,
+  plafonnée à 90 j) : ici, pas de plafond — la fenêtre est **optionnelle**.
+- **Quatre formes** (`kind`) :
+  - `workouts` — les **séances** de la fenêtre (`startDate`/`endDate`
+    optionnels ; à l'absence, `[today-90j, today + 30j]` — le **futur**
+    (séances **planifiées**) est inclus, comme la synchronisation ;
+    chaque séance porte `planned: true` si à date future) ;
+  - `exercise` — l'historique d'**un exercice** (toutes ses occurrences :
+    séries/charges/1RM) — `exerciseId` requis ;
+  - `records` — **records personnels** (working max + PR / 1RM des
+    levées principales) ;
+  - `analytics` — **rapport par athlète** — `metric` requis
+    (`readiness-athlete`, `training-summary-athlete`, `lift-1rm-history`,
+    `working-max-history` ; les deux derniers prennent aussi
+    `exerciseId`).
+- **Entrées :** `athleteId` (`string`), `source` (`"trainheroic"` — seule
+  source avec historique), `kind` (enum ci-dessus), puis selon la forme :
+  `startDate`/`endDate` (`YYYY-MM-DD`, optionnels), `exerciseId`
+  (`number`), `metric` (`string`), `date`/`dateStart`/`dateEnd`
+  (`YYYY-MM-DD`, optionnels).
+- **Traitement :** `src/history.ts` (lecteur **scopé par coach**, comme le
+  `Planner` / la `PassthroughGateway`) :
+  1. résout `ATH-XXX` → compte lié + credentials (Zone 1) ;
+  2. lecture LIVE (SDK `@trainheroic-unofficial`) ;
+  3. **façonnage** : seule une **whitelist** de champs sportifs franchit
+     (jamais d'id externe `teamId` / `programWorkoutId` /
+     `savedWorkoutSet…`, jamais de nom réel) ;
+  4. **politique par champ** : les **textes libres** (notes de séance /
+     par exercice) ne passent que si `workouts.comments` est **exposée**
+     (masquage par défaut, comme `halex_get_workouts`) ; le `detail`
+     (série par série) n'apparaît que si `workouts.detail` est exposée ;
+  5. **épurement** (`src/privacy/scrub.ts`) : filet de sécurité final
+     (PII / GPS / secrets / refs d'athlète) sur la charge façonnée.
+- **Sortie :** `{athleteId, alias, source, kind, …}` — `workouts`
+  (mêmes `SafeWorkout` que `halex_get_workouts`), `exercise`
+  (`{id, title, sessions: [{date, sets, best1rm}], personalRecords}`),
+  `records` (`{workingMaxes, mainLiftPRs}`), `analytics` (`{metric,
+  data}`), ou `note` lisible (source sans historique, compte non lié,
+  fenêtre vide). Jamais d'identifiant externe ni de nom réel.
+- **Réfus lisible :** source sans historique (ex. Nolio — « pas de
+  lecture d'historique »), opaque inconnu, athlète sans compte TrainHeroic
+  lié.
 
 ### `halex_get_privacy_manifest`
 - **Description :** Permet à l'agent IA de savoir quels champs sont actuellement autorisés ou masqués pour un athlète donné, afin d'éviter de redemander des données volontairement bloquées par le coach.
@@ -240,7 +288,7 @@ pare-feu / planification / passthrough **scopées à ce coach** :
 
 ### Configuration côté Claude (compatible)
 
-URL publique : `https://your-domain.example/halex/mcp` (l'app vit
+URL publique : `https://<domaine>/halex/mcp` (l'app vit
 sous `/halex` — le préfixe est retiré par Caddy avant le proxy, cf
 `Caddyfile` ; TLS géré par Caddy, cf `docs/architecture.md` §6 — la clé
 est la MÊME en HTTP ou HTTPS). Le port 3400 n'est plus publié :
@@ -263,7 +311,7 @@ bêta — utiliser **Claude Code** / **Claude Desktop** ci-contre
 {
   "mcpServers": {
     "halex": {
-      "url": "https://your-domain.example/halex/mcp",
+      "url": "https://<domaine>/halex/mcp",
       "headers": { "Authorization": "Bearer <clé>" }
     }
   }
@@ -275,17 +323,17 @@ ne figure pas dans le fichier de config.)
 
 **Claude Code** (CLI) :
 ```bash
-claude mcp add --transport http --header "Authorization: Bearer <clé>" halex https://your-domain.example/halex/mcp
+claude mcp add --transport http --header "Authorization: Bearer <clé>" halex https://<domaine>/halex/mcp
 ```
 
 **MCP SDK (TypeScript)** — `requestInit` :
 ```ts
-new StreamableHTTPClientTransport(new URL("https://your-domain.example/halex/mcp"), {
+new StreamableHTTPClientTransport(new URL("https://<domaine>/halex/mcp"), {
   requestInit: { headers: { authorization: `Bearer ${key}` } },
 });
 ```
 
-**Variante STDIO** (Claude sur le NAS, ou machine avec le CLI Docker) :
+**Variante STDIO** (Claude sur l'hôte de déploiement, ou machine avec le CLI Docker) :
 pas de clé, pas de réseau — Claude lance le serveur dans le conteneur. Le
 processus **représente UN coach** : `HALEX_MCP_COACH=<username>` dans le
 `.env` (absente + exactement 1 coach actif ⇒ implicite ; plusieurs ⇒

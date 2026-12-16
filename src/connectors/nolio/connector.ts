@@ -190,6 +190,18 @@ interface RealTrainingRow {
   source?: string | null;
   debrief?: { rpe?: number | null; comment?: string | null };
 }
+/** Séance PLANIFIÉE (`/planned/trainings/`) — le « futur » : non encore faite. */
+interface PlannedTrainingRow {
+  id: string;
+  name: string;
+  date_start: string;
+  time?: string | null;
+  sport?: string;
+  description?: string | null;
+  duration?: { value: number; unit: string };
+  distance?: { value: number; unit: string };
+  rpe?: number | null;
+}
 interface MetricValueRow {
   id: string;
   item: string;
@@ -275,12 +287,15 @@ export const nolioConnector: PlatformConnector = {
       // Fausse API : état brouillon partagé (les ajouts d'Hermes y figurent).
       return readWorkouts("nolio", account.externalId, "endurance", window);
     }
-    const rows = await listAll<RealTrainingRow>(creds, "/real/trainings/", {
-      athlete: athleteParam(account),
-      from: window.startDate,
-      to: window.endDate,
-    });
-    return rows.map((r) => {
+    // SÉANCES RÉELLES (`/real/trainings/`) + PLANIFIÉES (`/planned/trainings/`) :
+    // le « futur » (séances planifiées) est ingéré sur la même fenêtre que le
+    // passé — l'agent les voit via `halex_get_workouts` (dérive `planned`).
+    const athlete = athleteParam(account);
+    const [real, planned] = await Promise.all([
+      listAll<RealTrainingRow>(creds, "/real/trainings/", { athlete, from: window.startDate, to: window.endDate }),
+      listAll<PlannedTrainingRow>(creds, "/planned/trainings/", { athlete, from: window.startDate, to: window.endDate }),
+    ]);
+    const realWorkouts = real.map((r) => {
       const durSec = r.duration?.value ?? 0;
       const durationMin = durSec > 0 ? Math.round(durSec / 60) : null;
       const rpe = r.debrief?.rpe ?? null;
@@ -300,6 +315,28 @@ export const nolioConnector: PlatformConnector = {
         comments: r.debrief?.comment ? r.debrief.comment : undefined,
       };
     });
+    // Défense : si l'API ignore les filtres de dates, on filtre côté client.
+    const plannedWorkouts = planned
+      .filter((r) => r.date_start >= window.startDate && r.date_start <= window.endDate)
+      .map((r) => {
+        const durSec = r.duration?.value ?? 0;
+        const durationMin = durSec > 0 ? Math.round(durSec / 60) : null;
+        return {
+          externalWorkoutId: r.id,
+          date: r.date_start,
+          title: r.name,
+          summary: {
+            type: "training",
+            distance_km: r.distance?.value ?? null,
+            duration_min: durationMin,
+            rpe: r.rpe ?? null,
+          },
+          detail: null,
+          durationMin,
+          comments: r.description ? r.description : undefined,
+        };
+      });
+    return [...realWorkouts, ...plannedWorkouts];
   },
 
   async fetchMetrics(

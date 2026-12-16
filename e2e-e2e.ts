@@ -406,6 +406,131 @@ let thConnId = "";
   await clientS.close();
 }
 
+// 4g. HISTORIQUE TrainHeroic (lecture LIVE, au-delà de 90 j) — clé A.
+{
+  const clientH = new Client({ name: "e2e-history", version: "0" });
+  await clientH.connect(mcpTransport(base, keyA));
+  ok((await clientH.listTools()).tools.some((t) => t.name === "halex_get_training_history"), "outil halex_get_training_history présent");
+
+  // workouts : les séances façonnées (détail exposé par défaut, notes sensibles masquées).
+  const wRes = (await clientH.callTool({
+    name: "halex_get_training_history",
+    arguments: { athleteId: "ATH-001", source: "trainheroic", kind: "workouts" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const wJson = JSON.parse(wRes.content[0]!.text) as {
+    athleteId: string; alias: string; source: string; kind: string;
+    workouts: { date: string; title: string; source: string; summary: Record<string, unknown>; detail?: Record<string, unknown>; comments?: string }[];
+  };
+  ok(
+    !wRes.isError && wJson.athleteId === "ATH-001" && wJson.alias === "Faucon" && wJson.source === "trainheroic" &&
+      wJson.workouts.length === 2 &&
+      wJson.workouts.every((w) => typeof w.date === "string" && typeof w.title === "string" && w.summary.type === "strength" && w.detail !== undefined) &&
+      wJson.workouts.every((w) => w.comments === undefined),
+    "historique workouts : 2 séances façonnées (détail exposé, notes sensibles absentes)",
+  );
+  ok(!/Équipe démo|Programme démo/.test(wRes.content[0]!.text), "historique workouts : whitelist — pas de programme/équipe bruts");
+
+  // exercise : l'historique d'UN exercice (titre + occurrences séries/charges).
+  const eRes = (await clientH.callTool({
+    name: "halex_get_training_history",
+    arguments: { athleteId: "ATH-001", source: "trainheroic", kind: "exercise", exerciseId: 1 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const eJson = JSON.parse(eRes.content[0]!.text) as {
+    exercise: { id: number; title: string; sessions: { date: string; sets: unknown[] }[]; personalRecords: unknown[] };
+  };
+  ok(
+    !eRes.isError && eJson.exercise.title === "Barbell Back Squat" && eJson.exercise.sessions.length === 2 &&
+      eJson.exercise.sessions.every((s) => typeof s.date === "string" && Array.isArray(s.sets)),
+    "historique exercise : titre + 2 occurrences (séries/charges)",
+  );
+
+  // records : working max + PR / 1RM (jamais de nom réel).
+  const rRes = (await clientH.callTool({
+    name: "halex_get_training_history",
+    arguments: { athleteId: "ATH-001", source: "trainheroic", kind: "records" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const rJson = JSON.parse(rRes.content[0]!.text) as {
+    records: { workingMaxes: { title: string; value: number; unit: string }[]; mainLiftPRs: { title: string; weight: number; reps: number }[] };
+  };
+  ok(
+    !rRes.isError && rJson.records.workingMaxes.length === 1 && rJson.records.workingMaxes[0]!.value === 200 &&
+      rJson.records.mainLiftPRs.length === 1 && rJson.records.mainLiftPRs[0]!.title === "Squat",
+    "historique records : working max + PR / 1RM",
+  );
+  ok(!/Prénom/.test(rRes.content[0]!.text), "historique records : pas de nom réel");
+
+  // analytics : rapport PAR ATHLÈTE (readiness).
+  const aRes = (await clientH.callTool({
+    name: "halex_get_training_history",
+    arguments: { athleteId: "ATH-001", source: "trainheroic", kind: "analytics", metric: "readiness-athlete" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const aJson = JSON.parse(aRes.content[0]!.text) as { analytics: { metric: string; data: unknown[] } };
+  ok(
+    !aRes.isError && aJson.analytics.metric === "readiness-athlete" && Array.isArray(aJson.analytics.data) && aJson.analytics.data.length === 2,
+    "historique analytics : rapport readiness (2 jours)",
+  );
+
+  // Nolio : REFUSÉ (pas de lecture d'historique).
+  const nRes = (await clientH.callTool({
+    name: "halex_get_training_history",
+    arguments: { athleteId: "ATH-001", source: "nolio", kind: "workouts" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const nJson = JSON.parse(nRes.content[0]!.text) as { note?: string };
+  ok(/sans historique/i.test(nJson.note ?? ""), "historique Nolio : refusé (pas de lecture d'historique)");
+  await clientH.close();
+}
+
+// 4h. SÉANCES PLANIFIÉES (le « futur ») — Nolio ET TrainHeroic (clé A).
+{
+  const clientP = new Client({ name: "e2e-planned", version: "0" });
+  await clientP.connect(mcpTransport(base, keyA));
+  const future = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+
+  // Planifier une séance à DATE FUTURE sur Nolio (TEXTE) et TrainHeroic.
+  const planNolio = (await clientP.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "nolio", name: "Sortie future Nolio", date: future, sportName: "Course", distanceKm: 10 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const planNolioJson = JSON.parse(planNolio.content[0]!.text) as { results: { ok: boolean }[] };
+  ok(!planNolio.isError && planNolioJson.results.length === 2 && planNolioJson.results.every((r) => r.ok), "futur : plan Nolio (date future) écrit (2 comptes Nolio)");
+
+  const planTh = (await clientP.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "trainheroic", name: "Squat future TH", date: future, durationMin: 45 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const planThJson = JSON.parse(planTh.content[0]!.text) as { results: { ok: boolean }[] };
+  ok(!planTh.isError && planThJson.results.length === 1 && planThJson.results.every((r) => r.ok), "futur : plan TH (date future) écrit");
+
+  // Sync : la fenêtre inclut le futur → les séances planifiées sont ingérées.
+  await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie);
+  await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie);
+
+  // Lecture : la plage FUTURE renvoie les séances planifiées (`planned: true`).
+  const fut = (await clientP.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: "ATH-001", source: "all", startDate: future, endDate: future },
+  })) as { content: { text: string }[]; isError: boolean };
+  const futJson = JSON.parse(fut.content[0]!.text) as { workouts: { source: string; planned: boolean }[] };
+  const futureSources = new Set(futJson.workouts.map((w) => w.source));
+  ok(
+    !fut.isError && futJson.workouts.length >= 2 &&
+      futJson.workouts.every((w) => w.planned === true) &&
+      futureSources.has("nolio") && futureSources.has("trainheroic"),
+    "futur : Nolio + TH — les séances planifiées sont visibles (planned=true)",
+  );
+
+  // Un range PASSÉ ne contient PAS les séances planifiées.
+  const past = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+  const pastRes = (await clientP.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: "ATH-001", source: "all", startDate: past, endDate: past },
+  })) as { content: { text: string }[]; isError: boolean };
+  const pastJson = JSON.parse(pastRes.content[0]!.text) as { workouts: { planned: boolean }[] };
+  ok(!pastRes.isError && pastJson.workouts.every((w) => w.planned === false), "passé : les séances sont planned=false (pas de fuite du futur)");
+
+  await clientP.close();
+}
+
 // ============================================================================
 // 5. ISOLATION MULTI-COACH : coach B, sa propre clé, son propre référentiel.
 // ============================================================================

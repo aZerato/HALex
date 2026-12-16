@@ -10,7 +10,10 @@ Un connecteur est *déclaratif* et implémente :
   (cf. §3).
 * `testConnection(creds)` — vérification sans side-effect lourd.
 * `listAccounts(creds)` — comptes/athlètes visibles pour la liaison.
-* `fetchWorkouts(creds, account, window)` — séances brutes (Zone 1).
+* `fetchWorkouts(creds, account, window)` — séances brutes (Zone 1) ; la
+  fenêtre de synchro s'étend sur l'**horizon de planification** (le
+  **futur** : séances **planifiées**, jusqu'à `today + 30 j`) en plus du
+  passé (90 j).
 * `fetchMetrics(creds, account, window)` — métriques brutes (Zone 1).
 * `planWorkout?(creds, account, plan)` — **écriture optionnelle** :
   planifier une séance sur la plateforme. Elle n'est atteignable que
@@ -33,6 +36,19 @@ Un connecteur est *déclaratif* et implémente :
   `halex_search_exercises`, voir `mcp.md`). Un connecteur sans
   implémentation renvoie un motif de refus explicite (« source sans
   bibliothèque »).
+* `history?(creds, account, query)` — **historique d'entraînement**
+  (lecture LIVE, optionnelle) : lit l'historique complet d'un compte
+  **au-delà de la fenêtre de sync (90 j)** — séances, par exercice,
+  records, rapports — via l'API native de la plateforme. Sert l'outil MCP
+  `halex_get_training_history` (voir `mcp.md`). Le `query` est une union
+  discriminée par `kind` (`workouts` / `exercise` / `records` /
+  `analytics`) ; la fenêtre (`startDate`/`endDate`) est optionnelle. Le
+  connecteur renvoie la donnée **brute** (Zone 1) — c'est le lecteur
+  `src/history.ts` (scopé par coach) qui la **façonne** (whitelist de
+  champs sportifs, politique par champ sur les notes) puis **épure**
+  (`src/privacy/scrub.ts`) avant Zone 2. Un connecteur sans implémentation
+  renvoie un motif de refus explicite (« source sans historique » — ex.
+  Nolio).
 * `passthroughCall?(creds, account, req)` — **passthrough natif**
   (optionnel) : exécute une requête **brute** de l'API plateforme —
   TOUTES les fonctionnalités de l'API sont atteignables (ex. Nolio :
@@ -90,9 +106,11 @@ BROUILLON / OFFICIELLE.
 * **Routes lues :** `GET /me/` (identité du coach), `GET /me/athletes/`
   (athlètes coachés, drapeau `has_api_access`), `GET /real/trainings/`
   (paramètre `?athlete=usr_…` pour un athlète géré, **omis** pour le compte
-  propre), `GET /metrics/items/` + `GET /metrics/values/` (valeurs
-  quotidiennes), `GET /sports/` (catalogue global, pour résoudre le
-  `sport: spt_…` à l'écriture).
+  propre) **+ `GET /planned/trainings/`** (les séances **planifiées** — le
+  « futur » — ingérées par la synchro, mêmes `?athlete=`/`date_from`/
+  `date_to` ; filtre de dates **côté client**), `GET /metrics/items/` +
+  `GET /metrics/values/` (valeurs quotidiennes), `GET /sports/` (catalogue
+  global, pour résoudre le `sport: spt_…` à l'écriture).
 * **Écriture :** `POST /planned/trainings/` — corps
   `PlannedTrainingCreateRequest` : `name`, `date_start` (YYYY-MM-DD),
   `sport` (`spt_…`), `athletes: [usr_…]` (jamais `?athlete=` sur un
@@ -135,6 +153,22 @@ BROUILLON / OFFICIELLE.
   remonte (jamais de mélange de comptes). `presentAthleteWorkouts` fond
   la copie prescrite et la copie enregistrée en une vue : blocs →
   exercices (`prescribed`/`performed`, unités), `rpe`, notes.
+* **Historique (LIVE, au-delà de 90 j)** : `history` (contrat) — lecture
+  live via le SDK, **au-delà de la fenêtre de sync (90 j)**, servie par
+  l'outil `halex_get_training_history` et façonnée/épurée par
+  `src/history.ts` (scopé par coach) :
+  - `workouts` : les séances (mêmes vues `presentAthleteWorkouts`) —
+    fenêtre optionnelle (défaut `[today-90j, today+30j]` — le **futur**
+    (séances planifiées) est inclus, comme la synchro) ;
+  - `exercise` : l'historique d'**un exercice**
+    (`fetchExerciseHistoryDetail` — occurrences séries/charges/1RM +
+    PRs) ; le titre est résolu dans la liste d'exercices
+    (`fetchExerciseHistoryList`) car le `ExerciseHistoryDetail` SDK ne
+    porte pas de `title` ;
+  - `records` : `fetchWorkingMaxes` + `fetchAthleteMainLiftPRs`
+    (working max + PR / 1RM des levées principales) ;
+  - `analytics` : `queryAnalytics` **par athlète** (`readiness-athlete`,
+    `training-summary-athlete`, `lift-1rm-history`, `working-max-history`).
 * **Champs réels :** `metrics.rpe` (RPE de séance) ; **pas** de flux
   quotidien `free_text` ni `body_weight` (non produits sur le chemin réel
   — le texte libre de l'athlète passe par `workouts.comments` = notes de
