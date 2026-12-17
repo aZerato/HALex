@@ -192,16 +192,25 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
     `sets`, `reps`/`weight` scalaire ou tableau, `weightUnit` (« kg »/« lb »,
     défaut « lb »), `rpe`, `instruction`, `superset`, `blockTitle`,
     `blockInstruction`)
+  - `dryRun` (`boolean`, optionnel) — **valide SANS rien écrire** : renvoie
+    la `preview` de ce qui serait créé (Nolio : `dry_run` de l'API ;
+    TrainHeroic : validation des unités contre la bibliothèque, sans
+    publication). Symétrique des deux sources.
 - **Traitement :** `src/planner.ts` résout `ATH-XXX` → comptes liés
   (Zone 1), déchiffre les credentials (Zone 1), appelle `planWorkout` du
   connecteur (Nolio : `POST /api/v2/planned/trainings/` ; TrainHeroic :
   calendrier « coach-writable » de l'athlète — `buildSession` + `publish`
   du SDK, la même écriture que l'app web TH ; STRUCTURÉE : les blocs sont
   **validés contre la bibliothèque AVANT toute écriture** — échec = rien
-  d'écrit, brouillon partiel abandonné).
-- **Sortie :** `{athleteId, alias, results: [{source, ok, message}]}` —
+  d'écrit, brouillon partiel abandonné). `dryRun: true` → le connecteur
+  **valide sans rien écrire** (Nolio : `dry_run` de l'API ; TrainHeroic :
+  `resolveExerciseUnits` contre la bibliothèque, sans `buildSession`) et
+  renvoie la `preview` (+ `advisories` pour le structuré TH).
+- **Sortie :** `{athleteId, alias, results: [{source, ok, message, dryRun?, preview?, advisories?}]}` —
   opaque + pseudo + récapitulatif ; une source en échec ne bloque pas les
-  autres. Opaque inconnu → erreur sans révéler d'identité. 
+  autres. En dry-run : `dryRun: true`, `preview` (ce qui serait créé, jamais d'id
+  externe), `advisories` (notes/avertissements de validation — TH structuré).
+  Opaque inconnu → erreur sans révéler d'identité. 
 
 ### `halex_platform_call` — passthrough natif (exception d'écriture documentée)
 - **Principe :** HALex est **juste là pour l'anonymisation**. L'agent
@@ -264,6 +273,7 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 - *« Compare la charge muscu (TrainHeroic) et le volume course (Nolio) de Faucon ce mois-ci. »* → appelle `halex_get_workouts(athleteId: "ATH-042", source: "all", ...)`.
 - *« Ajoute une sortie de 10 km d'endurance pour Faucon jeudi à 7h, RPE 5. »* → appelle `halex_plan_workout(athleteId: "ATH-042", source: "all", name: "Sortie 10 km endurance", date: <jeudi>, time: "07:00", sportName: "Course", distanceKm: 10, rpe: 5)` ; l'agent relaie le `results` (quelle source a reçu la séance, ou pourquoi elle a été refusée).
 - *« Programme une séance de squat pour Faucon : 5 × 5 à 100/102.5/105, plus un superset gainage. »* → workflow STRUCTURÉE : `halex_search_exercises(athleteId: "ATH-042", query: "squat")` pour « faire le lien » nom → `exerciseId` → **l'agent fait sa proposition au coach** (exercice, charges, supersets) → le coach valide → `halex_plan_workout(athleteId: "ATH-042", source: "trainheroic", name: "Squat", date: <date>, exercises: [{ exerciseId, sets: 5, reps: 5, weight: [100, 102.5, 105], weightUnit: "lb" }, { …, superset: "Gainage" }])` ; la séance STRUCTURÉE apparaît dans le calendrier TrainHeroic de l'athlète (exercices, séries, poids par série — pas un simple texte).
+- *« Avant de publier, montre-moi ce que cette séance de squat **créerait** pour Faucon. »* → `halex_plan_workout(athleteId: "ATH-042", source: "trainheroic", name: "Squat", date: <date>, exercises: […], dryRun: true)` : l'agent relaie `results[].preview` (ce qui serait créé) et `advisories` (validation), **sans rien écrire** — puis, après validation du coach, il re-soumet **sans** `dryRun` (publication réelle).
 - *« Programme un intervalle 10' / 15' / 5' avec allure pour Faucon jeudi »* → appelle `halex_platform_call(source: "nolio", athleteId: "ATH-042", method: "POST", path: "/planned/trainings/", body: { name, date_start, sport, workout: [ {kind:"step", targets:[{type:"zone"}]}, {kind:"repeat", times:4, steps:[…]}, … ] })` : le corps natif (nœuds `workout`, cibles pace/zone) transite **intact** à part la cible imposée par HALex ; pour valider le corps d'abord : `dry_run: true` dans le corps.
 
 ---

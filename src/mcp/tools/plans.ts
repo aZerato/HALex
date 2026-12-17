@@ -16,6 +16,11 @@ import { json, err } from "../format.js";
  *   - STRUCTURÉE (`exercises`) : TrainHeroic uniquement — exercices de la
  *     BIBLIOTHÈQUE (`halex_search_exercises`) avec séries/reps/poids/RPE/
  *     supersets, publiée dans le calendrier de l'athlète.
+ *
+ * Dry-run (`dryRun: true`) : valide la demande et renvoie la preview de ce
+ * qui serait créé, SANS rien écrire — symétrique des deux sources (Nolio :
+ * `dry_run` de l'API ; TrainHeroic : validation des unités contre la
+ * bibliothèque, sans publication).
  */
 export function registerPlanTools(server: McpServer, planner: Planner): void {
   server.registerTool(
@@ -31,8 +36,10 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         "(TrainHeroic uniquement) : exercices de la BIBLIOTHÈQUE avec séries/reps/" +
         "poids par série/RPE/supersets. Workflow attendu : `halex_search_exercises` " +
         "pour « faire le lien » nom → exerciseId, proposer au coach, soumettre après " +
-        "validation. Renvoie uniquement le code opaque, le pseudo et le " +
-        "récapitulatif — jamais d'identifiant externe.",
+        "validation. `dryRun: true` valide la demande SANS rien écrire (chaque `results[]` " +
+        "porte `dryRun: true`, `preview` et, pour le structuré TrainHeroic, `advisories`). " +
+        "Renvoie uniquement le code opaque, le pseudo et le récapitulatif — jamais " +
+        "d'identifiant externe.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
         source: z.enum(["nolio", "trainheroic", "all"]).default("all").describe("Plateforme cible (défaut : toutes les sources liées)"),
@@ -68,6 +75,15 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
           .min(1)
           .optional()
           .describe("Planification STRUCTURÉE (bibliothèque TrainHeroic uniquement) — à l'absence : planification TEXTE. Les `exerciseId` viennent de `halex_search_exercises`"),
+        dryRun: z
+          .boolean()
+          .optional()
+          .describe(
+            "Dry-run : valide la planification et renvoie la preview de ce qui serait créé, SANS rien écrire " +
+              "(Nolio : dry_run de l'API — le corps est validé sans être créé ; TrainHeroic : les unités sont validées " +
+              "contre la bibliothèque, sans publication). Symétrique des deux sources ; `results[].preview` porte le " +
+              "récapitulatif, `results[].advisories` les avertissements de validation (TrainHeroic structuré).",
+          ),
       },
     },
     async (input) => {
@@ -81,6 +97,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         rpe: input.rpe,
         description: input.description,
         exercises: input.exercises,
+        dryRun: input.dryRun,
       });
       if (out.note) return err(out.note);
       const allOk = out.results.length > 0 && out.results.every((r) => r.ok);

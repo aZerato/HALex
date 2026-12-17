@@ -239,6 +239,25 @@ describe("connecteur Nolio — API v2 (émulation locale)", () => {
     expect(plannedBody?.sport).toBe("spt_bike");
   });
 
+  it("planWorkout : dry_run — le corps porte dry_run: true, rien n'est créé", async () => {
+    const res = await connector.planWorkout!(creds(fullPrefix()), { externalId: "usr_0002", externalName: "" }, {
+      name: "Sortie dry",
+      date: "2026-12-15",
+      time: "07:00",
+      sportName: "Course",
+      distanceKm: 8,
+      rpe: 5,
+      dryRun: true,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.dryRun).toBe(true);
+    expect(res.externalEventId).toBeUndefined();
+    expect(typeof res.preview).toBe("string");
+    expect((res.preview ?? "").length).toBeGreaterThan(0);
+    // Le corps porte bien `dry_run: true` (validation Nolio sans création).
+    expect(plannedBody).toMatchObject({ name: "Sortie dry", sport: "spt_run", dry_run: true, athletes: ["usr_0002"] });
+  });
+
   it("enveloppe d'erreur : code reformulé, jamais le secret", async () => {
     const bad = { api_key: "nolio_sk_bad_token", base_url: hostRoot() };
     await expect(connector.testConnection(bad)).rejects.toThrow(/permission_denied/);

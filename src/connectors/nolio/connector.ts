@@ -238,6 +238,21 @@ function canonicalKeyFor(item: { key?: string; name: string }): string | null {
   return null;
 }
 
+/**
+ * DRY-RUN : description lisible de ce qui **serait** créé — jamais d'id
+ * externe, uniquement le récapitulatif de la demande. Symétrique mock/réel
+ * (la preview porte le même contenu dans les deux branches).
+ */
+function nolioPlanPreview(plan: PlanInput): string {
+  const parts: string[] = [`sport « ${plan.sportName} »`];
+  if (plan.time) parts.push(`départ ${plan.time}`);
+  if (plan.durationMin != null) parts.push(`${plan.durationMin} min`);
+  if (plan.distanceKm != null) parts.push(`${plan.distanceKm} km`);
+  if (plan.rpe != null) parts.push(`RPE ${plan.rpe}`);
+  if (plan.description?.trim()) parts.push(`note : « ${plan.description.trim()} »`);
+  return `Séance « ${plan.name} » — Nolio, ${plan.date} — ${parts.join(", ")}.`;
+}
+
 export const nolioConnector: PlatformConnector = {
   id: "nolio",
   label: "Nolio",
@@ -379,6 +394,7 @@ export const nolioConnector: PlatformConnector = {
     if ((plan.exercises ?? []).length > 0) {
       return {
         ok: false,
+        dryRun: plan.dryRun,
         date: plan.date,
         name: plan.name,
         message:
@@ -389,12 +405,25 @@ export const nolioConnector: PlatformConnector = {
     if (!plan.sportName) {
       return {
         ok: false,
+        dryRun: plan.dryRun,
         date: plan.date,
         name: plan.name,
         message: "Planification Nolio (TEXTE) : `sportName` requis (sport du catalogue Nolio).",
       };
     }
     if (isMockBase()) {
+      if (plan.dryRun) {
+        // DRY-RUN brouillon : rien n'est écrit dans l'état partagé (la
+        // preview est la même que sur l'API réelle).
+        return {
+          ok: true,
+          dryRun: true,
+          date: plan.date,
+          name: plan.name,
+          message: `Dry-run Nolio : le corps est validé, rien d'écrit.`,
+          preview: nolioPlanPreview(plan),
+        };
+      }
       // Écriture brouillon : la séance entre dans l'état partagé — visible
       // à la lecture LIVE suivante (façon « la fausse API est modifiée »).
       const w = mockPlannedWorkout({ source: "nolio", account: account.externalId, plan });
@@ -409,7 +438,7 @@ export const nolioConnector: PlatformConnector = {
     }
     const sport = await resolveSport(creds, plan.sportName);
     if (!sport) {
-      return { ok: false, date: plan.date, name: plan.name, message: `Sport « ${plan.sportName} » introuvable dans le catalogue Nolio.` };
+      return { ok: false, dryRun: plan.dryRun, date: plan.date, name: plan.name, message: `Sport « ${plan.sportName} » introuvable dans le catalogue Nolio.` };
     }
     const body: Record<string, unknown> = {
       name: plan.name,
@@ -423,6 +452,23 @@ export const nolioConnector: PlatformConnector = {
     if (plan.rpe != null) body.rpe = plan.rpe;
     // Le compte propre n'est nommé ni par `athletes` ni par `group`.
     if (account.externalId !== "self") body.athletes = [account.externalId];
+    if (plan.dryRun) {
+      // DRY-RUN : le corps est validé par Nolio (`dry_run`) SANS être créé —
+      // le même mécanisme que le `dry_run` du passthrough. Renvoie la preview.
+      body.dry_run = true;
+      await nolioFetch(creds, "/planned/trainings/", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      return {
+        ok: true,
+        dryRun: true,
+        date: plan.date,
+        name: plan.name,
+        message: `Dry-run Nolio : le corps est validé par l'API, rien d'écrit.`,
+        preview: nolioPlanPreview(plan),
+      };
+    }
     const res = await nolioFetch(creds, "/planned/trainings/", {
       method: "POST",
       body: JSON.stringify(body),

@@ -253,6 +253,13 @@ export interface PlanInput {
    * À l'absence : planification TEXTE (sport / cardio / note libre).
    */
   exercises?: PlannedExercise[];
+  /**
+   * DRY-RUN : valide la planification et renvoie la `preview` de ce qui
+   * serait créé, **sans rien écrire**. (Nolio : `dry_run` de l'API — le corps
+   * est validé sans commettre ; TrainHeroic : les unités sont validées contre
+   * la bibliothèque sans publication.) Symétrique des deux sources.
+   */
+  dryRun?: boolean;
 }
 
 /** Résultat d'une planification (sanité : jamais d'identifiant externe). */
@@ -264,6 +271,18 @@ export interface PlanResult {
   name: string;
   /** Message lisible (succès ou motif du refus). */
   message: string;
+  /** `true` si c'est un dry-run (rien n'a été écrit). */
+  dryRun?: boolean;
+  /**
+   * Dry-run : description lisible de ce qui **serait** créé (jamais d'id
+   * externe — uniquement le récapitulatif de la demande).
+   */
+  preview?: string;
+  /**
+   * Dry-run : notes/avertissements de validation (TrainHeroic structuré —
+   * unités validées contre la bibliothèque, jamais d'identifiant).
+   */
+  advisories?: { notes: string[]; warnings: string[] };
 }
 
 /** Référence compte plateforme (brut — Zone 1 uniquement). */

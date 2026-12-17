@@ -185,6 +185,11 @@ BROUILLON / OFFICIELLE.
     contre la bibliothèque AVANT toute écriture** : échec = rien d'écrit
     (le brouillon partiel est abandonné). Nolio **n'a pas** d'écriture
     structurée (refus explicite, pas de bibliothèque).
+   **Dry-run** (`dryRun`) : le connecteur **valide sans rien écrire** —
+   Nolio : `dry_run` de l'API (corps validé sans création) ; TrainHeroic :
+   `resolveExerciseUnits` contre la bibliothèque (lève avant d'écrire si
+   invalide), sans `buildSession`. Renvoie la `preview` de ce qui serait
+   créé (+ `advisories` pour le structuré TH) — jamais d'id externe.
   Le brouillon reste le chemin de test (état éphémère, zéro réseau).
 
 ---

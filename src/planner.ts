@@ -31,6 +31,12 @@ export interface PlanOutcomeRow {
   message: string;
   date: string;
   name: string;
+  /** Dry-run : rien n'a été écrit. */
+  dryRun?: boolean;
+  /** Dry-run : ce qui **serait** créé (jamais d'id externe). */
+  preview?: string;
+  /** Dry-run : notes/avertissements de validation (TH structuré). */
+  advisories?: { notes: string[]; warnings: string[] };
 }
 
 export interface PlanOutcome {
@@ -104,7 +110,16 @@ export class Planner {
       try {
         const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connection_id);
         const res = await connector.planWorkout(creds, { externalId: acc.external_id, externalName: "" }, plan);
-        results.push({ source: acc.source, ok: res.ok, message: res.message, date: plan.date, name: plan.name });
+        results.push({
+          source: acc.source,
+          ok: res.ok,
+          message: res.message,
+          date: plan.date,
+          name: plan.name,
+          dryRun: res.dryRun,
+          preview: res.preview,
+          advisories: res.advisories,
+        });
       } catch (e) {
         results.push({
           source: acc.source,

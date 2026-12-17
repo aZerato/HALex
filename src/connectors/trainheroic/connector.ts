@@ -18,6 +18,7 @@ import {
   presentAthleteWorkouts,
   queryAnalytics,
   resolveBuildProgramId,
+  resolveExerciseUnits,
   type AnalyticsMetric,
   type AthleteWorkoutView,
   type BlockSpec,
@@ -316,6 +317,21 @@ function toRawWorkout(v: AthleteWorkoutView, rawName: string): RawWorkout {
   };
 }
 
+/**
+ * DRY-RUN : description lisible de ce qui **serait** créé — jamais d'id
+ * externe, uniquement le récapitulatif de la demande. Symétrique mock/réel
+ * (la preview porte le même contenu dans les deux branches).
+ */
+function thPlanPreview(plan: PlanInput, structured: boolean): string {
+  const base = `Séance « ${plan.name} » — calendrier TrainHeroic de l'athlète, ${plan.date}`;
+  if (!structured) {
+    const note = plan.description?.trim() ? `note : « ${plan.description.trim()} »` : "sans note";
+    return `${base} — bloc TEXTE (${note}).`;
+  }
+  const n = (plan.exercises ?? []).length;
+  return `${base} — STRUCTURÉE, ${n} exercice(s), unités validées contre la bibliothèque.`;
+}
+
 export const trainHeroicConnector: PlatformConnector = {
   id: "trainheroic",
   label: "TrainHeroic",
@@ -433,7 +449,20 @@ export const trainHeroicConnector: PlatformConnector = {
     plan: PlanInput,
   ): Promise<PlanResult> {
     const creds = credsSchema.parse(credsRaw);
+    const structured = (plan.exercises ?? []).length > 0;
     if (isMockBase()) {
+      if (plan.dryRun) {
+        // DRY-RUN brouillon : rien n'est écrit dans l'état partagé (la
+        // preview est la même que sur l'API réelle).
+        return {
+          ok: true,
+          dryRun: true,
+          date: plan.date,
+          name: plan.name,
+          message: `Dry-run TrainHeroic : validation OK, rien d'écrit.`,
+          preview: thPlanPreview(plan, structured),
+        };
+      }
       // Écriture brouillon : la séance entre dans l'état partagé — visible
       // à la lecture LIVE suivante (la fausse API est modifiable).
       const w = mockPlannedWorkout({ source: "trainheroic", account: account.externalId, plan });
@@ -446,9 +475,9 @@ export const trainHeroicConnector: PlatformConnector = {
         message: `Séance ajoutée au brouillon TrainHeroic pour le ${plan.date} (visible à la lecture LIVE suivante).`,
       };
     }
-    // Écriture réelle : le calendrier « coach-writable » de l'athlète lié —
-    // la même écriture que l'app web TrainHeroic (« My Athletes →
-    // calendrier ») : createWorkoutForDay → blocs → publish.
+    // Écriture réelle / DRY-RUN : le calendrier « coach-writable » de
+    // l'athlète lié — la même écriture que l'app web TrainHeroic (« My
+    // Athletes → calendrier ») : createWorkoutForDay → blocs → publish.
     // Le compte lié doit être un athlète du ROSTER du compte coach (un
     // compte personnel n'a pas de calendrier résolvable — 4xx).
     // Deux formes, même `buildSession` :
@@ -457,13 +486,32 @@ export const trainHeroicConnector: PlatformConnector = {
     //     (séries/reps/poids/RPE/supersets) — `buildSession` valide les
     //     unités contre la bibliothèque AVANT d'écrire (échec = rien
     //     écrit, brouillon abandonné).
+    // DRY-RUN (`plan.dryRun`) : valide SANS rien écrire (pas de `buildSession`).
     const client = clientFor(creds);
     const library = new ExerciseLibrary(client);
     try {
       const athleteId = Number(account.externalId);
+      // Le dry-run confirme aussi la CIBLE : l'athlète est-il dans le
+      // roster du compte coach (programme résolvable) ?
       const programId = await resolveBuildProgramId(client, { athleteId, date: plan.date });
-      const structured = (plan.exercises ?? []).length > 0;
       const blocks = structured ? await structuredBlocks(library, plan) : textBlocks(plan);
+      if (plan.dryRun) {
+        // DRY-RUN : valide SANS rien écrire. STRUCTURÉE : `resolveExerciseUnits`
+        // valide les unités contre la bibliothèque (lève AVANT d'écrire si
+        // invalide) et renvoie les advisories ; TEXTE : rien à valider.
+        const advisories = structured
+          ? (await resolveExerciseUnits(blocks, library)).advisories
+          : undefined;
+        return {
+          ok: true,
+          dryRun: true,
+          date: plan.date,
+          name: plan.name,
+          message: `Dry-run TrainHeroic : validation OK, rien d'écrit.`,
+          preview: thPlanPreview(plan, structured),
+          advisories,
+        };
+      }
       const res = await buildSession(client, {
         programId,
         blocks,
@@ -486,16 +534,18 @@ export const trainHeroicConnector: PlatformConnector = {
           : `Séance publiée dans le calendrier TrainHeroic de l'athlète pour le ${plan.date}.`,
       };
     } catch (e) {
-      // Échec d'écriture : le SDK a déjà abandonné le brouillon partiel
-      // (discardFailedDraft) — motif lisible, jamais d'identifiant.
+      // Échec (écriture OU dry-run) : le SDK a déjà abandonné le brouillon
+      // partiel (discardFailedDraft) — motif lisible, jamais d'identifiant.
       const status = e instanceof TrainHeroicHttpError ? e.status : 0;
       const detail = e instanceof Error ? e.message : "Erreur inattendue.";
       return {
         ok: false,
+        dryRun: plan.dryRun,
         date: plan.date,
         name: plan.name,
         message:
-          `Écriture TrainHeroic réelle refusée${status > 0 ? ` (HTTP ${status})` : ""} : ${detail} — ` +
+          (plan.dryRun ? "Dry-run TrainHeroic refusé" : "Écriture TrainHeroic réelle refusée") +
+          `${status > 0 ? ` (HTTP ${status})` : ""} : ${detail} — ` +
           "le compte lié doit être un compte coach dont l'athlète est dans le roster.",
       };
     }

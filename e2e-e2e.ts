@@ -431,6 +431,59 @@ let thConnId = "";
   await clientS.close();
 }
 
+// 4f-bis. DRY-RUN (valide SANS rien écrire) — symétrique Nolio/TH — clé A.
+{
+  const clientD = new Client({ name: "e2e-dryrun", version: "0" });
+  await clientD.connect(mcpTransport(base, keyA));
+  const d = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+  const liveCount = (source: string) =>
+    clientD.callTool({ name: "halex_get_workouts", arguments: { athleteId: "ATH-001", source, startDate: d, endDate: d } })
+      .then((r) => (JSON.parse((r as { content: { text: string }[] }).content[0]!.text) as { workouts: unknown[] }).workouts.length);
+  const nBase = await liveCount("nolio");
+  const thBase = await liveCount("trainheroic");
+  // Nolio TEXTE : dry-run valide le corps SANS rien écrire.
+  const nDry = (await clientD.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "nolio", name: "Sortie dry", date: d, sportName: "Course", distanceKm: 8, rpe: 5, dryRun: true },
+  })) as { content: { text: string }[]; isError: boolean };
+  const nDryJson = JSON.parse(nDry.content[0]!.text) as { results: { ok: boolean; dryRun?: boolean; preview?: string }[] };
+  ok(
+    !nDry.isError && nDryJson.results.length === 2 && nDryJson.results.every((r) => r.ok && r.dryRun === true && typeof r.preview === "string" && r.preview.length > 0),
+    "dry-run Nolio TEXTE : validé (dryRun: true) + preview, 2 comptes",
+  );
+  ok((await liveCount("nolio")) === nBase, "dry-run Nolio : RIENT n'est écrit (compteur inchangé)");
+  // TH STRUCTURÉE : dry-run valide les unités SANS rien écrire.
+  const thDry = (await clientD.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-001",
+      source: "trainheroic",
+      name: "Squat dry",
+      date: d,
+      exercises: [{ exerciseId: 1, sets: 5, reps: 5, weight: [100, 102.5, 105], weightUnit: "lb" }],
+      dryRun: true,
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const thDryJson = JSON.parse(thDry.content[0]!.text) as { results: { ok: boolean; dryRun?: boolean; preview?: string }[] };
+  ok(
+    !thDry.isError && thDryJson.results.length === 1 && thDryJson.results.every((r) => r.ok && r.dryRun === true && typeof r.preview === "string" && r.preview.length > 0),
+    "dry-run TH STRUCTURÉE : validée (dryRun: true) + preview, 1 compte",
+  );
+  ok((await liveCount("trainheroic")) === thBase, "dry-run TH STRUCTURÉE : RIENT n'est écrit (compteur inchangé)");
+  // TH TEXTE : dry-run (rien à valider) SANS rien écrire.
+  const thTextDry = (await clientD.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-001", source: "trainheroic", name: "Sortie dry TH", date: d, dryRun: true },
+  })) as { content: { text: string }[]; isError: boolean };
+  const thTextDryJson = JSON.parse(thTextDry.content[0]!.text) as { results: { ok: boolean; dryRun?: boolean; preview?: string }[] };
+  ok(
+    !thTextDry.isError && thTextDryJson.results.length === 1 && thTextDryJson.results.every((r) => r.ok && r.dryRun === true && typeof r.preview === "string"),
+    "dry-run TH TEXTE : validé (dryRun: true) + preview",
+  );
+  ok((await liveCount("trainheroic")) === thBase, "dry-run TH TEXTE : RIENT n'est écrit (compteur inchangé)");
+  await clientD.close();
+}
+
 // 4g. HISTORIQUE TrainHeroic (lecture LIVE, au-delà de 90 j) — clé A.
 {
   const clientH = new Client({ name: "e2e-history", version: "0" });
