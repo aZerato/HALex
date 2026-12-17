@@ -8,9 +8,10 @@ export function registerWorkoutTools(server: McpServer, filter: PrivacyFilter): 
   server.registerTool(
     "halex_get_workouts",
     {
-      title: "Séances d'un athlète (par source)",
+      title: "Séances d'un athlète (par source, lecture en direct)",
       description:
-        "Récupère les séances d'un athlète sur une plage de dates, filtrables par plateforme d'origine. " +
+        "Récupère les séances d'un athlète sur une plage de dates, LUES EN DIRECT de la plateforme " +
+        "(source unique pour les deux sources ; `planned` dérivée de la date : `date >= aujourd'hui`). " +
         "Jamais d'identifiant externe ni de donnée non autorisée par la politique de confidentialité.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
@@ -21,7 +22,7 @@ export function registerWorkoutTools(server: McpServer, filter: PrivacyFilter): 
       },
     },
     async (input) => {
-      const res = filter.getWorkouts({
+      const res = await filter.getWorkouts({
         opaqueCode: input.athleteId,
         source: input.source,
         startDate: input.startDate,

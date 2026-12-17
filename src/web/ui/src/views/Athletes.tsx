@@ -2,10 +2,19 @@ import { useEffect, useState } from "react";
 import { api, type AthleteRow, type ConnectionRow } from "../api.js";
 import { Btn, Field, Modal, Panel, Section, inputClass } from "../ui.js";
 
-type WorkoutRow = { date: string; title: string; source: string; duration_min: number | null };
 type AvailableAccount = { id: string; external_name: string; source: string; connection_label: string };
-/** Compte plateforme lié à l'athlète (nom du compte). */
-type LinkedAccount = { source: string; name: string };
+/**
+ * Compte plateforme lié à l'athlète (nom du compte + statut de vérification :
+ * `last_check_ok` — 1 = « le compte fonctionne toujours » (present),
+ * 0 = compte plus présent côté plateforme, null = jamais vérifié).
+ */
+type LinkedAccount = {
+  source: string;
+  name: string;
+  id: string;
+  last_check_at: number | null;
+  last_check_ok: number | null;
+};
 type FilterMode = "all" | "linked" | "unlinked";
 type SourceFilter = "all" | "nolio" | "trainheroic";
 type CountFilter = "any" | "1" | "2" | "3+";
@@ -40,6 +49,59 @@ function suggestAlias(name: string): string {
 }
 
 /**
+ * Pastille de vérification d'un compte lié (« le compte fonctionne-t-il
+ * toujours ? ») + bouton « Vérifier ». La vérification demande à la
+ * plateforme (Zone 1, `listAccounts`) si l'id externe lié est encore listé
+ * sous CES identifiants de connexion. États : verte « Compte OK » /
+ * rouge « Compte absent » / grise « Non vérifié ». Erreur connecteur
+ * (réseau, auth, quota) → message en ligne ; le statut stocké n'est PAS
+ * écrasé (l'échec de transport n'est pas un « compte absent »).
+ */
+function AccountCheck({ acc, onDone }: { acc: LinkedAccount; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const state = acc.last_check_ok === 1 ? "ok" : acc.last_check_ok === 0 ? "absent" : "none";
+  const dot = state === "ok" ? "bg-exposed" : state === "absent" ? "bg-signal" : "bg-ink-600";
+  const label = state === "ok" ? "Compte OK" : state === "absent" ? "Compte absent" : "Non vérifié";
+  const color = state === "ok" ? "text-exposed" : state === "absent" ? "text-signal" : "text-paper-faint";
+  const title = acc.last_check_at
+    ? "Dernière vérification : " + new Date(acc.last_check_at).toLocaleString("fr-CA")
+    : "Jamais vérifié";
+  async function run() {
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await api.post<{ ok: boolean; present: boolean; error?: string }>(
+        `/api/v1/accounts/${acc.id}/check`,
+        {},
+      );
+      if (r.ok === false) throw new Error(r.error ?? "Vérification impossible.");
+      await onDone();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex items-center gap-2">
+      {err !== "" && <span className="font-mono text-[10px] text-signal">{err}</span>}
+      <span title={title} className={"font-mono text-[10px] tracking-[0.15em] uppercase " + color}>
+        <span className={"inline-block h-2 w-2 rounded-full mr-1 align-middle " + dot} aria-hidden="true" />
+        {label}
+      </span>
+      <button
+        onClick={() => void run()}
+        disabled={busy}
+        className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors disabled:opacity-40"
+      >
+        {busy ? "Vérif…" : "Vérifier"}
+      </button>
+    </div>
+  );
+}
+
+/**
  * Écran 2 — Référentiel des athlètes & liaison de comptes.
  *
  * 1) En premier : les comptes découverts dans les plateformes mais NON liés
@@ -66,9 +128,6 @@ export function Athletes() {
   const [newAlias, setNewAlias] = useState("");
   const [pending, setPending] = useState<Record<string, string>>({});
 
-  // prévision des séances
-  const [workouts, setWorkouts] = useState<Record<string, WorkoutRow[]>>({});
-
   // suppression d'une fiche (locale HALex uniquement — aucune écriture plateforme)
   const [confirmDelete, setConfirmDelete] = useState<AthleteRow | null>(null);
 
@@ -79,12 +138,6 @@ export function Athletes() {
     ]);
     setAthletes(rows);
     setAvailable(avail);
-    for (const a of rows) {
-      void api
-        .get<WorkoutRow[]>(`/api/v1/athletes/${a.id}/workouts?days=14`)
-        .then((w) => setWorkouts((p) => ({ ...p, [a.id]: w })))
-        .catch(() => {});
-    }
   }
 
   useEffect(() => {
@@ -160,9 +213,9 @@ export function Athletes() {
   }
 
   /**
-   * Synchro des plateformes depuis CETTE page (et non seulement depuis
+   * Vérification des plateformes depuis CETTE page (et non seulement depuis
    * Connexions) : c'est ici qu'on découvre les comptes à rattacher.
-   * Synchronise toutes les connexions, puis rafraîchit les comptes non liés.
+   * Vérifie toutes les connexions (aucune donnée copiée), puis rafraîchit les comptes non liés.
    */
   async function syncAll() {
     setSyncBusy(true);
@@ -179,7 +232,7 @@ export function Athletes() {
           {},
         );
         if (r.ok === false) {
-          throw new Error(`Synchro ${c.source} : ${r.error ?? "échec"}`);
+          throw new Error(`Vérification ${c.source} : ${r.error ?? "échec"}`);
         }
       }
       await refresh();
@@ -238,13 +291,13 @@ export function Athletes() {
             )}
             <div className="ml-auto">
               <Btn kind="ghost" disabled={syncBusy} onClick={() => void syncAll()}>
-                {syncBusy ? "Synchronisation…" : "Synchroniser maintenant"}
+                {syncBusy ? "Vérification…" : "Vérifier maintenant"}
               </Btn>
             </div>
           </div>
           {available.length === 0 ? (
             <p className="font-mono text-xs text-paper-faint">
-              Aucun compte non lié. Synchronisez une plateforme pour découvrir les personnes à rattacher.
+              Aucun compte non lié. Vérifiez une plateforme pour découvrir les personnes à rattacher.
             </p>
           ) : (
             Object.entries(bySource).map(([source, list]) => (
@@ -331,35 +384,18 @@ export function Athletes() {
                           const acc = linkedAccounts.find((x) => x.source === s.source);
                           return (
                             <div key={s.source} className="border hairline px-3 py-2">
-                              <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
-                                {s.source}
-                              </span>
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
+                                  {s.source}
+                                </span>
+                                {acc && <AccountCheck acc={acc} onDone={() => void refresh()} />}
+                              </div>
                               <p className="font-mono text-sm text-paper mt-1">{acc?.name ?? "Compte"}</p>
                             </div>
                           );
                         })}
                       </div>
                     )}
-                    <div className="mt-4 border-t hairline pt-3">
-                      <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint mb-2">
-                        Séances récentes (14 j) — par source
-                      </p>
-                      {workouts[a.id]?.length ? (
-                        <ul className="grid sm:grid-cols-2 gap-x-6">
-                          {workouts[a.id]?.slice(0, 8).map((w, i) => (
-                            <li key={i} className="flex gap-3 font-mono text-xs text-paper-dim">
-                              <span className="text-paper-faint w-16 shrink-0">{w.date}</span>
-                              <span className="w-20 shrink-0 text-signal">{w.source}</span>
-                              <span className="truncate">{w.title}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="font-mono text-xs text-paper-faint">
-                          Aucune séance synchronisée sur 14 j (lien de comptes + synchro requis).
-                        </p>
-                      )}
-                    </div>
                   </Panel>
                 );
               })

@@ -143,13 +143,12 @@ let totpA = "";
   ok(meA.body.username === "coach-a" && meA.body.isAdmin === false && meA.body.hasMcpKey === true, "coach A : profil (MFA requis, clé MCP posée)");
 }
 
-// 2. Connexion Nolio (mock) + test + synchro — session coach A.
+// 2. Connexion Nolio (mock) + test + vérification (comptes) — session coach A.
 const conn = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio E2E", credentials: { api_key: "nolio_sk_test", base_url: "mock://nolio" } }, coachACookie)).body as { id: string };
 ok(!!conn.id, "connexion créée (session coach A)");
 await api.post(`/api/v1/connections/${conn.id}/test`, {}, coachACookie);
-const sync = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { accounts: number; workouts: number };
-ok(sync.accounts === 2, `synchro mock : ${sync.accounts} comptes découverts`);
-ok(sync.workouts === 0, "synchro initiale : 0 séances (aucun compte lié — par design)");
+const sync = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { source: string; accounts: number };
+ok(sync.source === "nolio" && sync.accounts === 2, `vérification : ${sync.accounts} comptes découverts (aucune donnée copiée)`);
 
 // 2b. Brouillon : catalogue + drapeau ligne.
 {
@@ -223,11 +222,27 @@ let thConnId = "";
   const thRows = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; mock: boolean }[];
   ok(thRows.find((r) => r.id === thConn.id)!.mock === true, "brouillon TH : la clé HALEX_MOCK_TRAINHEROIC active la fausse API");
   const thAccounts = (await api.get(`/api/v1/connections/${thConn.id}/accounts`, coachACookie)).body as { id: string }[];
-  ok(thAccounts.length === 2, "comptes TrainHeroic synchronisés");
+  ok(thAccounts.length === 2, "comptes TrainHeroic découverts");
   await api.post(`/api/v1/athletes/${ath.id}/links`, { source: "trainheroic", platform_account_id: thAccounts[0]!.id }, coachACookie);
   const ath3 = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
   const linked3 = JSON.parse(ath3.find((a) => a.opaque_code === "ATH-001")!.linked) as { source: string }[];
   ok(linked3.some((s) => s.source === "nolio") && linked3.some((s) => s.source === "trainheroic"), "fiche ATH-001 liée sur nolio ET trainheroic (rattachement multi-sources)");
+}
+
+// 3f. Vérification de compte par athlète (pastille verte/rouge de l'UI).
+{
+  const athRows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const linkedAccs = JSON.parse(athRows.find((a) => a.opaque_code === "ATH-001")!.linked_accounts) as { source: string; id: string }[];
+  ok(linkedAccs.length === 3, "vérif. comptes : 3 comptes liés à ATH-001 (2 nolio + 1 trainheroic)");
+  for (const la of linkedAccs) {
+    const r = (await api.post(`/api/v1/accounts/${la.id}/check`, {}, coachACookie)).body as { ok: boolean; present: boolean; checked_at: number };
+    ok(r.ok === true && r.present === true, `vérif. compte ATH-001 (${la.source}) : le compte est toujours présent côté plateforme`);
+  }
+  const athRows2 = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const linkedAccs2 = JSON.parse(athRows2.find((a) => a.opaque_code === "ATH-001")!.linked_accounts) as { last_check_ok: number | null; last_check_at: number | null }[];
+  ok(linkedAccs2.length === 3 && linkedAccs2.every((a) => a.last_check_ok === 1) && linkedAccs2.every((a) => a.last_check_at !== null), "vérif. comptes : statut persisté (pastille verte)");
+  const missing = await api.post(`/api/v1/accounts/00000000-0000-4000-8000-000000000000/check`, {}, coachACookie);
+  ok(missing.status === 404, "vérif. comptes : compte inconnu → 404");
 }
 
 // 4. MCP HTTP — Bearer = CLÉ DU COACH A (l'identité du coach).
@@ -303,46 +318,54 @@ let thConnId = "";
   await clientP.close();
 }
 
-// 4b. Ré-synchro post-liaisons : les séances des comptes liés arrivent.
+// 4b. Post-liaisons : les comptes liés se lisent EN DIRECT (LIVE, sans synchro).
 {
-  const sync2 = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
-  ok(sync2.workouts > 0, `synchro post-liaison : ${sync2.workouts} séances mock`);
+  const clientL = new Client({ name: "e2e-live", version: "0" });
+  await clientL.connect(mcpTransport(base, keyA));
+  const t = new Date().toISOString().slice(0, 10);
+  const s = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const liveRes = (await clientL.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: "ATH-001", source: "nolio", startDate: s, endDate: t },
+  })) as { content: { text: string }[] };
+  const liveJson = JSON.parse(liveRes.content[0]!.text) as { workouts: { source: string }[] };
+  ok(liveJson.workouts.length > 0 && liveJson.workouts.every((w) => w.source === "nolio"), `LIVE post-liaison : ${liveJson.workouts.length} séances lues en direct (comptes Nolio liés)`);
+  await clientL.close();
 }
 
-// 4e. Le brouillon est GÉRABLE (clé A).
+// 4e. Le brouillon est GÉRABLE (clé A) — les écritures se lisent EN DIRECT.
 {
   const clientM = new Client({ name: "e2e-mock", version: "0" });
   await clientM.connect(mcpTransport(base, keyA));
   const call = (args: Record<string, unknown>) =>
     clientM.callTool({ name: "halex_platform_call", arguments: args }) as Promise<{ content: { text: string }[]; isError: boolean }>;
   const d = new Date(Date.now() - 5 * 86400000).toISOString().slice(0, 10);
-  const syncBase = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
+  const liveCount = (source: string) =>
+    clientM.callTool({ name: "halex_get_workouts", arguments: { athleteId: "ATH-001", source, startDate: d, endDate: d } })
+      .then((r) => (JSON.parse((r as { content: { text: string }[] }).content[0]!.text) as { workouts: unknown[] }).workouts.length);
+  const nBase = await liveCount("nolio");
   const planRes = (await clientM.callTool({
     name: "halex_plan_workout",
     arguments: { athleteId: "ATH-001", source: "nolio", name: "Sortie 8 km gérée", date: d, sportName: "Course", rpe: 6 },
   })) as { content: { text: string }[]; isError: boolean };
   const planJson = JSON.parse(planRes.content[0]!.text) as { results: { source: string; ok: boolean }[] };
   ok(!planRes.isError && planJson.results.length === 2 && planJson.results.every((r) => r.ok), "brouillon : plan (agent) écrit dans la fausse API (2 comptes Nolio)");
-  const syncPlus = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
-  ok(syncPlus.workouts === syncBase.workouts + 2, "brouillon : les séances ajoutées sont ingérées à la synchro");
+  ok((await liveCount("nolio")) === nBase + 2, "brouillon : les 2 séances ajoutées se lisent EN DIRECT (LIVE)");
   const add = await call({ source: "nolio", athleteId: "ATH-001", method: "POST", path: "/planned/trainings/", body: { name: "Suppression test", date_start: d, sport: "Course" } });
   const addJson = JSON.parse(add.content[0]!.text) as { data: { id: string } };
   ok(!add.isError && typeof addJson.data.id === "string" && addJson.data.id.length > 0, "brouillon : POST → id de l'événement créé retourné");
-  const syncAdd = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
-  ok(syncAdd.workouts === syncPlus.workouts + 1, "brouillon : le POST natif impacte la fausse API (1 compte visé)");
+  ok((await liveCount("nolio")) === nBase + 3, "brouillon : le POST natif impacte la fausse API (1 compte visé) — lecture LIVE");
   const del = await call({ source: "nolio", athleteId: "ATH-001", method: "DELETE", path: `/planned/trainings/${addJson.data.id}/` });
   ok(!del.isError, "brouillon : DELETE de la séance");
-  const syncDel = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { workouts: number };
-  ok(syncDel.workouts === syncAdd.workouts - 1, "brouillon : la séance supprimée n'est plus ré-ingérée");
-  const thSyncBase = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
+  ok((await liveCount("nolio")) === nBase + 2, "brouillon : la séance supprimée n'est plus lue (LIVE)");
+  const thBase = await liveCount("trainheroic");
   const thPlan = (await clientM.callTool({
     name: "halex_plan_workout",
     arguments: { athleteId: "ATH-001", source: "trainheroic", name: "Squat TH géré", date: d, sportName: "Squat", durationMin: 45 },
   })) as { content: { text: string }[]; isError: boolean };
   const thPlanJson = JSON.parse(thPlan.content[0]!.text) as { results: { ok: boolean }[] };
   ok(!thPlan.isError && thPlanJson.results.length === 1 && thPlanJson.results.every((r) => r.ok), "brouillon TH : plan écrit dans la fausse API");
-  const thSyncPlus = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
-  ok(thSyncPlus.workouts === thSyncBase.workouts + 1, "brouillon TH : la séance est ingérée à la synchro");
+  ok((await liveCount("trainheroic")) === thBase + 1, "brouillon TH : la séance se lit EN DIRECT (LIVE)");
   await clientM.close();
 }
 
@@ -362,7 +385,10 @@ let thConnId = "";
   );
   const sq = searchJson.matches.find((m) => /squat/i.test(m.title))!;
   const d2 = new Date(Date.now() - 4 * 86400000).toISOString().slice(0, 10);
-  const structBase = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
+  const liveCountTh = () =>
+    clientS.callTool({ name: "halex_get_workouts", arguments: { athleteId: "ATH-001", source: "trainheroic", startDate: d2, endDate: d2 } })
+      .then((r) => (JSON.parse((r as { content: { text: string }[] }).content[0]!.text) as { workouts: unknown[] }).workouts.length);
+  const structBase = await liveCountTh();
   const structRes = (await clientS.callTool({
     name: "halex_plan_workout",
     arguments: {
@@ -379,8 +405,7 @@ let thConnId = "";
   })) as { content: { text: string }[]; isError: boolean };
   const structJson = JSON.parse(structRes.content[0]!.text) as { results: { ok: boolean }[] };
   ok(!structRes.isError && structJson.results.length === 1 && structJson.results.every((r) => r.ok), "structurée TH : plan (agent) écrit dans la fausse API");
-  const structSync = (await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie)).body as { workouts: number };
-  ok(structSync.workouts === structBase.workouts + 1, "structurée TH : la séance est ingérée à la synchro");
+  ok((await liveCountTh()) === structBase + 1, "structurée TH : la séance se lit EN DIRECT (LIVE)");
   // Nolio : la planification STRUCTURÉE est REFUSÉE (pas de bibliothèque).
   const structNolio = (await clientS.callTool({
     name: "halex_plan_workout",
@@ -412,23 +437,8 @@ let thConnId = "";
   await clientH.connect(mcpTransport(base, keyA));
   ok((await clientH.listTools()).tools.some((t) => t.name === "halex_get_training_history"), "outil halex_get_training_history présent");
 
-  // workouts : les séances façonnées (détail exposé par défaut, notes sensibles masquées).
-  const wRes = (await clientH.callTool({
-    name: "halex_get_training_history",
-    arguments: { athleteId: "ATH-001", source: "trainheroic", kind: "workouts" },
-  })) as { content: { text: string }[]; isError: boolean };
-  const wJson = JSON.parse(wRes.content[0]!.text) as {
-    athleteId: string; alias: string; source: string; kind: string;
-    workouts: { date: string; title: string; source: string; summary: Record<string, unknown>; detail?: Record<string, unknown>; comments?: string }[];
-  };
-  ok(
-    !wRes.isError && wJson.athleteId === "ATH-001" && wJson.alias === "Faucon" && wJson.source === "trainheroic" &&
-      wJson.workouts.length === 2 &&
-      wJson.workouts.every((w) => typeof w.date === "string" && typeof w.title === "string" && w.summary.type === "strength" && w.detail !== undefined) &&
-      wJson.workouts.every((w) => w.comments === undefined),
-    "historique workouts : 2 séances façonnées (détail exposé, notes sensibles absentes)",
-  );
-  ok(!/Équipe démo|Programme démo/.test(wRes.content[0]!.text), "historique workouts : whitelist — pas de programme/équipe bruts");
+  // (Les SÉANCES ne sont plus un kind d'historique : `halex_get_workouts`
+  //  les lit en direct — couvert en 4b/4e/4f/4h.)
 
   // exercise : l'historique d'UN exercice (titre + occurrences séries/charges).
   const eRes = (await clientH.callTool({
@@ -470,10 +480,10 @@ let thConnId = "";
     "historique analytics : rapport readiness (2 jours)",
   );
 
-  // Nolio : REFUSÉ (pas de lecture d'historique).
+  // Nolio : REFUSÉ (pas de lecture d'historique — même avec un kind valide).
   const nRes = (await clientH.callTool({
     name: "halex_get_training_history",
-    arguments: { athleteId: "ATH-001", source: "nolio", kind: "workouts" },
+    arguments: { athleteId: "ATH-001", source: "nolio", kind: "records" },
   })) as { content: { text: string }[]; isError: boolean };
   const nJson = JSON.parse(nRes.content[0]!.text) as { note?: string };
   ok(/sans historique/i.test(nJson.note ?? ""), "historique Nolio : refusé (pas de lecture d'historique)");
@@ -501,22 +511,23 @@ let thConnId = "";
   const planThJson = JSON.parse(planTh.content[0]!.text) as { results: { ok: boolean }[] };
   ok(!planTh.isError && planThJson.results.length === 1 && planThJson.results.every((r) => r.ok), "futur : plan TH (date future) écrit");
 
-  // Sync : la fenêtre inclut le futur → les séances planifiées sont ingérées.
-  await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie);
-  await api.post(`/api/v1/connections/${thConnId}/sync`, {}, coachACookie);
-
-  // Lecture : la plage FUTURE renvoie les séances planifiées (`planned: true`).
+  // Lecture LIVE : la plage FUTURE renvoie les séances planifiées
+  // (`planned: true`) — AUCUNE synchro préalable (la fausse API tient les
+  // écritures ; 2 comptes Nolio + 1 compte TH = 3 séances).
   const fut = (await clientP.callTool({
     name: "halex_get_workouts",
     arguments: { athleteId: "ATH-001", source: "all", startDate: future, endDate: future },
   })) as { content: { text: string }[]; isError: boolean };
   const futJson = JSON.parse(fut.content[0]!.text) as { workouts: { source: string; planned: boolean }[] };
-  const futureSources = new Set(futJson.workouts.map((w) => w.source));
+  // Minimums par source (le passthrough 4d a aussi pu planifier une date
+  // « future » — la donnée extra est légitime, l'essentiel : les plans
+  // Nolio (2) + TH (1) sont VISIBLES EN DIRECT et `planned: true`).
+  const nCount = futJson.workouts.filter((w) => w.source === "nolio").length;
+  const thCount = futJson.workouts.filter((w) => w.source === "trainheroic").length;
   ok(
-    !fut.isError && futJson.workouts.length >= 2 &&
-      futJson.workouts.every((w) => w.planned === true) &&
-      futureSources.has("nolio") && futureSources.has("trainheroic"),
-    "futur : Nolio + TH — les séances planifiées sont visibles (planned=true)",
+    !fut.isError && nCount >= 2 && thCount >= 1 &&
+      futJson.workouts.every((w) => w.planned === true),
+    "futur : Nolio + TH — les séances planifiées sont visibles EN DIRECT (planned=true)",
   );
 
   // Un range PASSÉ ne contient PAS les séances planifiées.
@@ -679,7 +690,6 @@ let coachBId = "";
   const raw2 = (await import("./src/db/client.js")).openDb(path.join(tmp, "halex-mock.db")).raw;
   ok((raw2.prepare("SELECT COUNT(*) c FROM platform_accounts").get() as { c: number }).c === 0, "cascade : platform_accounts vidé");
   ok((raw2.prepare("SELECT COUNT(*) c FROM athlete_links").get() as { c: number }).c === 0, "cascade : athlete_links vidé");
-  ok((raw2.prepare("SELECT COUNT(*) c FROM workouts").get() as { c: number }).c === 0, "cascade : workouts vidé");
   raw2.close();
   avail = (await api.get("/api/v1/links/available", coachACookie)).body;
   ok(avail.length === 0, "links/available vide après suppression");
@@ -733,8 +743,8 @@ let coachBId = "";
   const c2 = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio (url vide)", credentials: { api_key: "nolio_sk_test", base_url: "" } }, coachACookie)).body as { id: string };
   const t2 = (await api.post(`/api/v1/connections/${c2.id}/test`, {}, coachACookie)).body as { ok: boolean };
   ok(t2.ok === true, "test : base_url vide acceptée (→ URL de référence)");
-  const s2 = (await api.post(`/api/v1/connections/${c2.id}/sync`, {}, coachACookie)).body as { ok?: boolean; source: string };
-  ok(s2.ok !== false && !!s2.source, "synchro : base_url vide acceptée (pas de 500)");
+  const s2 = (await api.post(`/api/v1/connections/${c2.id}/sync`, {}, coachACookie)).body as { source: string; accounts: number };
+  ok(!!s2.source && s2.accounts === 2, "vérification : base_url vide acceptée (comptes découverts, pas de 500)");
   const r3 = await api.del(`/api/v1/connections/${c2.id}`, coachACookie);
   ok(r3.status === 200, "suppression de la connexion « url vide »");
 }

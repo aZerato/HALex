@@ -111,14 +111,24 @@ function main() {
   }
   copyDir(path.join(ROOT, "src"), path.join(outDir, "src"));
 
+  // `scripts/` : embarqué dans l'image (ex. `backup-db.mjs` — `npm run
+  // backup:db` / `docker compose exec halex node scripts/backup-db.mjs`).
+  const scriptsSrc = path.join(ROOT, "scripts");
+  if (!existsSync(scriptsSrc)) {
+    console.error("Dossier `scripts/` manquant à la racine du repo.");
+    process.exit(1);
+  }
+  copyDir(scriptsSrc, path.join(outDir, "scripts"));
+
   const srcFiles = countFiles(path.join(outDir, "src"));
+  const scriptsFiles = countFiles(path.join(outDir, "scripts"));
   writeFileSync(path.join(outDir, "Caddyfile"), caddyfile);
 
   const installTxt = [
     "HALex — package de déploiement (production)",
     "==========================================",
     "",
-    "Contenu : source + Dockerfile + docker-compose.yml + Caddyfile (généré)",
+    "Contenu : source + scripts + Dockerfile + docker-compose.yml + Caddyfile (généré)",
     "à partir de `.env.prod` (`HALEX_DEPLOY_HOST`) + README.",
     "PAS de `.env` ni de volume : ceux de l'hôte restent tels quels",
     "(`HALEX_MASTER_KEY` inchangée — elle déchiffre les credentials ;",
@@ -140,7 +150,7 @@ function main() {
   console.log("Package de déploiement prêt :");
   console.log(`  domaine (depuis .env.prod) : ${host}`);
   console.log(`  Caddyfile : généré (racine + ${path.join("dist", "halex-prod")})`);
-  console.log(`  contenu : ${srcFiles} fichiers src/ + ${topFiles.length} fichiers racine + Caddyfile + INSTALL.txt`);
+  console.log(`  contenu : ${srcFiles} fichiers src/ + ${scriptsFiles} fichiers scripts/ + ${topFiles.length} fichiers racine + Caddyfile + INSTALL.txt`);
   console.log(`  PAS de : .env, .env.prod, volume, node_modules`);
   console.log("");
   console.log("Prochaine étape : copier `dist/halex-prod/` sur l'hôte de déploiement, puis `docker compose up -d --build`.");

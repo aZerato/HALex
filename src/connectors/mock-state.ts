@@ -6,10 +6,10 @@ import { mockMetrics, mockWorkouts } from "./mock.js";
  *
  * En MÉMOIRE, pour la durée de vie du processus. C'est le point de rencontre
  * des lectures ET des écritures :
- *  - la synchro (Zone 1) y LIT les séances/métriques d'un compte ;
+ *  - la lecture LIVE du pare-feu (Zone 1) y LIT les séances/métriques d'un compte ;
  *  - une écriture MCP (`halex_plan_workout`, ou un passthrough `POST`/`DELETE`
  *    depuis Hermes) y ÉCRIT ;
- *  - une synchro suivante ingère donc ce que Hermes a ajouté.
+ *  - la lecture LIVE suivante voit donc ce que Hermes a ajouté.
  *
  * VOLONTAIREMENT ÉPHÉMÈRE : rien n'est persisté à disque. Un redémarrage
  * re-sème les données déterministes — la séance ajoutée « dans le mock »

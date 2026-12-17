@@ -72,7 +72,7 @@ export class PassthroughGateway {
     if (!connector.passthroughCall) {
       return {
         ok: false,
-        note: `Passthrough natif non implémenté pour « ${connector.label} » : utilisez halex_get_workouts / halex_get_metrics sur les données synchronisées.`,
+        note: `Passthrough natif non implémenté pour « ${connector.label} » : utilisez halex_get_workouts / halex_get_metrics (lecture en direct).`,
       };
     }
 

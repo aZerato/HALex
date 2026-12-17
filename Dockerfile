@@ -35,6 +35,8 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/src ./src
+# Scripts de l'exploitant (ex. backup de base — `npm run backup:db`).
+COPY --from=build /app/scripts ./scripts
 
 # Données SQLite (instance réelle + brouillon, WAL inclus) : `/data`.
 # Ce `chown` est CE QUI FAIT MARCHER le volume nommé du compose : au

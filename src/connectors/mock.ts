@@ -265,13 +265,13 @@ export interface MockPlanWindow {
  * Séance « planifiée » du brouillon : un `RawWorkout` à id DÉTERMINISTE
  * (dérivé de la graine source:compte:date:nom:sport) — c'est ce que
  * `planWorkout` (mock) pousse dans l'état brouillon (`mock-state.ts`), et
- * l'identifiant stable garantit l'idempotence à la re-synchronisation.
+ * l'identifiant stable garantit l'idempotence à la re-vérification.
  */
 export function mockPlannedWorkout(opts: MockPlanWindow): RawWorkout {
   const { source, account, plan } = opts;
   // La graine couvre AUSSI la forme STRUCTURÉE : deux plans de même nom/
   // date mais d'exercices différents doivent produire des ids distincts
-  // (idempotence à la re-synchronisation).
+  // (idempotence à la re-vérification).
   const exSig = (plan.exercises ?? [])
     .map((e) => [e.exerciseId, e.sets, e.reps, e.weight, e.rpe, e.superset].join("/"))
     .join("|");
@@ -302,7 +302,9 @@ export function mockPlannedWorkout(opts: MockPlanWindow): RawWorkout {
 
 /**
  * Brouillon : HISTORIQUE TrainHeroic DÉTERMINISTE (zéro réseau) — miroir des
- * quatre kinds de `history` pour la lecture live (`halex_get_training_history`).
+ * trois kinds de `history` pour la lecture live (`halex_get_training_history`).
+ * (Les SÉANCES ne sont pas un kind : `halex_get_workouts` les lit en direct
+ * via `fetchWorkouts`, qui passe par l'API factice du brouillon.)
  * Les dates sont relatives à aujourd'hui (dans la fenêtre par défaut 90 j)
  * pour que la lecture retourne du contenu ; les ids sont stables.
  * Renvoie la forme BRUTE (Zone 1) — le lecteur la façonne (whitelist +
@@ -311,71 +313,6 @@ export function mockPlannedWorkout(opts: MockPlanWindow): RawWorkout {
 export function mockHistory(_accountId: string, query: HistoryQuery): unknown {
   const d = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
   switch (query.kind) {
-    case "workouts":
-      return [
-        {
-          id: 101,
-          date: d(2),
-          title: "Séance démo — Force",
-          program: "Programme démo",
-          team: "Équipe démo",
-          instruction: null,
-          notes: "Note libre de l'athlète (brouillon).",
-          rpe: 7,
-          logged: true,
-          personal: false,
-          blocks: [
-            {
-              order: 0,
-              title: "Force",
-              instruction: null,
-              isTest: false,
-              exercises: [
-                {
-                  exerciseId: 1,
-                  title: "Barbell Back Squat",
-                  instruction: null,
-                  notes: null,
-                  units: ["reps", "lb"],
-                  prescribed: ["5", "100"],
-                  performed: ["5", "95"],
-                },
-              ],
-            },
-          ],
-        },
-        {
-          id: 102,
-          date: d(9),
-          title: "Séance démo — Hypertrophie",
-          program: "Programme démo",
-          team: "Équipe démo",
-          instruction: null,
-          notes: null,
-          rpe: 8,
-          logged: true,
-          personal: false,
-          blocks: [
-            {
-              order: 0,
-              title: "Hypertrophie",
-              instruction: null,
-              isTest: false,
-              exercises: [
-                {
-                  exerciseId: 3,
-                  title: "Overhead Press",
-                  instruction: null,
-                  notes: null,
-                  units: ["reps", "lb"],
-                  prescribed: ["3", "60"],
-                  performed: ["3", "55"],
-                },
-              ],
-            },
-          ],
-        },
-      ];
     case "exercise":
       // Forme brute `{ title, detail }` — comme le vrai connecteur TH.
       return {

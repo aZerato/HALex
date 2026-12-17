@@ -69,11 +69,20 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
   - `startDate` (`YYYY-MM-DD`)
   - `endDate` (`YYYY-MM-DD`)
   - `summaryOnly` (`boolean`, défaut `true` — omet le détail série par série pour économiser le contexte LLM)
-- **Traitement :**
-  1. Résout `ATH-042` en interne (Zone 1).
-  2. Charge les séances correspondantes en conservant `source` (`"trainheroic"` ou `"nolio"`).
-  3. Applique `privacy/filter.ts` : supprime `external_workout_id`, tout PII et tout champ non autorisé par `field_exposure_policies`.
-  4. Marque `planned: true` les séances à date **future** (le « futur », planifiées, pas encore faites) — dérivé de la date (`date ≥ aujourd'hui`), **aucune colonne BDD** (HALex n'a pas de moteur de migrations). La synchronisation ingère donc les séances **planifiées** (le futur, jusqu'à `today + 30 j`) : une séance planifiée par l'agent est **lue** et visible ici.
+- **Traitement :** **lecture LIVE** (AUCUNE synchro préalable — la donnée
+  vit sur la plateforme) :
+  1. Résout `ATH-042` en interne (Zone 1) + les comptes liés de chaque
+     source.
+  2. Lit les séances **en direct** de la plateforme (Zone 1 →
+     `fetchWorkouts` du connecteur) en conservant `source`
+     (`"trainheroic"` ou `"nolio"`).
+  3. Applique `privacy/filter.ts` : supprime `external_workout_id`, tout PII
+     et tout champ non autorisé par `field_exposure_policies`.
+  4. Marque `planned: true` les séances à date **future** (le « futur »,
+     planifiées, pas encore faites) — dérivé de la date (`date ≥
+     aujourd'hui`), **aucune colonne BDD** (HALex n'a pas de moteur de
+     migrations). Une séance planifiée par l'agent est **lue** et visible
+     ici, sans aucune étape intermédiaire.
 
 ### `halex_get_metrics`
 - **Description :** Récupère les métriques quotidiennes / readiness d'un athlète par source sur une période.
@@ -81,20 +90,26 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
   - `athleteId` (`string`, ex. `"ATH-042"`)
   - `source` (`string`, optionnel, défaut `"all"`)
   - `days` (`number`, défaut `14`, max `90`)
-- **Traitement :**
-  - Ne retourne **que** les clés explicitement autorisées dans `field_exposure_policies` pour cet athlète et cette source. Si aucun champ métrique n'est activé, retourne une liste vide accompagnée d'une note indiquant que les métriques sont masquées par la politique de confidentialité.
+- **Traitement :** **lecture LIVE** (AUCUNE synchro préalable — la donnée
+  vit sur la plateforme) :
+  - Lit les métriques **en direct** de la plateforme (Zone 1 →
+    `fetchMetrics` du connecteur) sur `days` jours glissants.
+  - Ne retourne **que** les clés explicitement autorisées dans
+    `field_exposure_policies` pour cet athlète et cette source. Si aucun
+    champ métrique n'est activé, retourne une liste vide accompagnée d'une
+    note explicite : « masquées par la politique » si la plateforme a
+    retourné des valeurs, « aucune valeur retournée par la plateforme »
+    sinon (pas de fausse note de politique).
 
 ### `halex_get_training_history` — historique d'entraînement (lecture LIVE)
 - **Description :** Lit l'**historique d'entraînement complet** du compte
-  TrainHeroic **lié à l'athlète** — **au-delà de la fenêtre de
-  synchronisation (90 j)**, en lecture **LIVE** via l'API native (SDK).
-  Complète `halex_get_workouts` (qui lit la base locale synchronisée,
-  plafonnée à 90 j) : ici, pas de plafond — la fenêtre est **optionnelle**.
-- **Quatre formes** (`kind`) :
-  - `workouts` — les **séances** de la fenêtre (`startDate`/`endDate`
-    optionnels ; à l'absence, `[today-90j, today + 30j]` — le **futur**
-    (séances **planifiées**) est inclus, comme la synchronisation ;
-    chaque séance porte `planned: true` si à date future) ;
+  TrainHeroic **lié à l'athlète** — **au-delà de la fenêtre lue par
+  `halex_get_workouts`**, en lecture **LIVE** via l'API native (SDK).
+  Complète `halex_get_workouts` (qui lit **en direct** sur la fenêtre
+  demandée) : ici, pas de plafond — la fenêtre est **optionnelle**.
+  (Les **SÉANCES** ne sont pas un kind : `halex_get_workouts` les lit en
+  direct sur la fenêtre demandée.)
+- **Trois formes** (`kind`) :
   - `exercise` — l'historique d'**un exercice** (toutes ses occurrences :
     séries/charges/1RM) — `exerciseId` requis ;
   - `records` — **records personnels** (working max + PR / 1RM des
@@ -121,8 +136,7 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
      (série par série) n'apparaît que si `workouts.detail` est exposée ;
   5. **épurement** (`src/privacy/scrub.ts`) : filet de sécurité final
      (PII / GPS / secrets / refs d'athlète) sur la charge façonnée.
-- **Sortie :** `{athleteId, alias, source, kind, …}` — `workouts`
-  (mêmes `SafeWorkout` que `halex_get_workouts`), `exercise`
+- **Sortie :** `{athleteId, alias, source, kind, …}` — `exercise`
   (`{id, title, sessions: [{date, sets, best1rm}], personalRecords}`),
   `records` (`{workingMaxes, mainLiftPRs}`), `analytics` (`{metric,
   data}`), ou `note` lisible (source sans historique, compte non lié,
@@ -237,8 +251,7 @@ elles ne passent que par l'UI Coach / API privée `127.0.0.1`.
 - **TrainHeroic :** passthrough non implémenté (pas d'API publique
   documentée — les appels passent par le SDK officiel
   `@trainheroic-unofficial`) — refus explicite ; les lectures passent par
-  `halex_get_workouts` / `halex_get_metrics` sur les données
-  synchronisées.
+  `halex_get_workouts` / `halex_get_metrics` (lecture LIVE).
 - **Éthique d'écriture :** le coach est le seul à autoriser ; chaque
   passthrough est audité (`passthrough_audit`) ; le pare-feu s'applique
   aux lectures **comme** aux écritures.

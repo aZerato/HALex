@@ -23,7 +23,7 @@ export function registerMetricTools(server: McpServer, filter: PrivacyFilter): v
       },
     },
     async (input) => {
-      const res = filter.getMetrics({ opaqueCode: input.athleteId, source: input.source, days: input.days });
+      const res = await filter.getMetrics({ opaqueCode: input.athleteId, source: input.source, days: input.days });
       if (!res.ok || !res.data) return err(res.note ?? "Erreur du pare-feu.");
       return json({ athleteId: input.athleteId, source: input.source, metrics: res.data.metrics, maskedNote: res.data.maskedNote });
     },

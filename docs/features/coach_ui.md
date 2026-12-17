@@ -1,7 +1,7 @@
 # Feature Spec : Espace Coach (Application Locale HALex)
 
 ## 1. Objectif
-Fournir au coach une interface web locale simple, rapide et claire (`http://127.0.0.1:3400`) pour gérer ses connexions aux plateformes, associer ses athlètes sous un pseudo, contrôler la visibilité des champs exposés à l'IA et déclencher la synchronisation.
+Fournir au coach une interface web locale simple, rapide et claire (`http://127.0.0.1:3400`) pour gérer ses connexions aux plateformes, associer ses athlètes sous un pseudo, contrôler la visibilité des champs exposés à l'IA et vérifier les connexions. La UI **ne lit AUCUNE donnée** de séances/métriques : les lectures se font **en direct** par le pare-feu (MCP / API).
 
 **Multi-coach** : un déploiement héberge plusieurs coachs **entièrement
 isolés** (chacun son référentiel `ATH-XXX`, ses connexions, sa clé MCP,
@@ -29,8 +29,8 @@ que **« Ma sécurité » + « Administration »** — les écrans coach
   dynamique généré depuis le `authSchema` (clé API, token OAuth,
   identifiant/mot de passe selon la plateforme) ; stockage chiffré immédiat
   (jamais réaffiché en clair — masquage `••••••••`).
-- Boutons **Tester la connexion** et **Synchroniser maintenant**, avec affichage de la date de dernière synchro et des éventuelles erreurs.
-- **Suppression** : bouton **Supprimer** avec modale de confirmation — la cascade SQLite vide comptes, liens, séances et métriques de la connexion (`DELETE /api/v1/connections/:id`).
+- Boutons **Tester la connexion** et **Vérifier maintenant** : la vérification = la plateforme répond + les **comptes découverts** sont mémorisés (aucune donnée n'est copiée — les séances/métriques se lisent **en direct** par le pare-feu) ; le résultat s'affiche « Connexion OK — le(s) compte(s) fonctionne(nt) ». Affichage de la date de dernière vérification et des éventuelles erreurs.
+- **Suppression** : bouton **Supprimer** avec modale de confirmation — la cascade SQLite vide comptes et liens de la connexion (`DELETE /api/v1/connections/:id`).
 - **Brouillon vs Officielle** : chaque connexion est marquée du tampon
   **BROUILLON** (fausse API en mémoire — aucune requête réseau, état éphémère
   perdu au redémarrage) ou **OFFICIELLE** (API réelle). Le brouillon s'active
@@ -45,7 +45,7 @@ que **« Ma sécurité » + « Administration »** — les écrans coach
 
 ### Écran 2 : Référentiel des Athlètes & Liaison de Comptes (`/athletes`)
 - **Comptes découverts — non liés (en premier)** : le bloc « A » liste,
-  par source, tous les comptes synchronisés **non rattachés** à un
+  par source, tous les comptes découverts **non rattachés** à un
   `ATH-XXX` (`GET /api/v1/links/available`) — c'est la porte d'entrée de
   la liaison. Chaque ligne ouvre la modale de rattachement (athlète
   existant **ou** création immédiate de la fiche).
@@ -77,8 +77,19 @@ que **« Ma sécurité » + « Administration »** — les écrans coach
     `platform_accounts.external_name`). Il n'y a **pas de « page publique »** :
     aucune source (Nolio API v2 comprise) n'expose d'URL de compte partageable,
     et le schéma ne porte pas de colonne à cet effet.
-  - Les séances récentes par source (14 j) restent affichées pour vérifier
-    la synchronisation.
+    - **Pastille de validation du compte** (à côté du libellé de la source) +
+      bouton **Vérifier** : « le compte fonctionne-t-il toujours ? » — la
+      vérification demande à la plateforme (Zone 1, `listAccounts`) si le
+      compte lié y est **encore listé** sous les identifiants de la connexion
+      (`POST /api/v1/accounts/:id/check`) : **verte** « Compte OK » /
+      **rouge** « Compte absent » / **grise** « Non vérifié » (jamais
+      vérifié). Le résultat est tracé (`last_check_at` / `last_check_ok`)
+      avec la date de la dernière vérification (infobulle) ; une erreur de
+      transport (réseau, auth, quota) s'affiche en ligne et **n'écrase pas**
+      le statut stocké. Indépendante de la « vérification » de la connexion
+      (écran 1).
+  - Aucune donnée de séances n'est affichée : la UI ne lit PAS de données
+    (les lectures se font en direct par le pare-feu, côté MCP / API).
   - **Suppression de fiche** : bouton **Supprimer** + modale. Suppression
     **locale HALex uniquement** — la fiche `ATH-XXX` et ses liaisons sont retirées
     de la base (`DELETE /api/v1/athletes/:id`, cascade sur `athlete_links`) ;

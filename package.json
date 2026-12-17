@@ -10,6 +10,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "package:prod": "node scripts/package-prod.mjs",
+    "backup:db": "node scripts/backup-db.mjs",
     "dev": "tsx watch src/index.ts",
     "mock:reset": "tsx src/mock-reset.ts",
     "mcp": "tsx src/mcp-stdio.ts",

@@ -20,7 +20,7 @@
 │  ZONE 1 : CŒUR PRIVÉ HALex (Local / Auto-hébergé)              │
 │  • Coffre-fort de connexions plateformes                       │
 │  • Référentiel privé : Nom réel <-> ATH-042 (Pseudo) <-> Comptes│
-│  • Ingestion & normalisation conservant la provenance (source) │
+│  • Lecture LIVE des séances/métriques (pas de copie locale)      │
 │  • Registre de gouvernance champ par champ (Opt-in + Warning)  │
 └───────────────────────────────┬────────────────────────────────┘
                                 │
@@ -63,7 +63,7 @@ L'admin pur ne possède aucune instance : il gère les comptes.
 
 ## 3. Stack Technique
 - **Runtime :** Node.js >= 20, TypeScript strict (ESM).
-- **Backend & API :** Fastify (serveur local pour l'UI Coach, synchronisation et API REST anonymisée).
+- **Backend & API :** Fastify (serveur local pour l'UI Coach, vérification de connexions et API REST anonymisée).
 - **Serveur MCP :** `@modelcontextprotocol/sdk` supportant `StdioServerTransport` (lancement local direct par Claude Desktop / Hermes) et `StreamableHTTPServerTransport` (connexion HTTP locale/réseau privé).
 - **Base de données :** SQLite (`better-sqlite3`) + `drizzle-orm` (fichier local `data/halex.db`).
 - **Sécurité & Validation :** `zod` pour la validation des schémas, `node:crypto` (AES-256-GCM) pour le chiffrement des accès plateformes.
@@ -112,7 +112,7 @@ halex/
 │   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
 │   │   └── trainheroic/              # Connecteur TrainHeroic (SDK officiel @trainheroic-unofficial — e-mail + mot de passe)
 │   ├── sync/
-│   │   └── orchestrator.ts           # Synchronisation manuelle / planifiée vers SQLite
+│   │   └── orchestrator.ts           # Vérification de connexion (comptes) — lecture LIVE, sans copie
 │   ├── privacy/
 │   │   ├── policy-service.ts         # Règles par coach (global + surcharge athlète) + audit + graine par coach
 │   │   ├── filter.ts                 # Pare-feu : pseudonymisation + allowlist avant Zone 2 (scopée par coach)
@@ -122,8 +122,10 @@ halex/
 │   │   ├── format.ts                 # Réponses MCP (texte JSON / erreurs)
 │   │   └── tools/
 │   │       ├── athletes.ts            # halex_list_athletes
-│   │       ├── workouts.ts            # halex_get_workouts (par source, summaryOnly)
+│   │       ├── workouts.ts            # halex_get_workouts (par source, summaryOnly, LIVE)
 │   │       ├── metrics.ts             # halex_get_metrics + halex_get_privacy_manifest
+│   │       ├── history.ts             # halex_get_training_history (TH, 3 kinds, LIVE)
+│   │       ├── library.ts             # halex_search_exercises (bibliothèque TH)
 │   │       ├── plans.ts               # halex_plan_workout (planification ciblée)
 │   │       └── platform.ts            # halex_platform_call (passthrough natif)
 │   └── web/
@@ -136,7 +138,7 @@ halex/
 │   ├── session.test.ts               # Sessions UI : {coachId, isAdmin}, expiration glissante
 │   ├── totp.test.ts                  # TOTP : codes, fenêtre, secrets
 │   ├── connectors.test.ts            # Tests de normalisation par connecteur
-│   ├── sync.test.ts                  # Pipeline synchro complet (mock) + idempotence
+│   ├── sync.test.ts                  # Vérification (comptes) + lectures LIVE du pare-feu (mock)
 │   ├── mock-state.test.ts            # État brouillon : gérable, éphémère, clé par source
 │   ├── mock-reset.test.ts            # Ré-initialisation de l'instance brouillon
 │   └── nolio-v2.test.ts              # Intégration API v2 réelle (émulation HTTP locale 127.0.0.1)
@@ -161,7 +163,7 @@ halex/
 
   Brouillon = fausse API en mémoire **gable et éphémère** : une commande
   d'agent (`halex_plan_workout`, ou passthrough `POST`/`DELETE` Nolio) la
-  modifie, la synchro suivante ingère l'ajout ; un redémarrage re-sème les
+  modifie, la lecture LIVE suivante la voit ; un redémarrage re-sème les
   fixtures (rien n'est persisté). Le brouillon ne s'active QUE par ces clés
   (autorité UNIQUE). **Deux instances SQLite** : au moins une clé ON ⇒
   l'app ET le MCP opèrent sur l'instance brouillon dédiée

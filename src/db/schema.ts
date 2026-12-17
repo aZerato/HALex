@@ -11,9 +11,13 @@ import {
  *
  * Principe de séparation des zones :
  * - ZONE 1 (cœur privé) : tables `coaches`, `athletes`, `athlete_links`,
- *   `platform_connections`, `platform_accounts`, `workouts`, `metrics`,
+ *   `platform_connections`, `platform_accounts`,
  *   `field_exposure_policies`. Toute donnée identifiante (noms réels, IDs
  *   externes, tokens) reste ici.
+ * - Pas de tables de séances/métriques : la lecture est LIVE (directe de la
+ *   plateforme, derrière `privacy/filter.ts`) — les copies locales n'existent
+ *   plus (les tables `workouts`/`metrics` des bases existantes ne sont ni
+ *   créées ni supprimées : aucune requête n'y touche).
  * - ZONE 2 (exposée) : ne consomme que le résultat filtré par
  *   `privacy/filter.ts` (pseudonymisation `ATH-XXX` + champs autorisés
  *   uniquement).
@@ -21,10 +25,10 @@ import {
  * MULTI-COACH : chaque `coach` (ligne de `coaches`) porte SON référentiel —
  *   `athletes.coach_id`, `platform_connections.coach_id`,
  *   `field_exposure_policies.coach_id` sont les seules colonnes de tenancy
- *   explicites ; le reste (`platform_accounts`, `athlete_links`, `workouts`,
- *   `metrics`) est scopé TRANSITIVEMENT par FK (pas de colonne à
- *   double-maintenir). `opaque_code` est UNIQUE PAR COACH : chaque coach
- *   repart de `ATH-001` sur SON référentiel.
+ *   explicites ; le reste (`platform_accounts`, `athlete_links`) est scopé
+ *   TRANSITIVEMENT par FK (pas de colonne à double-maintenir). `opaque_code`
+ *   est UNIQUE PAR COACH : chaque coach repart de `ATH-001` sur SON
+ *   référentiel.
  */
 
 /**
@@ -133,7 +137,7 @@ export const platformConnections = sqliteTable(
     source: text("source").notNull(), // "nolio" | "trainheroic"
     label: text("label").notNull(), // libellé affiché dans l'UI
     credentials_ciphertext: text("credentials_ciphertext").notNull(),
-    last_sync_at: integer("last_sync_at"), // Unix ts, null si jamais synchronisé
+    last_sync_at: integer("last_sync_at"), // Unix ts, null si jamais vérifié
     last_sync_error: text("last_sync_error"), // dernier message d'erreur (sans secret)
     created_at: text("created_at").notNull(),
   },
@@ -141,7 +145,7 @@ export const platformConnections = sqliteTable(
 );
 
 /**
- * Compte d'athlète tel que retourné par une plateforme lors de la synchronisation.
+ * Compte d'athlète tel que retourné par une plateforme lors de la vérification.
  * `external_id` : identifiant externe brut — ZONE 1, jamais exposé.
  * Scopé TRANSITIVEMENT via `connection_id` → `platform_connections` (scopé).
  */
@@ -156,62 +160,10 @@ export const platformAccounts = sqliteTable(
     external_name: text("external_name").notNull(), // nom brut retourné par la plateforme
     source: text("source").notNull(),
     last_synced_at: integer("last_synced_at"),
+    last_check_at: integer("last_check_at"), // Unix ts, null si jamais vérifié
+    last_check_ok: integer("last_check_ok"), // 1 = présent / 0 = absent / null = jamais
   },
   (t) => [uniqueIndex("idx_platform_accounts_connection").on(t.connection_id)],
-);
-
-/**
- * Séances normalisées, conservant la provenance `source`.
- * `external_workout_id` : ID brut plateforme — ZONE 1, supprimé par le filtre.
- * Scopé TRANSITIVEMENT via `platform_account_id`.
- */
-export const workouts = sqliteTable(
-  "workouts",
-  {
-    id: text("id").primaryKey(), // UUID HALex interne
-    source: text("source").notNull(), // "nolio" | "trainheroic"
-    platform_account_id: text("platform_account_id")
-      .notNull()
-      .references(() => platformAccounts.id, { onDelete: "cascade" }),
-    external_workout_id: text("external_workout_id"), // ZONE 1 (supprimé Zone 2)
-    date: text("date").notNull(), // YYYY-MM-DD
-    title: text("title").notNull(),
-    // JSON normalisé : { type:"run", distance_km, pace } ou { type:"strength", ... }.
-    summary_json: text("summary_json").notNull(),
-    // Détail (série par série) — optionnel, omis si summaryOnly.
-    detail_json: text("detail_json"),
-    // Commentaire libre de l'athlète (sensitive, masqué par défaut) :
-    // jamais inclus dans summary_json pour ne jamais fuiter via un champ standard.
-    comments: text("comments"),
-    duration_min: integer("duration_min"),
-    recorded_at: integer("recorded_at").notNull(),
-  },
-  (t) => [
-    uniqueIndex("uq_workout_source_ext").on(t.source, t.external_workout_id, t.platform_account_id),
-    uniqueIndex("idx_workouts_account_date").on(t.platform_account_id, t.date),
-  ],
-);
-
-/**
- * Métriques quotidiennes / readiness par source.
- * Les valeurs sont des nombres JSON : `{ hrv_rmssd, resting_hr, sleep, ... }`.
- * L'exposition est décidée par `field_exposure_policies` (scopées par coach).
- * Scopé TRANSITIVEMENT via `platform_account_id`.
- */
-export const metrics = sqliteTable(
-  "metrics",
-  {
-    id: text("id").primaryKey(), // UUID
-    source: text("source").notNull(),
-    platform_account_id: text("platform_account_id")
-      .notNull()
-      .references(() => platformAccounts.id, { onDelete: "cascade" }),
-    date: text("date").notNull(), // YYYY-MM-DD
-    // JSON de valeurs brutes (zone 1) : hrv_rmssd, resting_hr, sleep_quality, fatigue...
-    values_json: text("values_json").notNull(),
-    recorded_at: integer("recorded_at").notNull(),
-  },
-  (t) => [uniqueIndex("idx_metrics_account_date").on(t.platform_account_id, t.date)],
 );
 
 /**

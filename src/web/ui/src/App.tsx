@@ -150,8 +150,8 @@ export default function App() {
               Instance brouillon (sandbox) active — HALEX_MOCK_DB_PATH
             </p>
             <p className="mt-1 font-mono text-[11px] leading-relaxed text-paper-dim">
-              Connexions, comptes, fiches et séances de cette session vont dans l'instance brouillon,
-              jamais dans l'instance réelle. Ré-initialiser le brouillon :{" "}
+              Connexions, comptes, fiches et données lues/écrites de cette session vont dans
+              l'instance brouillon, jamais dans l'instance réelle. Ré-initialiser le brouillon :{" "}
               <span className="text-paper">npm run mock:reset</span> (base remise à zéro, fixtures
               re-semés au redémarrage).
             </p>

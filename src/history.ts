@@ -4,10 +4,8 @@ import type { HistoryQuery } from "./connectors/contract.js";
 import { loadConnectionCredentials } from "./sync/orchestrator.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { scrubRawResponse } from "./privacy/scrub.js";
-import type { SafeWorkout } from "./privacy/filter.js";
 import type {
   AthleteMainLiftPRs,
-  AthleteWorkoutView,
   AthleteWorkingMax,
   ExerciseHistoryDetail,
 } from "@trainheroic-unofficial/js";
@@ -16,19 +14,18 @@ import type {
  * Lecteur d'HISTORIQUE d'entraînement (Zone 2, lecture LIVE) —
  * `halex_get_training_history`.
  *
- * Au-delà de la fenêtre de sync (90 j), lit l'historique complet d'un
- * compte de la plateforme (séances, par exercice, records, rapports) via
- * l'API native (SDK). SCOPÉ PAR COACH (comme le `Planner` / la
- * `PassthroughGateway`) : un `HistoryReader` est CONSTRUIT pour UN
- * `coachId` — il ne résout que les `ATH-XXX` DE CE COACH.
+ * Au-delà de la fenêtre de lecture en direct (`halex_get_workouts`), lit
+ * l'historique complet d'un compte de la plateforme (par exercice,
+ * records, rapports) via l'API native (SDK). SCOPÉ PAR COACH (comme le
+ * `Planner` / la `PassthroughGateway`) : un `HistoryReader` est CONSTRUIT
+ * pour UN `coachId` — il ne résout que les `ATH-XXX` DE CE COACH.
  *
  * Frontière de confidentialité (avant Zone 2) :
  *  - résolution `ATH-XXX` → compte lié + credentials (Zone 1) ;
  *  - FAÇONNAGE : seule une whitelist de champs sportifs franchit
  *    (jamais d'id externe `teamId`/`programWorkoutId`/`savedWorkoutSet…`,
  *    jamais de nom réel) ;
- *  - POLITIQUE PAR CHAMP : les textes libres (notes de séance / par
- *    exercice) ne franchissent que si `workouts.comments` est exposée ;
+ *  - ÉPUREMENT (`src/privacy/scrub.ts`) : filet de sécurité final
  *  - ÉPUREMENT (`src/privacy/scrub.ts`) : filet de sécurité final
  *    (PII / GPS / secrets / refs d'athlète) sur la charge façonnée.
  *
@@ -74,8 +71,6 @@ export interface HistoryOutcome {
   alias: string;
   source: string;
   kind: string;
-  /** `workouts` : les séances (façonnées, même forme que `halex_get_workouts`). */
-  workouts?: SafeWorkout[];
   /** `exercise` : l'historique d'un exercice. */
   exercise?: { id: number; title: string; sessions: HistoryExerciseSession[]; personalRecords: HistoryPersonalRecord[] };
   /** `records` : records personnels (working max + PR / 1RM). */
@@ -176,61 +171,8 @@ export class HistoryReader {
   }): HistoryOutcome {
     const { athleteId, alias, source, kind, athleteDbId, query } = ctx;
     const base: HistoryOutcome = { athleteId, alias, source, kind };
-    const exposedDetail = this.policy.isExposed(athleteDbId, source, "workouts.detail") === 1;
-    const exposedComments = this.policy.isExposed(athleteDbId, source, "workouts.comments") === 1;
 
     switch (kind) {
-      case "workouts": {
-        // Séance PLANIFIÉE (le « futur ») : dérivée de la date (pas de colonne).
-        const todayIso = new Date().toISOString().slice(0, 10);
-        const views = (raw as AthleteWorkoutView[]) ?? [];
-        const workouts: SafeWorkout[] = views.map((v) => {
-          const exerciseCount = v.blocks.reduce((n, b) => n + b.exercises.length, 0);
-          const mainLift = v.blocks[0]?.exercises[0]?.title ?? null;
-          const texts: string[] = [];
-          if (v.notes) texts.push(v.notes);
-          for (const b of v.blocks) {
-            for (const e of b.exercises) {
-              if (e.notes) texts.push(`${e.title} : ${e.notes}`);
-            }
-          }
-          const workout: SafeWorkout = {
-            date: v.date,
-            title: v.title,
-            source,
-            summary: { type: "strength", main_lift: mainLift, exercise_count: exerciseCount, rpe: v.rpe },
-            durationMin: null,
-            planned: v.date >= todayIso,
-          };
-          if (exposedDetail) {
-            // Même forme `detail` que `halex_get_workouts` (sync) : les
-            // `instruction` sont des notes **coach** (non sensibles) ;
-            // l'`id` est celui de la **bibliothèque** (pas de PII).
-            workout.detail = {
-              blocks: v.blocks.map((b) => ({
-                title: b.title,
-                instruction: b.instruction,
-                is_test: b.isTest,
-                exercises: b.exercises.map((e) => ({
-                  id: e.exerciseId,
-                  title: e.title,
-                  instruction: e.instruction,
-                  units: e.units,
-                  prescribed: e.prescribed,
-                  performed: e.performed,
-                })),
-              })),
-            };
-          }
-          if (exposedComments && texts.length > 0) workout.comments = texts.join("\n");
-          return workout;
-        });
-        base.workouts = workouts.sort((a, b) => a.date.localeCompare(b.date));
-        if (base.workouts.length === 0) {
-          base.note = "Aucune séance sur la fenêtre demandée.";
-        }
-        break;
-      }
       case "exercise": {
         // Forme brute (Zone 1) : `{ title, detail }` — le connecteur TH résout
         // le titre (l'`ExerciseHistoryDetail` SDK ne porte pas de `title`).

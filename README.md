@@ -32,7 +32,7 @@ npm start                  # UI Coach + API sur 127.0.0.1:3400
 
 - `npm run dev` — watch mode.
 - `npm run typecheck` / `npm test` (unit) / `npm run e2e` / `npm run build` —
-  la **suite verte** attendue : typecheck 0 erreur, unit 65/65, E2E 0 KO,
+  la **suite verte** attendue : typecheck 0 erreur, unit 68/68, E2E 0 KO,
   build OK.
 
 ### Mode brouillon (développement sans comptes réels)
@@ -77,10 +77,10 @@ Deux transports, **mêmes** outils, **même** pare-feu scopé au coach :
   - Hygiène : `stdout` est **strictement** réservé aux frames JSON-RPC.
 
 Outils : lectures (`halex_list_athletes`, `halex_get_workouts`,
-`halex_get_metrics`, `halex_get_privacy_manifest`), bibliothèque
+`halex_get_metrics`, `halex_get_privacy_manifest`, `halex_get_training_history`), bibliothèque
 (`halex_search_exercises`), écriture documentée
 (`halex_plan_workout` — TEXTE ou STRUCTURÉE ; `halex_platform_call` —
-passthrough natif, cible **imposée** par HALex). Voir `docs/features/mcp.md`.
+passthrough natif, cible **imposée** par HALex). Séances, métriques et historique : lecture **LIVE** (aucune copie locale). Voir `docs/features/mcp.md`.
 
 ---
 
@@ -131,6 +131,12 @@ docker compose up -d --build   # 1re fois ou MAJ
   déchiffre les credentials stockées — une base purgée + même clé =
   redémarrage propre ; changer de clé sans purger = credentials
   indéchiffrables.
+- **Backup de la base** : `docker compose exec halex node
+  scripts/backup-db.mjs` (ou `npm run backup:db`) — snapshot cohérent
+  `VACUUM INTO` (sûr **même si le service tourne**, WAL repliée dans le
+  fichier) → `/data/backups/halex-AAAAJJJJ-HHMMSS.db` (+ `integrity_check`).
+  Récupérer sur l'hôte : `docker compose cp halex:/data/backups/<fichier>
+  <dossier-hôte>/`.
 
 ---
 

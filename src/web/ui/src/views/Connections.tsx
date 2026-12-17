@@ -103,18 +103,23 @@ export function Connections() {
 
   async function sync(id: string) {
     setBusy("sync:" + id);
-    setResult((r) => ({ ...r, [id]: "Synchronisation…" }));
+    setResult((r) => ({ ...r, [id]: "Vérification…" }));
     try {
-      const r = await api.post<{ ok?: boolean; error?: string; source: string; workouts: number; metrics: number }>(
+      const r = await api.post<{ ok?: boolean; error?: string; source: string; accounts: number }>(
         `/api/v1/connections/${id}/sync`,
         {},
       );
       if (r.ok === false) {
-        setResult((prev) => ({ ...prev, [id]: r.error ?? "Échec de la synchronisation" }));
+        setResult((prev) => ({ ...prev, [id]: r.error ?? "Échec de la vérification" }));
       } else {
+        // La vérification = la plateforme répond + les comptes sont découverts
+        // (aucune donnée n'est copiée : les lectures sont en direct).
         setResult((prev) => ({
           ...prev,
-          [id]: `Synchro OK — ${r.workouts} séances · ${r.metrics} métriques`,
+          [id]:
+            r.accounts === 1
+              ? "Connexion OK — le compte fonctionne"
+              : `Connexion OK — ${r.accounts} comptes fonctionnent`,
         }));
       }
       await refresh();
@@ -262,7 +267,7 @@ export function Connections() {
                       {busy === "test:" + c.id ? "Test…" : "Tester la connexion"}
                     </Btn>
                     <Btn onClick={() => void sync(c.id)} disabled={busy !== null}>
-                      {busy === "sync:" + c.id ? "Synchronisation…" : "Synchroniser maintenant"}
+                      {busy === "sync:" + c.id ? "Vérification…" : "Vérifier maintenant"}
                     </Btn>
                     <Btn kind="danger" onClick={() => setConfirmDelete(c)} disabled={busy !== null}>
                       Supprimer
@@ -270,8 +275,8 @@ export function Connections() {
                   </div>
                   <p className="mt-3 font-mono text-[10px] text-paper-faint tracking-[0.12em]">
                     {c.last_sync_at
-                      ? `Dernière synchro : ${new Date(c.last_sync_at).toLocaleString("fr-CA")}`
-                      : "Jamais synchronisé"}
+                      ? `Dernière vérification : ${new Date(c.last_sync_at).toLocaleString("fr-CA")}`
+                      : "Jamais vérifié"}
                     {c.last_sync_error ? ` — ${c.last_sync_error}` : ""}
                   </p>
                 </Panel>
@@ -301,8 +306,8 @@ export function Connections() {
             Supprimer <span className="text-paper">{confirmDelete.label}</span> ({confirmDelete.source}) ?
             <br />
             <span className="text-signal">
-              Les comptes, séances et métriques synchronisés depuis cette connexion seront
-              également supprimés de la base locale.
+              Les comptes découverts depuis cette connexion (et leurs liaisons
+              ATH-XXX) seront également supprimés de la base locale.
             </span>
           </p>
           <div className="flex items-center justify-end gap-3">

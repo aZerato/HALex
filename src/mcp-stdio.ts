@@ -28,8 +28,8 @@ import { HistoryReader } from "./history.js";
 async function main(): Promise<void> {
   const config = loadConfig();
   // MÊME sélecteur que l'app web : au moins une clé brouillon ON ⇒ instance
-  // brouillon dédiée — l'agent lit (et planifie) ce que la session a
-  // synchronisé, jamais l'instance réelle.
+  // brouillon dédiée — l'agent lit (et planifie) EN DIRECT de la plateforme
+  // brouillon, jamais l'instance réelle.
   const db = openDb(selectDbPath(config));
   // Bootstrap (IDEMPOTENT) — MÊME garde que l'app web : au 1er lancement,
   // `HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD` sont requis.
@@ -63,7 +63,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const filter = new PrivacyFilter(db, coach.id);
+  const filter = new PrivacyFilter(db, config.masterKey, coach.id);
   const planner = new Planner(db, config.masterKey, coach.id);
   const gateway = new PassthroughGateway(db, config.masterKey, coach.id);
   const history = new HistoryReader(db, config.masterKey, coach.id);

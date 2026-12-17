@@ -288,7 +288,7 @@ export const nolioConnector: PlatformConnector = {
       return readWorkouts("nolio", account.externalId, "endurance", window);
     }
     // SÉANCES RÉELLES (`/real/trainings/`) + PLANIFIÉES (`/planned/trainings/`) :
-    // le « futur » (séances planifiées) est ingéré sur la même fenêtre que le
+    // le « futur » (séances planifiées) est lu LIVE sur la même fenêtre que le
     // passé — l'agent les voit via `halex_get_workouts` (dérive `planned`).
     const athlete = athleteParam(account);
     const [real, planned] = await Promise.all([
@@ -396,7 +396,7 @@ export const nolioConnector: PlatformConnector = {
     }
     if (isMockBase()) {
       // Écriture brouillon : la séance entre dans l'état partagé — visible
-      // à la synchronisation suivante (façon « la fausse API est modifiée »).
+      // à la lecture LIVE suivante (façon « la fausse API est modifiée »).
       const w = mockPlannedWorkout({ source: "nolio", account: account.externalId, plan });
       addWorkout("nolio", account.externalId, "endurance", w);
       return {
@@ -404,7 +404,7 @@ export const nolioConnector: PlatformConnector = {
         externalEventId: w.externalWorkoutId,
         date: plan.date,
         name: plan.name,
-        message: `Séance ajoutée au brouillon Nolio pour le ${plan.date} (visible après synchronisation).`,
+        message: `Séance ajoutée au brouillon Nolio pour le ${plan.date} (visible à la lecture LIVE suivante).`,
       };
     }
     const sport = await resolveSport(creds, plan.sportName);

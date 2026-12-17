@@ -96,7 +96,9 @@ function applySchema(raw: Database.Database): void {
       external_id TEXT NOT NULL,
       external_name TEXT NOT NULL,
       source TEXT NOT NULL,
-      last_synced_at INTEGER
+      last_synced_at INTEGER,
+      last_check_at INTEGER,
+      last_check_ok INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_platform_accounts_connection ON platform_accounts(connection_id);
 
@@ -110,32 +112,11 @@ function applySchema(raw: Database.Database): void {
     CREATE UNIQUE INDEX IF NOT EXISTS uq_athlete_link_source_account
       ON athlete_links(athlete_id, source, platform_account_id);
 
-    CREATE TABLE IF NOT EXISTS workouts (
-      id TEXT PRIMARY KEY,
-      source TEXT NOT NULL,
-      platform_account_id TEXT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
-      external_workout_id TEXT,
-      date TEXT NOT NULL,
-      title TEXT NOT NULL,
-      summary_json TEXT NOT NULL,
-      detail_json TEXT,
-      comments TEXT,
-      duration_min INTEGER,
-      recorded_at INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_workout_source_ext
-      ON workouts(source, external_workout_id, platform_account_id);
-    CREATE INDEX IF NOT EXISTS idx_workouts_account_date ON workouts(platform_account_id, date);
-
-    CREATE TABLE IF NOT EXISTS metrics (
-      id TEXT PRIMARY KEY,
-      source TEXT NOT NULL,
-      platform_account_id TEXT NOT NULL REFERENCES platform_accounts(id) ON DELETE CASCADE,
-      date TEXT NOT NULL,
-      values_json TEXT NOT NULL,
-      recorded_at INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS idx_metrics_account_date ON metrics(platform_account_id, date);
+    /* Pas de tables workouts / metrics : les séances et métriques ne sont
+       PAS persistées — la lecture est LIVE (directe de la plateforme, derrière
+       src/privacy/filter.ts). Sur une base existante, ces tables peuvent
+       rester à l'état vrac (jamais créées ici ; HALex n'a pas de moteur de
+       migrations et ne les supprime pas) — aucune requête n'y touche plus. */
 
     CREATE TABLE IF NOT EXISTS field_exposure_policies (
       id TEXT PRIMARY KEY,
@@ -191,6 +172,29 @@ function applySchema(raw: Database.Database): void {
   const accountCols = raw.prepare("PRAGMA table_info(platform_accounts)").all() as { name: string }[];
   if (accountCols.some((c) => c.name === "public_url")) {
     raw.exec("ALTER TABLE platform_accounts DROP COLUMN public_url");
+  }
+  // Statut de vérification d'un compte lié (`POST /api/v1/accounts/:id/check`
+  // — « le compte fonctionne-t-il toujours ? ») : `last_check_at` (horodatage),
+  // `last_check_ok` (1 = compte toujours présent, 0 = plus présent, NULL = jamais
+  // vérifié). Le CREATE TABLE ci-dessus les porte sur les bases fraîches — ce
+  // garde couvre les bases existantes (mêmes colonnes, même idempotence).
+  if (!accountCols.some((c) => c.name === "last_check_at")) {
+    raw.exec("ALTER TABLE platform_accounts ADD COLUMN last_check_at INTEGER");
+  }
+  if (!accountCols.some((c) => c.name === "last_check_ok")) {
+    raw.exec("ALTER TABLE platform_accounts ADD COLUMN last_check_ok INTEGER");
+  }
+
+  // `workouts` / `metrics` : tables MORTES de la version antérieure (la lecture
+  // est LIVE — plus aucune copie locale). Purge unique au démarrage si elles
+  // subsistent : `DROP TABLE` idempotent, même mécanisme que la purge de
+  // `public_url` ci-dessus (les données restent sur la plateforme, relues en
+  // direct au besoin).
+  for (const legacyTable of ["workouts", "metrics"]) {
+    const legacy = raw
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(legacyTable) as { name: string } | undefined;
+    if (legacy) raw.exec(`DROP TABLE ${legacyTable}`);
   }
 
   // Invariant : une surcharge « athlete » est toujours rattachée à un

@@ -179,16 +179,19 @@ export interface ExerciseMatch {
 /**
  * Requête d'HISTORIQUE d'entraînement (Zone 2 → Zone 1, via l'opaque).
  * Union discriminée par `kind` :
- *  - `workouts` : les SÉANCES sur une fenêtre (au-delà des 90 j de sync) ;
  *  - `exercise` : l'historique d'UN exercice (toutes ses occurrences) ;
  *  - `records` : records personnels (working max, PR / 1RM) ;
  *  - `analytics` : rapport PAR ATHLÈTE (readiness / training-summary /
  *    lift-1rm / working-max) — scoping `userIds` de l'athlète lié.
+ *
+ * Les SÉANCES ne sont PAS un kind d'historique : `halex_get_workouts` les
+ * lit en DIRECT (LIVE) sur la fenêtre demandée (lecture unique, pas de
+ * copie locale).
+ *
  * La fenêtre (`startDate`/`endDate`) est OPTIONNELLE : à l'absence, la source
  * lit sa profondeur par défaut (90 j pour TrainHeroic).
  */
 export type HistoryQuery =
-  | { kind: "workouts"; startDate?: string; endDate?: string }
   | { kind: "exercise"; exerciseId: number; startDate?: string; endDate?: string }
   | { kind: "records" }
   | { kind: "analytics"; metric: string; date?: string; dateStart?: string; dateEnd?: string; exerciseId?: number };

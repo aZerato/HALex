@@ -20,7 +20,7 @@
   connexions, ses politiques, SA clé MCP et SON OTP. La colonne `coach_id`
   (FK `ON DELETE CASCADE` vers `coaches`) scope directement `athletes`,
   `platform_connections` et `field_exposure_policies` ; le reste
-  (`platform_accounts`, `athlete_links`, `workouts`, `metrics`) est scopé
+  (`platform_accounts`, `athlete_links`) est scopé
   **transitivement** par les FK (pas de colonne à double-maintenir).
   `opaque_code` est UNIQUE **par coach** : chaque coach repart de `ATH-001`
   sur SON référentiel. L'admin (`is_admin = 1`) est **pur** : aucune ligne
@@ -71,7 +71,7 @@
 * `source` — TEXT — id du connecteur dans le registre (`nolio`, `trainheroic`)
 * `label` — TEXT — libellé affiché dans l'UI
 * `credentials_ciphertext` — TEXT NOT NULL — AES-256-GCM des identifiants
-* `last_sync_at` — INTEGER — horodatage de la dernière synchronisation
+* `last_sync_at` — INTEGER — horodatage de la dernière vérification
 * `last_sync_error` — TEXT — dernier message d'erreur (sans secret)
 * `created_at` — INTEGER
 
@@ -84,6 +84,12 @@
 * `external_name` — TEXT — nom brut retourné par la plateforme (Zone 1)
 * `source` — TEXT
 * `last_synced_at` — INTEGER
+* `last_check_at` — INTEGER — horodatage de la dernière vérification du
+  compte (« le compte fonctionne-t-il toujours ? » —
+  `POST /api/v1/accounts/:id/check`), NULL si jamais vérifié
+* `last_check_ok` — INTEGER — 1 = le compte est **toujours présent** côté
+  plateforme sous ces identifiants, 0 = plus présent, NULL = jamais
+  vérifié — c'est la pastille verte/rouge de l'UI Coach
 
 ### `athlete_links` — Association ATH-XXX ↔ compte
 * `id` — TEXT PK (UUID)
@@ -95,36 +101,17 @@
 * `linked_at` — INTEGER
 * UNIQUE (`athlete_id`, `source`, `platform_account_id`)
 
-### `workouts` — Séances normalisées (provenance conservée)
-* `id` — TEXT PK (UUID interne HALex)
-* `source` — TEXT — `"nolio"`, `"trainheroic"`, …
-* `platform_account_id` — FK → `platform_accounts.id` (CASCADE)
-* `external_workout_id` — TEXT — id brut plateforme (**Zone 1**, supprimé
-  par le filtre avant Zone 2)
-* `date` — TEXT `YYYY-MM-DD`
-* `title` — TEXT
-* `summary_json` — TEXT NOT NULL — JSON normalisé
-  (ex. `{"type":"run","distance_km":12.4,"pace":"5'10/km"}` ou
-  `{"type":"strength","main_lift":"Squats"}`)
-* `detail_json` — TEXT — détail série par série (optionnel)
-* `comments` — TEXT — commentaire libre de l'athlète (**sensible**, masqué
-  par défaut ; jamais fusionné dans `summary_json` pour ne pas fuiter via un
-  champ standard)
-* `duration_min` — INTEGER
-* `recorded_at` — INTEGER
-* UNIQUE (`source`, `external_workout_id`, `platform_account_id`)
-* (scopé **transitivement** au coach via `platform_account_id`)
-
-### `metrics` — Métriques quotidiennes / readiness par source
-* `id` — TEXT PK (UUID)
-* `source` — TEXT
-* `platform_account_id` — FK → `platform_accounts.id` (CASCADE)
-* `date` — TEXT `YYYY-MM-DD`
-* `values_json` — TEXT NOT NULL — JSON de valeurs brutes indexé par clés du
-  manifeste : `hrv_rmssd`, `resting_hr`, `sleep_quality`, `fatigue`, `rpe`,
-  `body_weight`, `free_text`, …
-* `recorded_at` — INTEGER
-* (scopé **transitivement** au coach via `platform_account_id`)
+### — Pas de tables `workouts` / `metrics` (lecture LIVE)
+Les SÉANCES et les MÉTRIQUES ne sont **PAS persistées** en base : elles ne
+vivent que sur la plateforme et sont lues **en direct** (LIVE) par le
+pare-feu (`src/privacy/filter.ts`) au moment de la requête Zone 2 —
+résolution du compte lié (via `athlete_links` → `platform_accounts`) →
+credentials déchiffrés (Zone 1) → `fetchWorkouts` / `fetchMetrics` du
+connecteur → façonnage + politique + épurement. Sur une base existante,
+les tables `workouts` / `metrics` d'une version antérieure peuvent subsister
+: HALex ne les crée plus (pas de moteur de migrations) et les **purge au
+démarrage** si elles subsistent (`DROP TABLE` idempotent — même mécanisme
+que la purge de `public_url`) ; AUCUNE requête n'y touche.
 
 ### `field_exposure_policies` — Registre de gouvernance champ par champ
 * `id` — TEXT PK (UUID)
@@ -192,18 +179,24 @@ Manifestes par connecteur : `src/connectors/nolio/connector.ts` et
 
 ---
 
-## 4. Flux de Synchronisation
+## 4. Flux de Vérification + Lecture LIVE
 1. `POST /api/v1/connections` → identifiants chiffrés (AES-256-GCM) dans
    `platform_connections`.
-2. `POST /api/v1/connections/:id/sync` → `SyncOrchestrator`
-   (`src/sync/orchestrator.ts`) : déchiffre (Zone 1 uniquement), upsert
-   `platform_accounts`, puis `workouts` / `metrics` par compte **lié**
-   (fenêtre glissante 90 j par défaut).
-3. `POST /api/v1/athletes/:id/links` → rattache un compte synchronisé à
-   `ATH-XXX` (un compte = un seul athlète, la FK `uq_athlete_link_source_account`
+2. `POST /api/v1/connections/:id/sync` → « vérification » :
+   `SyncOrchestrator` (`src/sync/orchestrator.ts`) déchiffre les identifiants
+   (Zone 1 uniquement) et **upsert les comptes découverts**
+   (`platform_accounts`) — AUCUNE donnée de séances/métriques n'est copiée.
+   C'est la liste des comptes que les identifiants donnent droit à voir ;
+   l'échec (réseau, auth, quota) est tracé dans `last_sync_error`.
+3. `POST /api/v1/athletes/:id/links` → rattache un compte à `ATH-XXX`
+   (un compte = un seul athlète, l'index `uq_athlete_link_source_account`
    empêche le double rattachement).
+4. **Lecture LIVE** (MCP / API) : le pare-feu lit les séances/métriques
+   **en direct** de la plateforme pour le compte lié — pas de synchro
+   préalable, pas de copie locale. Chaque lecture = un aller-retour
+   plateforme réel (le coût assumé du choix live).
 
-L'idempotence est garantie par les index uniques : une re-synchronisation
+L'idempotence est garantie par les index uniques : une re-vérification
 met à jour, ne duplique pas.
 
 ---
@@ -232,5 +225,5 @@ n'existent plus.
 
 Suppression d'un coach = `DELETE FROM coaches` → **CASCADE** SQLite sur
 ses `athletes`, `platform_connections`, `field_exposure_policies` (et
-transitivement comptes/liens/séances/métriques). Garde : pas de suppression
-ni désactivation du **dernier admin actif**.
+transitivement comptes/liens). Garde : pas de suppression ni
+désactivation du **dernier admin actif**.

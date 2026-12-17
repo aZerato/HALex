@@ -11,9 +11,8 @@ Un connecteur est *déclaratif* et implémente :
 * `testConnection(creds)` — vérification sans side-effect lourd.
 * `listAccounts(creds)` — comptes/athlètes visibles pour la liaison.
 * `fetchWorkouts(creds, account, window)` — séances brutes (Zone 1) ; la
-  fenêtre de synchro s'étend sur l'**horizon de planification** (le
-  **futur** : séances **planifiées**, jusqu'à `today + 30 j`) en plus du
-  passé (90 j).
+  fenêtre est celle du lecteur (pare-feu) : le **futur** (séances
+  **planifiées**) est lisible sur la même lecture que le passé.
 * `fetchMetrics(creds, account, window)` — métriques brutes (Zone 1).
 * `planWorkout?(creds, account, plan)` — **écriture optionnelle** :
   planifier une séance sur la plateforme. Elle n'est atteignable que
@@ -38,11 +37,12 @@ Un connecteur est *déclaratif* et implémente :
   bibliothèque »).
 * `history?(creds, account, query)` — **historique d'entraînement**
   (lecture LIVE, optionnelle) : lit l'historique complet d'un compte
-  **au-delà de la fenêtre de sync (90 j)** — séances, par exercice,
+  **au-delà de la fenêtre lue par `halex_get_workouts`** — par exercice,
   records, rapports — via l'API native de la plateforme. Sert l'outil MCP
   `halex_get_training_history` (voir `mcp.md`). Le `query` est une union
-  discriminée par `kind` (`workouts` / `exercise` / `records` /
-  `analytics`) ; la fenêtre (`startDate`/`endDate`) est optionnelle. Le
+  discriminée par `kind` (`exercise` / `records` / `analytics`) ; la
+  fenêtre (`startDate`/`endDate`) est optionnelle. Les **séances** ne sont
+  pas un kind : `halex_get_workouts` les lit en direct. Le
   connecteur renvoie la donnée **brute** (Zone 1) — c'est le lecteur
   `src/history.ts` (scopé par coach) qui la **façonne** (whitelist de
   champs sportifs, politique par champ sur les notes) puis **épure**
@@ -70,7 +70,7 @@ point d'entrée à modifier.
 (`src/connectors/mock.ts` + `mock-state.ts`), zéro réseau — développement et
 tests sans comptes. L'état est **gable** : une écriture d'agent
 (`halex_plan_workout`, ou passthrough `POST`/`DELETE` Nolio) modifie la
-fausse API ; la synchro suivante ingère l'ajout (le POST mock renvoie
+fausse API ; la lecture LIVE suivante la voit (le POST mock renvoie
 l'id de l'événement créé, lisible Zone 2, pour le `DELETE` suivant).
 **Éphémère** : rien n'est persisté — un redémarrage re-sème les fixtures
 déterministes (graine = hash de l'identifiant du compte) et les ajouts
@@ -107,7 +107,7 @@ BROUILLON / OFFICIELLE.
   (athlètes coachés, drapeau `has_api_access`), `GET /real/trainings/`
   (paramètre `?athlete=usr_…` pour un athlète géré, **omis** pour le compte
   propre) **+ `GET /planned/trainings/`** (les séances **planifiées** — le
-  « futur » — ingérées par la synchro, mêmes `?athlete=`/`date_from`/
+  « futur » — lues LIVE par le pare-feu, mêmes `?athlete=`/`date_from`/
   `date_to` ; filtre de dates **côté client**), `GET /metrics/items/` +
   `GET /metrics/values/` (valeurs quotidiennes), `GET /sports/` (catalogue
   global, pour résoudre le `sport: spt_…` à l'écriture).
@@ -153,13 +153,11 @@ BROUILLON / OFFICIELLE.
   remonte (jamais de mélange de comptes). `presentAthleteWorkouts` fond
   la copie prescrite et la copie enregistrée en une vue : blocs →
   exercices (`prescribed`/`performed`, unités), `rpe`, notes.
-* **Historique (LIVE, au-delà de 90 j)** : `history` (contrat) — lecture
-  live via le SDK, **au-delà de la fenêtre de sync (90 j)**, servie par
-  l'outil `halex_get_training_history` et façonnée/épurée par
-  `src/history.ts` (scopé par coach) :
-  - `workouts` : les séances (mêmes vues `presentAthleteWorkouts`) —
-    fenêtre optionnelle (défaut `[today-90j, today+30j]` — le **futur**
-    (séances planifiées) est inclus, comme la synchro) ;
+* **Historique (LIVE, au-delà de la fenêtre lue par `halex_get_workouts`)**
+  : `history` (contrat) — lecture live via le SDK, servie par l'outil
+  `halex_get_training_history` et façonnée/épurée par `src/history.ts`
+  (scopé par coach). (Les **séances** ne sont pas un kind :
+  `halex_get_workouts` les lit en direct via `fetchWorkouts`.)
   - `exercise` : l'historique d'**un exercice**
     (`fetchExerciseHistoryDetail` — occurrences séries/charges/1RM +
     PRs) ; le titre est résolu dans la liste d'exercices
@@ -209,9 +207,10 @@ BROUILLON / OFFICIELLE.
   coach peut les exposer uniquement après confirmation explicite
   (`acknowledged: true`), horodatée dans `acknowledged_at` (audit).
 * `standard` : exposés par défaut (résumés de séances, RPE).
-* `halex_get_metrics` ne retourne **que** les clés autorisées ; si aucune
-  métrique n'est exposée : liste vide + note explicite « masquées par la
-  politique de confidentialité ».
+* `halex_get_metrics` ne retourne **que** les clés autorisées ; si aucun
+  champ métrique n'est activé : liste vide + note explicite —
+  « masquées par la politique » si la plateforme a retourné des valeurs,
+  « aucune valeur retournée par la plateforme » sinon.
 * **Scopé par coach (multi-coach) :** la `scope='global'` est la politique
   globale **de ce coach** ; `seedCoachGlobalDefaults` (idempotent, non
   destructif) la sème à la **création** du coach (API admin) — standard
@@ -246,12 +245,12 @@ BROUILLON / OFFICIELLE.
 * `workouts.comments` et `metrics.*` ne franchissent que si la politique
   effective (surcharge athlète → global) l'autorise.
 * Prévisualisation métriques — le vide renvoyé distingue **deux causes** :
-  - **aucune valeur synchronisée** pour l'athlète (souvent : synchro à lancer
-    après la liaison du compte) → message « Aucune métrique synchronisée …
-    lancez une synchronisation » (le masquage n'est pas invoqué, ce serait
-    trompeur) ;
-  - des valeurs **synchronisées** mais aucune autorisée par la politique →
-    message « masquées par la politique (masquage par défaut) ».
+  - **aucune valeur retournée par la plateforme** pour l'athlète (aucun
+    compte lié, ou fenêtre vide) → message « Aucune valeur métrique
+    retournée par la plateforme » (le masquage n'est pas invoqué, ce
+    serait trompeur) ;
+  - des valeurs retournées mais aucune autorisée par la politique →
+    message « … masquées par la politique de confidentialité (masquage par défaut) ».
 * **Passthrough natif** (`halex_platform_call`) — la réponse **brute** de
   la plateforme passe par l'épureur (`src/privacy/scrub.ts`), JSON
   récursif, jamais mutatif :
@@ -292,19 +291,30 @@ BROUILLON / OFFICIELLE.
 * `GET/POST /api/v1/connections` — créer (chiffré) / lister les connexions
   (les credentials reviennent masqués `••••`).
 * `POST /api/v1/connections/:id/test|sync` — tester la connexion /
-  synchroniser. Les deux renvoient `{ ok: false, error }` (HTTP 200) en cas
-  d'échec — jamais un 500 opaque : le message lisible (réseau, auth, quota)
-  remonte à l'UI.
+  la **vérifier** (les identifiants fonctionnent + upsert des comptes
+  découverts — AUCUNE donnée de séances/métriques n'est copiée : les
+  lectures sont LIVE, derrière le pare-feu). Les deux renvoient
+  `{ ok: false, error }` (HTTP 200) en cas d'échec — jamais un 500 opaque :
+  le message lisible (réseau, auth, quota) remonte à l'UI.
 * `DELETE /api/v1/connections/:id` — supprimer une connexion : cascade
-  SQLite (`ON DELETE CASCADE`) qui vide ses comptes, liens, séances et
-  métriques ; l'UI propose une modale de confirmation.
+  SQLite (`ON DELETE CASCADE`) qui vide ses comptes et liens ; l'UI propose
+  une modale de confirmation.
 * `GET /api/v1/links/available` — comptes **découverts mais non liés** à
   aucun `ATH-XXX` (porte d'entrée de la liaison ; alimente l'écran
   référentiel, « comptes trouvés » en premier).
-* `GET /api/v1/connections/:id/accounts` — comptes **synchronisés** (IDs
+* `GET /api/v1/connections/:id/accounts` — comptes **découverts** (IDs
   internes + libellé) pour la liaison.
+* `POST /api/v1/accounts/:id/check` — **vérification d'un compte lié** :
+  « le compte fonctionne-t-il toujours ? » — Zone 1 uniquement :
+  `listAccounts` du connecteur, l'id externe lié doit **encore être listé**
+  par la plateforme sous ces identifiants. Le résultat est tracé sur
+  `platform_accounts` (`last_check_at` / `last_check_ok`) : c'est la
+  pastille verte/rouge de l'UI Coach (`{ ok: true, present }`). En cas
+  d'échec connecteur (réseau, auth, quota) : `{ ok: false, error }` — le
+  statut stocké n'est **pas** écrasé (l'échec de transport n'est pas un
+  « compte absent »).
 * `GET/POST /api/v1/athletes` — référentiel privé (nom réel + `ATH-XXX` auto).
-* `POST /api/v1/athletes/:id/links` — rattacher un compte synchronisé.
+* `POST /api/v1/athletes/:id/links` — rattacher un compte découvert.
 * `GET/POST /api/v1/privacy` — lire / changer la politique
   (`scope=global|athlete`). En lecture, `scope=athlete` renvoie l'état
   **effectif de TOUS les champs** de toutes les sources (la surcharge

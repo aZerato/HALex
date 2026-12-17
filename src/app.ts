@@ -338,7 +338,7 @@ async function buildApp(ctx: AppContext) {
     }
   });
 
-  // Comptes *synchronisés* de la connexion (IDs internes ; le nom externe
+  // Comptes *découverts* de la connexion (IDs internes ; le nom externe
   // est affiché en Zone 1 uniquement). La liaison ATH-XXX utilise ces IDs.
   app.get("/api/v1/connections/:id/accounts", async (req, reply) => {
     const me = authed(req)!;
@@ -355,7 +355,45 @@ async function buildApp(ctx: AppContext) {
     return rows.map((r) => ({ id: r.id, label: r.external_name }));
   });
 
-  // Suppression d'une connexion (cascade : comptes → séances/métriques/liens).
+  // Vérification d'un compte lié : « le compte fonctionne-t-il toujours ? »
+  // Zone 1 uniquement — `listAccounts` du connecteur : l'id externe doit
+  // encore être listé par la plateforme sous CES identifiants. Le résultat
+  // est tracé sur `platform_accounts` (`last_check_at` / `last_check_ok`) :
+  // c'est la pastille verte/rouge de l'UI Coach. Une ERREUR connecteur
+  // (réseau, auth, quota) ne passe PAS : le statut stocké n'est pas écrasé.
+  app.post("/api/v1/accounts/:id/check", async (req, reply) => {
+    const me = authed(req)!;
+    const { id } = req.params as { id: string };
+    const row = db.raw
+      .prepare(
+        `SELECT pa.id, pa.external_id, pa.connection_id, pc.source, pc.coach_id
+         FROM platform_accounts pa
+         JOIN platform_connections pc ON pc.id = pa.connection_id
+         WHERE pa.id = ?`,
+      )
+      .get(id) as
+      | { id: string; external_id: string; connection_id: string; source: string; coach_id: string }
+      | undefined;
+    if (!row || row.coach_id !== me.coachId) {
+      return reply.code(404).send({ error: "Compte introuvable." });
+    }
+    const creds = loadConnectionCredentials(db, config.masterKey, row.connection_id);
+    const connector = registry.get(row.source as "nolio" | "trainheroic");
+    let accounts: { externalId: string }[];
+    try {
+      accounts = await connector.listAccounts(creds);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    const present = accounts.some((a) => a.externalId === row.external_id);
+    const now = Date.now();
+    db.raw
+      .prepare("UPDATE platform_accounts SET last_check_at = ?, last_check_ok = ? WHERE id = ?")
+      .run(now, present ? 1 : 0, row.id);
+    return { ok: true, present, checked_at: now };
+  });
+
+  // Suppression d'une connexion (cascade : comptes → liens).
   app.delete("/api/v1/connections/:id", async (req, reply) => {
     const me = authed(req)!;
     const { id } = req.params as { id: string };
@@ -392,7 +430,10 @@ async function buildApp(ctx: AppContext) {
       .prepare(
         `SELECT a.id, a.real_name, a.alias, a.opaque_code, a.coach_notes, a.created_at,
                 COALESCE((SELECT json_group_array(json_object('source', l.source)) FROM athlete_links l WHERE l.athlete_id = a.id), '[]') AS linked,
-                COALESCE((SELECT json_group_array(json_object('source', l.source, 'name', pa.external_name))
+                COALESCE((SELECT json_group_array(json_object('source', l.source, 'name', pa.external_name,
+                                                        'id', pa.id,
+                                                        'last_check_at', pa.last_check_at,
+                                                        'last_check_ok', pa.last_check_ok))
                           FROM athlete_links l JOIN platform_accounts pa ON pa.id = l.platform_account_id
                           WHERE l.athlete_id = a.id), '[]') AS linked_accounts
          FROM athletes a WHERE a.coach_id = ? ORDER BY a.opaque_code`,
@@ -505,32 +546,6 @@ async function buildApp(ctx: AppContext) {
     return { ok: true };
   });
 
-  // Vue d'ensemble des séances récentes par source (UI privée — Zone 1,
-  // le nom réel est autorisé ici, jamais en Zone 2).
-  app.get("/api/v1/athletes/:id/workouts", async (req, reply) => {
-    const me = authed(req)!;
-    const { id } = req.params as { id: string };
-    const owned = db.raw
-      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
-      .get(id, me.coachId) as { id: string } | undefined;
-    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
-    const q = z.object({ days: z.coerce.number().int().min(1).max(90).default(14) }).parse(req.query as Record<string, unknown>);
-    const startIso = new Date(Date.now() - q.days * 86400000).toISOString().slice(0, 10);
-    const rows = db.raw
-      .prepare(
-        `SELECT w.date, w.title, w.source, w.duration_min,
-                a.external_name AS external_name_brut
-         FROM workouts w
-         JOIN platform_accounts a ON a.id = w.platform_account_id
-         JOIN athlete_links l ON l.platform_account_id = a.id
-         WHERE l.athlete_id = ? AND w.date >= ?
-         ORDER BY w.date DESC
-         LIMIT 30`,
-      )
-      .all(id, startIso) as { date: string; title: string; source: string; duration_min: number | null }[];
-    return rows;
-  });
-
   // --- Gouvernance & confidentialité (SCOPÉ au coach de session) -----------
   app.get("/api/v1/privacy", async (req, reply) => {
     const me = authed(req)!;
@@ -610,7 +625,9 @@ async function buildApp(ctx: AppContext) {
       .prepare("SELECT opaque_code FROM athletes WHERE id = ? AND coach_id = ?")
       .get(q.athlete_id, me.coachId) as { opaque_code: string } | undefined;
     if (!athlete) throw new Error("Athlète introuvable.");
-    const filter = new PrivacyFilter(db, me.coachId);
+    // Le pare-feu lit en DIRECT (LIVE) : il a besoin de la master key
+    // (déchiffrement des credentials, Zone 1).
+    const filter = new PrivacyFilter(db, config.masterKey, me.coachId);
     const code = athlete.opaque_code;
     const today = new Date().toISOString().slice(0, 10);
     const start = q.start_date ?? new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
@@ -618,11 +635,11 @@ async function buildApp(ctx: AppContext) {
       return filter.listAthletes();
     }
     if (q.view === "workouts") {
-      const r = filter.getWorkouts({ opaqueCode: code, source: q.source, startDate: start, endDate: q.end_date ?? today, summaryOnly: q.summary_only });
+      const r = await filter.getWorkouts({ opaqueCode: code, source: q.source, startDate: start, endDate: q.end_date ?? today, summaryOnly: q.summary_only });
       return r.ok ? r.data : { note: r.note };
     }
     if (q.view === "metrics") {
-      const r = filter.getMetrics({ opaqueCode: code, source: q.source, days: q.days });
+      const r = await filter.getMetrics({ opaqueCode: code, source: q.source, days: q.days });
       return r.ok ? r.data : { note: r.note };
     }
     const r = filter.getPrivacyManifest(code);
@@ -748,7 +765,7 @@ async function buildApp(ctx: AppContext) {
           // Instances SCOPÉES à CE coach : l'agent de A ne voit que les
           // ATH-XXX de A (référentiel, politique, passthrough compris).
           const server = createHalexMcpServer(
-            new PrivacyFilter(db, coachId),
+            new PrivacyFilter(db, config.masterKey, coachId),
             new Planner(db, config.masterKey, coachId),
             new PassthroughGateway(db, config.masterKey, coachId),
             new HistoryReader(db, config.masterKey, coachId),

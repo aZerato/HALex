@@ -1,4 +1,7 @@
 import type { Db } from "../db/client.js";
+import { registry } from "../connectors/registry.js";
+import type { RawMetric, RawWorkout } from "../connectors/contract.js";
+import { loadConnectionCredentials } from "../sync/orchestrator.js";
 import { PolicyService } from "./policy-service.js";
 
 /**
@@ -12,6 +15,13 @@ import { PolicyService } from "./policy-service.js";
  *  - exposition : seul un champ explicitement autorisé par
  *    `field_exposure_policies` (DE CE COACH) franchit (les `hard_blocked`
  *    ne franchissent jamais, même avec `is_exposed = 1`).
+ *
+ * LECTURE LIVE : les séances et métriques ne sont PAS stockées en base —
+ * le pare-feu les lit EN DIRECT sur la plateforme (Zone 1 : résolution du
+ * compte lié → credentials déchiffrés → `fetchWorkouts`/`fetchMetrics` du
+ * connecteur), puis façonne (politique par champ, `planned` dérivée de la
+ * date) AVANT Zone 2. La plateforme est en panne ⇒ la lecture échoue
+ * (jamais de repli sur une copie locale — il n'y en a plus).
  *
  * MULTI-COACH : un `PrivacyFilter` est CONSTRUIT pour UN `coachId`. Il ne
  * résout que les `ATH-XXX` DE CE COACH (`opaque_code` unique par coach) :
@@ -52,14 +62,20 @@ export interface FilterResult<T> {
   note?: string;
 }
 
-interface WorkoutsRow {
-  date: string;
-  title: string;
-  source: string;
-  summary_json: string;
-  detail_json: string | null;
-  comments: string | null;
-  duration_min: number | null;
+/**
+ * Note renvoyée par `getMetrics` quand AUCUNE valeur ne franchit — les deux
+ * causes sont DISTINCTES, à ne pas confondre :
+ *  - `hasRows = true` : la plateforme a retourné des valeurs en direct, mais
+ *    AUCUNE n'est autorisée par la politique → ce sont bien les masques par
+ *    défaut qui s'appliquent (données de santé/identité — ex. Loi 25, RGPD) ;
+ *  - `hasRows = false` : la plateforme n'a retourné AUCUNE valeur sur la
+ *    fenêtre (compte récent, ou aucune valeur dans l'intervalle) → pas de
+ *    « masqué par défaut » à invoquer, ce serait trompeur.
+ */
+export function emptyMetricsNote(hasRows: boolean): string {
+  return hasRows
+    ? "Aucune métrique exposée : les valeurs lues en direct sont masquées par la politique de confidentialité (masquage par défaut)."
+    : "Aucune valeur métrique retournée par la plateforme sur la fenêtre (aucune donnée à lire en direct) — le masquage n'est pas en cause.";
 }
 
 export class PrivacyFilter {
@@ -67,9 +83,30 @@ export class PrivacyFilter {
 
   constructor(
     private readonly db: Db,
+    private readonly masterKey: string,
     private readonly coachId: string,
   ) {
     this.policy = new PolicyService(db, coachId);
+  }
+
+  /**
+   * Comptes liés d'un athlète sur une source (Zone 1) : l'ID du compte, son
+   * ID externe (jamais exposé) et la CONNEXION qui porte ses credentials.
+   */
+  private linkedAccounts(athleteId: string, source: string): {
+    externalId: string;
+    externalName: string;
+    connectionId: string;
+  }[] {
+    const rows = this.db.raw
+      .prepare(
+        `SELECT a.external_id, a.external_name, a.connection_id
+         FROM athlete_links l
+         JOIN platform_accounts a ON a.id = l.platform_account_id
+         WHERE l.athlete_id = ? AND l.source = ?`,
+      )
+      .all(athleteId, source) as { external_id: string; external_name: string; connection_id: string }[];
+    return rows.map((r) => ({ externalId: r.external_id, externalName: r.external_name, connectionId: r.connection_id }));
   }
 
   // ---------------------------------------------------------------- athletes
@@ -113,19 +150,22 @@ export class PrivacyFilter {
   // ---------------------------------------------------------------- workouts
 
   /**
-   * Séances d'un athlète (de ce coach), filtrées :
+   * Séances d'un athlète (de ce coach), lues en DIRECT (LIVE) sur la
+   * plateforme, puis façonnées :
    *  - `source` : "all" ou un source lié ;
    *  - `summaryOnly` : omet `detail` (économie de contexte LLM) ;
-   *  - `workouts.detail` / `workouts.comments` : inclus uniquement si exposés.
-   * Jamais renvoyé : `external_workout_id`, `rawAthleteLabel`, PII.
+   *  - `workouts.detail` / `workouts.comments` : inclus uniquement si exposés ;
+   *  - `planned` : dérivée de la date (`date >= aujourd'hui`) — AUCUNE
+   *    colonne BDD (HALex n'a pas de moteur de migrations).
+   * Jamais renvoyé : `externalWorkoutId`, `rawAthleteLabel`, PII.
    */
-  getWorkouts(input: {
+  async getWorkouts(input: {
     opaqueCode: string;
     source: string; // "all" | source
     startDate: string;
     endDate: string;
     summaryOnly: boolean;
-  }): FilterResult<{ workouts: SafeWorkout[] }> {
+  }): Promise<FilterResult<{ workouts: SafeWorkout[] }>> {
     const athlete = this.resolveAthlete(input.opaqueCode);
     if (!athlete) return { ok: false, note: `Athlète inconnu : ${input.opaqueCode}` };
     const allowed = this.linkedSources(athlete.id);
@@ -134,37 +174,42 @@ export class PrivacyFilter {
     }
     const sources = input.source === "all" ? allowed : [input.source];
     if (sources.length === 0) return { ok: true, data: { workouts: [] } };
-    const accounts = this.db.raw
-      .prepare(`SELECT a.id, a.source FROM athlete_links l JOIN platform_accounts a ON a.id = l.platform_account_id WHERE l.athlete_id = ? AND l.source IN (${sources.map(() => "?").join(",")})`)
-      .all(athlete.id, ...sources) as { id: string; source: string }[];
 
     // Séance PLANIFIÉE (le « futur ») : dérivée de la date (AUCUNE colonne BDD).
     const todayIso = new Date().toISOString().slice(0, 10);
+    const window = { startDate: input.startDate, endDate: input.endDate };
     const workouts: SafeWorkout[] = [];
-    for (const acc of accounts) {
-      const rows = this.db.raw
-        .prepare(
-          `SELECT date, title, source, summary_json, detail_json, comments, duration_min
-           FROM workouts
-           WHERE platform_account_id = ? AND date >= ? AND date <= ?
-           ORDER BY date`,
-        )
-        .all(acc.id, input.startDate, input.endDate) as WorkoutsRow[];
-      for (const r of rows) {
-        const exposedDetail = this.policy.isExposed(athlete.id, r.source, "workouts.detail") === 1;
-        const exposedComments = this.policy.isExposed(athlete.id, r.source, "workouts.comments") === 1;
-        workouts.push({
-          date: r.date,
-          title: r.title,
-          source: r.source,
-          summary: JSON.parse(r.summary_json) as Record<string, unknown>,
-          durationMin: r.duration_min,
-          planned: r.date >= todayIso,
-          ...(exposedDetail && !input.summaryOnly && r.detail_json
-            ? { detail: JSON.parse(r.detail_json) as Record<string, unknown> }
-            : {}),
-          ...(exposedComments && r.comments ? { comments: r.comments } : {}),
-        });
+    for (const src of sources) {
+      const accounts = this.linkedAccounts(athlete.id, src);
+      const connector = registry.get(src as "nolio" | "trainheroic");
+      for (const acc of accounts) {
+        // Lecture LIVE (Zone 1) : la donnée BRUTE vient de la plateforme.
+        let rows: RawWorkout[];
+        try {
+          const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connectionId);
+          rows = await connector.fetchWorkouts(
+            creds,
+            { externalId: acc.externalId, externalName: acc.externalName },
+            window,
+          );
+        } catch (e) {
+          const detail = e instanceof Error ? e.message : "Erreur de lecture de la plateforme.";
+          return { ok: false, note: `Lecture « ${src} » impossible : ${detail}` };
+        }
+        const exposedDetail = this.policy.isExposed(athlete.id, src, "workouts.detail") === 1;
+        const exposedComments = this.policy.isExposed(athlete.id, src, "workouts.comments") === 1;
+        for (const r of rows) {
+          workouts.push({
+            date: r.date,
+            title: r.title,
+            source: src,
+            summary: r.summary,
+            durationMin: r.durationMin,
+            planned: r.date >= todayIso,
+            ...(exposedDetail && !input.summaryOnly && r.detail ? { detail: r.detail } : {}),
+            ...(exposedComments && r.comments ? { comments: r.comments } : {}),
+          });
+        }
       }
     }
     return { ok: true, data: { workouts: workouts.sort((a, b) => a.date.localeCompare(b.date)) } };
@@ -173,15 +218,16 @@ export class PrivacyFilter {
   // ---------------------------------------------------------------- metrics
 
   /**
-   * Métriques / readiness d'un athlète (de ce coach), par source, sur `days` jours.
+   * Métriques / readiness d'un athlète (de ce coach), par source, lues en
+   * DIRECT (LIVE) sur la plateforme sur `days` jours glissants.
    * Ne retourne QUE les clés explicitement autorisées par la politique.
    * Si aucun champ métrique n'est activé : liste vide + note explicite.
    */
-  getMetrics(input: {
+  async getMetrics(input: {
     opaqueCode: string;
     source: string; // "all" | source
     days: number;
-  }): FilterResult<{ metrics: SafeMetric[]; maskedNote?: string }> {
+  }): Promise<FilterResult<{ metrics: SafeMetric[]; maskedNote?: string }>> {
     const athlete = this.resolveAthlete(input.opaqueCode);
     if (!athlete) return { ok: false, note: `Athlète inconnu : ${input.opaqueCode}` };
     const days = Math.min(Math.max(input.days, 1), 90);
@@ -190,58 +236,49 @@ export class PrivacyFilter {
       return { ok: false, note: `La source ${input.source} n'est pas liée à ${athlete.opaqueCode}.` };
     }
     const sources = input.source === "all" ? allowed : [input.source];
+    if (sources.length === 0) return { ok: true, data: { metrics: [], maskedNote: emptyMetricsNote(false) } };
 
     const endIso = new Date().toISOString().slice(0, 10);
     const startIso = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    const window = { startDate: startIso, endDate: endIso };
 
     let anyExposure = false;
     let hasRows = false;
     const metrics: SafeMetric[] = [];
     for (const src of sources) {
-      const accounts = this.db.raw
-        .prepare(
-          `SELECT a.id, a.source FROM athlete_links l
-           JOIN platform_accounts a ON a.id = l.platform_account_id
-           WHERE l.athlete_id = ? AND l.source = ?`,
-        )
-        .all(athlete.id, src) as { id: string; source: string }[];
+      const accounts = this.linkedAccounts(athlete.id, src);
+      const connector = registry.get(src as "nolio" | "trainheroic");
       for (const acc of accounts) {
-        const rows = this.db.raw
-          .prepare(
-            `SELECT date, source, values_json FROM metrics
-             WHERE platform_account_id = ? AND date >= ? AND date <= ?
-             ORDER BY date`,
-          )
-          .all(acc.id, startIso, endIso) as { date: string; source: string; values_json: string }[];
+        let rows: RawMetric[];
+        try {
+          const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connectionId);
+          rows = await connector.fetchMetrics(
+            creds,
+            { externalId: acc.externalId, externalName: acc.externalName },
+            window,
+          );
+        } catch (e) {
+          const detail = e instanceof Error ? e.message : "Erreur de lecture de la plateforme.";
+          return { ok: false, note: `Lecture « ${src} » impossible : ${detail}` };
+        }
         for (const r of rows) {
           hasRows = true;
-          const all = JSON.parse(r.values_json) as Record<string, number | string | null>;
           const out: Record<string, number | string | null> = {};
-          for (const [k, v] of Object.entries(all)) {
-            if (this.policy.isExposed(athlete.id, r.source, `metrics.${k}`) === 1) {
+          for (const [k, v] of Object.entries(r.values)) {
+            if (this.policy.isExposed(athlete.id, src, `metrics.${k}`) === 1) {
               out[k] = v;
               anyExposure = true;
             }
           }
           if (Object.keys(out).length > 0) {
-            metrics.push({ date: r.date, source: r.source, values: out });
+            metrics.push({ date: r.date, source: src, values: out });
           }
         }
       }
     }
 
     if (!anyExposure) {
-      // Deux causes distinctes, à ne pas confondre :
-      //  - `hasRows` : il y a des valeurs stockées, mais AUCUNE n'est autorisée
-      //    par la politique → ce sont bien les masques par défaut qui s'appliquent
-      //    (protection des données de santé/identité — ex. Loi 25, RGPD).
-      //  - pas de `hasRows` : aucune donnée synchronisée (souvent : synchro à
-      //    lancer après la liaison du compte) → pas de « masqué par défaut » à
-      //    invoquer, ce serait trompeur.
-      const maskedNote = hasRows
-        ? "Aucune métrique exposée : les valeurs synchronisées sont masquées par la politique de confidentialité (masquage par défaut)."
-        : "Aucune métrique synchronisée pour cet athlète sur la fenêtre : lancez une synchronisation pour alimenter la base locale (le masquage n'est pas en cause).";
-      return { ok: true, data: { metrics: [], maskedNote } };
+      return { ok: true, data: { metrics: [], maskedNote: emptyMetricsNote(hasRows) } };
     }
     return { ok: true, data: { metrics } };
   }

@@ -435,7 +435,7 @@ export const trainHeroicConnector: PlatformConnector = {
     const creds = credsSchema.parse(credsRaw);
     if (isMockBase()) {
       // Écriture brouillon : la séance entre dans l'état partagé — visible
-      // à la synchronisation suivante (la fausse API est modifiable).
+      // à la lecture LIVE suivante (la fausse API est modifiable).
       const w = mockPlannedWorkout({ source: "trainheroic", account: account.externalId, plan });
       addWorkout("trainheroic", account.externalId, "strength", w);
       return {
@@ -443,7 +443,7 @@ export const trainHeroicConnector: PlatformConnector = {
         externalEventId: w.externalWorkoutId,
         date: plan.date,
         name: plan.name,
-        message: `Séance ajoutée au brouillon TrainHeroic pour le ${plan.date} (visible après synchronisation).`,
+        message: `Séance ajoutée au brouillon TrainHeroic pour le ${plan.date} (visible à la lecture LIVE suivante).`,
       };
     }
     // Écriture réelle : le calendrier « coach-writable » de l'athlète lié —
@@ -508,23 +508,13 @@ export const trainHeroicConnector: PlatformConnector = {
   ): Promise<unknown> {
     const creds = credsSchema.parse(credsRaw);
     if (isMockBase()) {
-      // Brouillon : historique DÉTERMINISTE (zéro réseau) — miroir des quatre
+      // Brouillon : historique DÉTERMINISTE (zéro réseau) — miroir des trois
       // kinds pour la lecture (`halex_get_training_history`).
       return mockHistory(account.externalId, query);
     }
     const client = clientFor(creds);
     const athleteId = Number(account.externalId);
     switch (query.kind) {
-      case "workouts": {
-        // Fenêtre par défaut : `[today-90d, today+horizon]` — le « futur »
-        // (séances planifiées) est inclus, comme le sync. Le lecteur façonne
-        // les vues (Zone 1 → Zone 2).
-        const window = {
-          startDate: query.startDate ?? isoDaysAgo(90),
-          endDate: query.endDate ?? isoDaysFromNow(PLANNING_HORIZON_DAYS),
-        };
-        return readRealWorkouts(creds, account, window);
-      }
       case "exercise": {
         // L'historique d'UN exercice : ses PRs + toutes ses occurrences.
         // `ExerciseHistoryDetail` ne porte pas de `title` : on le résout
@@ -555,20 +545,3 @@ export const trainHeroicConnector: PlatformConnector = {
     }
   },
 };
-
-/** Il y a `n` jours (YYYY-MM-DD) — fond de l'historique (passé). */
-function isoDaysAgo(n: number): string {
-  return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
-}
-
-/** Dans `n` jours (YYYY-MM-DD) — horizon de planification (le « futur »). */
-function isoDaysFromNow(n: number): string {
-  return new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
-}
-
-/**
- * Horizon de planification (jours) — MIRROR du sync (`orchestrator.ts`) :
- * l'historique `workouts` lit jusqu'à `today + N` pour inclure les séances
- * PLANIFIÉES (le « futur »), comme la synchronisation.
- */
-const PLANNING_HORIZON_DAYS = 30;

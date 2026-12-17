@@ -6,34 +6,34 @@ import { json, err } from "../format.js";
 
 /**
  * `halex_get_training_history` — l'HISTORIQUE d'entraînement TrainHeroic
- * (lecture LIVE, au-delà de la fenêtre de sync de 90 j).
+ * (lecture LIVE, au-delà de la fenêtre lue par `halex_get_workouts`).
  *
- * Quatre formes (`kind`) :
- *  - `workouts` : les SÉANCES d'un compte sur une fenêtre (défaut 90 j) ;
+ * Trois formes (`kind`) :
  *  - `exercise` : l'historique d'UN exercice (toutes ses occurrences) ;
  *  - `records` : records personnels (working max + PR / 1RM) ;
  *  - `analytics` : rapport PAR ATHLÈTE (readiness / training-summary /
  *    lift-1rm / working-max).
  *
+ * (Les SÉANCES ne sont pas un kind d'historique : `halex_get_workouts`
+ * les lit en direct sur la fenêtre demandée.)
+ *
  * La confidentialité est gérée par le `HistoryReader` (scopé par coach) :
- * seule une whitelist de champs sportifs franchit, les textes libres
- * (notes) ne passent que si `workouts.comments` est exposée, et un
- * épureur final masque PII/GPS/secrets. Jamais d'identifiant externe.
+ * seule une whitelist de champs sportifs franchit, et un épureur final
+ * masque PII/GPS/secrets. Jamais d'identifiant externe.
  */
 export function registerHistoryTools(server: McpServer, reader: HistoryReader): void {
   server.registerTool(
     "halex_get_training_history",
     {
-      title: "Historique d'entraînement TrainHeroic (live, au-delà de 90 j)",
+      title: "Historique d'entraînement TrainHeroic (live)",
       description:
-        "Lit l'HISTORIQUE d'entraînement complet du compte TrainHeroic lié à l'athlète — " +
-        "AU-DELÀ de la fenêtre de synchronisation (90 j), en lecture LIVE. " +
-        "Quatre formes (`kind`) : " +
-        "`workouts` = les séances de la fenêtre (dates optionnelles, défaut 90 j) ; " +
+        "Lit l'HISTORIQUE d'entraînement complet du compte TrainHeroic lié à l'athlète, en lecture LIVE. " +
+        "Trois formes (`kind`) : " +
         "`exercise` = l'historique d'UN exercice (toutes ses occurrences : séries/charges/1RM) — `exerciseId` requis ; " +
         "`records` = records personnels (working max + PR / 1RM des levées principales) ; " +
         "`analytics` = rapport par athlète — `metric` requis (readiness-athlete, training-summary-athlete, " +
         "lift-1rm-history, working-max-history). " +
+        "(Les SÉANCES ne sont pas un kind : utilisez `halex_get_workouts`, lecture en direct sur la fenêtre demandée.) " +
         "Renvoie l'opaque + le pseudo + la donnée façonnée ; jamais d'identifiant externe ni de nom réel. " +
         "Source « trainheroic » uniquement (les autres sources renvoient un refus explicite).",
       inputSchema: {
@@ -43,18 +43,18 @@ export function registerHistoryTools(server: McpServer, reader: HistoryReader): 
           .min(1)
           .describe("Source de l'historique : « trainheroic » (seule source avec historique)"),
         kind: z
-          .enum(["workouts", "exercise", "records", "analytics"])
-          .describe("Forme d'historique : workouts | exercise | records | analytics"),
+          .enum(["exercise", "records", "analytics"])
+          .describe("Forme d'historique : exercise | records | analytics"),
         startDate: z
           .string()
           .regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu")
           .optional()
-          .describe("Début de fenêtre (workouts / exercise) — à l'absence : profondeur par défaut (90 j)"),
+          .describe("Début de fenêtre (exercise) — à l'absence : profondeur par défaut (90 j)"),
         endDate: z
           .string()
           .regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu")
           .optional()
-          .describe("Fin de fenêtre (workouts / exercise) — à l'absence : aujourd'hui"),
+          .describe("Fin de fenêtre (exercise) — à l'absence : aujourd'hui"),
         exerciseId: z
           .number()
           .int()
@@ -104,12 +104,6 @@ export function registerHistoryTools(server: McpServer, reader: HistoryReader): 
           ...(input.dateStart ? { dateStart: input.dateStart } : {}),
           ...(input.dateEnd ? { dateEnd: input.dateEnd } : {}),
           ...(input.exerciseId != null ? { exerciseId: input.exerciseId } : {}),
-        };
-      } else if (kind === "workouts") {
-        query = {
-          kind,
-          ...(input.startDate ? { startDate: input.startDate } : {}),
-          ...(input.endDate ? { endDate: input.endDate } : {}),
         };
       } else {
         query = { kind: "records" };
