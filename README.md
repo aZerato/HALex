@@ -5,8 +5,8 @@
 
 **Pourquoi ?** : 
 - Combiner plusieurs comptes/sources sous un seul alias / pseudonyme
-- Expose à un agent IA (Claude, Hermes Agent, LLM local) des données sportives **anonymisées** > jamais de nom réel et de données sensibles
-- Puis commander vos séances / vos plateformes avec un agent !
+- Expose à un agent IA (Claude, Hermes, ...) des données sportives **anonymisées** > jamais de nom réel et de données sensibles
+- Puis vous pourrez commander vos séances / vos plateformes avec votre agent !
 
 **Plateformes compatibles (read/write)** :
 - [Nolio](https://www.nolio.io/) - vous devez générer une clé d'API avec les permissions nécessaires (voir [ici](./docs/config.md#nolio))
