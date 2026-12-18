@@ -9,8 +9,8 @@
 - Puis commander vos séances / vos plateformes avec un agent !
 
 **Plateformes compatibles (read/write)** :
-- Nolio
-- TrainHeroic
+- [Nolio](https://www.nolio.io/) - vous devez générer une clé d'API avec les permissions nécessaires (voir [ici](./docs/config.md#nolio))
+- [TrainHeroic](https://www.trainheroic.com/) - compte username / password
 
 **Autre** :
 - Tous les authentifications sont chiffrées (AES-256-GCM, clé `HALEX_MASTER_KEY`) mais également les noms réels.
