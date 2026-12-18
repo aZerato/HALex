@@ -132,3 +132,4 @@ src/connectors/         # connecteurs (nolio, trainheroic, mock) + registry
 src/privacy/            # filtre + épureur (frontière Zone 2)
 src/web/ui/             # UI Coach (React + Vite + Tailwind)
 ```
+
