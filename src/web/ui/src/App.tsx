@@ -170,7 +170,7 @@ export default function App() {
       <footer className="border-t hairline">
         <div className="max-w-6xl mx-auto px-6 py-4">
           <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint text-center">
-            HALex — auto-hébergé · SQLite local
+            HALex · <a href="https://github.com/aZerato/halex" target="_blank" rel="noopener noreferrer" className="text-paper hover:underline">Github</a>
           </p>
         </div>
       </footer>
