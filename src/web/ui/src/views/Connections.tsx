@@ -73,58 +73,23 @@ export function Connections() {
     if (!current) return;
     setBusy("save");
     try {
-      await api.post("/api/v1/connections", {
-        source: current.id,
-        label: label || current.label,
-        credentials: form,
-      });
+      // La création vérifie d'office (passe unique : credentials + découverte)
+      // : le résultat remonte dans la réponse et s'affiche sur la carte.
+      const r = await api.post<{ id: string; check: { ok: boolean; accounts?: number; error?: string } }>(
+        "/api/v1/connections",
+        { source: current.id, label: label || current.label, credentials: form },
+      );
+      setResult((prev) => ({
+        ...prev,
+        [r.id]: r.check.ok
+          ? `Créée — ${r.check.accounts === 1 ? "1 compte découvert" : `${r.check.accounts} comptes découverts`}`
+          : `Créée — échec de vérification : ${r.check.error ?? "erreur inconnue"}`,
+      }));
       setForm({});
       setLabel("");
       await refresh();
     } catch (e) {
       setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function test(id: string) {
-    setBusy("test:" + id);
-    setResult((r) => ({ ...r, [id]: "En cours…" }));
-    try {
-      const r = await api.post<{ ok: boolean; error?: string }>(`/api/v1/connections/${id}/test`, {});
-      setResult((prev) => ({ ...prev, [id]: r.ok ? "Connexion validée" : r.error ?? "Échec" }));
-    } catch (e) {
-      setResult((prev) => ({ ...prev, [id]: (e as Error).message }));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function sync(id: string) {
-    setBusy("sync:" + id);
-    setResult((r) => ({ ...r, [id]: "Vérification…" }));
-    try {
-      const r = await api.post<{ ok?: boolean; error?: string; source: string; accounts: number }>(
-        `/api/v1/connections/${id}/sync`,
-        {},
-      );
-      if (r.ok === false) {
-        setResult((prev) => ({ ...prev, [id]: r.error ?? "Échec de la vérification" }));
-      } else {
-        // La vérification = la plateforme répond + les comptes sont découverts
-        // (aucune donnée n'est copiée : les lectures sont en direct).
-        setResult((prev) => ({
-          ...prev,
-          [id]:
-            r.accounts === 1
-              ? "Connexion OK — le compte fonctionne"
-              : `Connexion OK — ${r.accounts} comptes fonctionnent`,
-        }));
-      }
-      await refresh();
-    } catch (e) {
-      setResult((prev) => ({ ...prev, [id]: (e as Error).message }));
     } finally {
       setBusy(null);
     }
@@ -257,12 +222,6 @@ export function Connections() {
                     </div>
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2">
-                    <Btn kind="ghost" onClick={() => void test(c.id)} disabled={busy !== null}>
-                      {busy === "test:" + c.id ? "Test…" : "Tester la connexion"}
-                    </Btn>
-                    <Btn onClick={() => void sync(c.id)} disabled={busy !== null}>
-                      {busy === "sync:" + c.id ? "Vérification…" : "Vérifier maintenant"}
-                    </Btn>
                     <Btn kind="danger" onClick={() => setConfirmDelete(c)} disabled={busy !== null}>
                       Supprimer
                     </Btn>

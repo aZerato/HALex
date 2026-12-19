@@ -18,7 +18,7 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
   * Dès qu'au moins une clé brouillon est active, toute la session opère sur la base dédiée (`HALEX_MOCK_DB_PATH`) signalée par une bannière en haut de l'interface, sans jamais polluer la base réelle.
   * Hors mode brouillon, `mock://` est refusé (`400`). `npm run mock:reset` réinitialise l'instance brouillon.
 * **Mode officiel :** le bouton **Configurer la connexion** ouvre un formulaire dynamique généré depuis le `authSchema` (clé API, token OAuth, ou identifiant/mot de passe selon la plateforme). Les secrets sont chiffrés immédiatement et ne sont jamais réaffichés en clair (`••••••••`).
-* **Vérification :** les boutons **Tester la connexion** et **Vérifier maintenant** interrogent la plateforme pour confirmer l'accès et mémoriser les comptes découverts (sans copier de séances ni de métriques). L'écran affiche la date de dernière vérification, le résultat (« Connexion OK — le(s) compte(s) fonctionne(nt) ») et les éventuelles erreurs.
+* **Vérification automatique à la création :** le bouton **Enregistrer (chiffré)** crée la connexion et lance d'office la vérification (la passe unique `listAccounts` : credentials valides + comptes découverts, sans copier de séances ni de métriques). La réponse porte le résultat (« Créée — 2 comptes découverts » / « Créée — échec de vérification : … ») ; en échec, la connexion persiste et la re-vérification se fait depuis l'écran Athlètes. **Aucun bouton Tester ni Vérifier** sur cet écran : la carte affiche la date de dernière vérification et l'éventuelle erreur.
 * **Suppression :** modale de confirmation puis `DELETE /api/v1/connections/:id` (la suppression en cascade vide les comptes et liens associés).
 
 ### Écran 2 : Référentiel des Athlètes & Liaison de Comptes (`/athletes`)
@@ -32,7 +32,7 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
   * Par plateforme : **Toutes / Nolio / TrainHeroic** (et toute future source du registre).
   * Par nombre de plateformes liées : **1, 2, 3+**.
 * **Cartes athlètes :** chaque fiche affiche un sous-bloc par plateforme (nom de la source et prénom + nom issus de `platform_accounts.external_name`). Aucune donnée de séance n'est affichée et aucune URL de « page publique » n'est exposée.
-  * **Pastille d'état + bouton Vérifier :** vérifie si le compte est toujours listé sous les identifiants de la connexion (`POST /api/v1/accounts/:id/check`) : **verte** (« Compte OK »), **rouge** (« Compte absent ») ou **grise** (« Non vérifié »). Le résultat est enregistré (`last_check_at` / `last_check_ok`) ; une erreur réseau, d'auth ou de quota s'affiche en ligne sans écraser le dernier statut connu.
+  * **Pastille d'état du compte :** initialisée **d'office à la liaison** (le compte vient de la liste découverte, donc présent : `last_check_ok = 1`, `last_check_at` = horodatage, zéro appel réseau) — **verte** (« Compte OK ») / **rouge** (« Compte absent ») / **grise** (« Non vérifié »). Le bouton **Vérifier maintenant** (le seul verbe de vérification, situé ici) relance la passe unique sur chaque connexion : credentials + découverte + rafraîchissement du statut de tous les comptes liés (présent dans la liste fraîche = 1, absent = 0).
 * **Suppression de fiche :** modale de confirmation puis `DELETE /api/v1/athletes/:id` (cascade sur `athlete_links`). La suppression est purement locale et ne touche pas aux données sur Nolio ou TrainHeroic.
 
 ### Écran 3 : Gouvernance des Données & Confidentialité (`/privacy`)

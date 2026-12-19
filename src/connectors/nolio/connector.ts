@@ -263,12 +263,6 @@ export const nolioConnector: PlatformConnector = {
   ],
   isMockConnection: () => isMockBase(),
 
-  async testConnection(credsRaw: Record<string, string>): Promise<void> {
-    const creds = nolioCredsSchema.parse(credsRaw);
-    if (isMockBase()) return;
-    await nolioFetch(creds, "/me/");
-  },
-
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
     const creds = nolioCredsSchema.parse(credsRaw);
     if (isMockBase()) {

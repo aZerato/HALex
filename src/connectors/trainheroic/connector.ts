@@ -13,7 +13,6 @@ import {
   fetchExerciseHistoryDetail,
   fetchExerciseHistoryList,
   fetchWorkingMaxes,
-  loginTrainHeroic,
   parseWorkoutDate,
   presentAthleteWorkouts,
   queryAnalytics,
@@ -341,15 +340,6 @@ export const trainHeroicConnector: PlatformConnector = {
     { name: "password", label: "Mot de passe", type: "password", required: true },
   ],
   isMockConnection: () => isMockBase(),
-
-  async testConnection(credsRaw: Record<string, string>): Promise<void> {
-    const creds = credsSchema.parse(credsRaw);
-    if (isMockBase()) return;
-    const session = await loginTrainHeroic(creds.email, creds.password);
-    if (!session) {
-      throw new Error("TrainHeroic a refusé la connexion (e-mail / mot de passe).");
-    }
-  },
 
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
     const creds = credsSchema.parse(credsRaw);

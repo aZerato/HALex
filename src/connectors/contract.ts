@@ -52,8 +52,6 @@ export interface PlatformConnector {
   readonly fieldManifest: FieldManifestEntry[];
   /** Champs d'authentification (genère le formulaire dynamique). */
   readonly authSchema: AuthField[];
-  /** Vérifie la connexion (token/secret) sans side-effect lourd. */
-  testConnection(creds: Record<string, string>): Promise<void>;
   /**
    * La source est-elle en BROUILLON (fausse API en mémoire) ?
    * L'UI distingue visuellement les connexions brouillon des OFFICIELLES ;

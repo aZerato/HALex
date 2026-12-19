@@ -173,11 +173,12 @@ function applySchema(raw: Database.Database): void {
   if (accountCols.some((c) => c.name === "public_url")) {
     raw.exec("ALTER TABLE platform_accounts DROP COLUMN public_url");
   }
-  // Statut de vérification d'un compte lié (`POST /api/v1/accounts/:id/check`
-  // — « le compte fonctionne-t-il toujours ? ») : `last_check_at` (horodatage),
-  // `last_check_ok` (1 = compte toujours présent, 0 = plus présent, NULL = jamais
-  // vérifié). Le CREATE TABLE ci-dessus les porte sur les bases fraîches — ce
-  // garde couvre les bases existantes (mêmes colonnes, même idempotence).
+  // Statut de vérification d'un compte lié (« le compte fonctionne-t-il
+  // toujours ? ») : `last_check_at` (horodatage), `last_check_ok` (1 = compte
+  // toujours présent, 0 = plus présent, NULL = jamais vérifié). Initialisé
+  // d'office à la liaison ; rafraîchi par la passe unique du sync. Le
+  // CREATE TABLE ci-dessus les porte sur les bases fraîches — ce garde couvre
+  // les bases existantes (mêmes colonnes, même idempotence).
   if (!accountCols.some((c) => c.name === "last_check_at")) {
     raw.exec("ALTER TABLE platform_accounts ADD COLUMN last_check_at INTEGER");
   }

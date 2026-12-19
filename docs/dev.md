@@ -11,7 +11,7 @@ npm start                  # UI Coach + API sur 127.0.0.1:3400
 ```
 
 * `npm run dev` — mode watch.
-* `npm run typecheck` / `npm test` (unitaires) / `npm run e2e` / `npm run build` — suite attendue : 0 erreur TypeScript, 68/68 tests unitaires, 0 échec E2E, build OK.
+* `npm run typecheck` / `npm test` (unitaires) / `npm run e2e` / `npm run build` — suite attendue : 0 erreur TypeScript, 69/69 tests unitaires, 0 échec E2E, build OK.
 
 ### Mode brouillon (sans comptes réels)
 

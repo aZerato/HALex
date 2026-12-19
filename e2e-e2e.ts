@@ -143,12 +143,12 @@ let totpA = "";
   ok(meA.body.username === "coach-a" && meA.body.isAdmin === false && meA.body.hasMcpKey === true, "coach A : profil (MFA requis, clé MCP posée)");
 }
 
-// 2. Connexion Nolio (mock) + test + vérification (comptes) — session coach A.
-const conn = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio E2E", credentials: { api_key: "nolio_sk_test", base_url: "mock://nolio" } }, coachACookie)).body as { id: string };
+// 2. Connexion Nolio (mock) — vérification AUTOMATIQUE à la création + sync — session coach A.
+const conn = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio E2E", credentials: { api_key: "nolio_sk_test", base_url: "mock://nolio" } }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number; error?: string } };
 ok(!!conn.id, "connexion créée (session coach A)");
-await api.post(`/api/v1/connections/${conn.id}/test`, {}, coachACookie);
+ok(conn.check?.ok === true && conn.check.accounts === 2, `création : vérification automatique d'office (${conn.check.accounts} comptes découverts, pas de bouton « Tester »)`);
 const sync = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { source: string; accounts: number };
-ok(sync.source === "nolio" && sync.accounts === 2, `vérification : ${sync.accounts} comptes découverts (aucune donnée copiée)`);
+ok(sync.source === "nolio" && sync.accounts === 2, `vérification (passe unique) : ${sync.accounts} comptes découverts (aucune donnée copiée)`);
 
 // 2b. Brouillon : catalogue + drapeau ligne.
 {
@@ -215,10 +215,9 @@ let thConnId = "";
     source: "trainheroic",
     label: "TrainHeroic E2E",
     credentials: { email: "mock@th.mock", password: "mock", base_url: "mock://th" },
-  }, coachACookie)).body as { id: string };
+  }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number } };
   thConnId = thConn.id;
-  const thSync = (await api.post(`/api/v1/connections/${thConn.id}/sync`, {}, coachACookie)).body as { accounts: number };
-  ok(thSync.accounts === 2, `connexion TrainHeroic : ${thSync.accounts} comptes découverts`);
+  ok(thConn.check?.ok === true && thConn.check.accounts === 2, `connexion TrainHeroic : vérif. auto à la création (${thConn.check.accounts} comptes découverts)`);
   const thRows = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; mock: boolean }[];
   ok(thRows.find((r) => r.id === thConn.id)!.mock === true, "brouillon TH : la clé HALEX_MOCK_TRAINHEROIC active la fausse API");
   const thAccounts = (await api.get(`/api/v1/connections/${thConn.id}/accounts`, coachACookie)).body as { id: string }[];
@@ -229,20 +228,20 @@ let thConnId = "";
   ok(linked3.some((s) => s.source === "nolio") && linked3.some((s) => s.source === "trainheroic"), "fiche ATH-001 liée sur nolio ET trainheroic (rattachement multi-sources)");
 }
 
-// 3f. Vérification de compte par athlète (pastille verte/rouge de l'UI).
+// 3f. Statut des comptes liés : initialisé d'office à la liaison, rafraîchi au sync.
 {
   const athRows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
-  const linkedAccs = JSON.parse(athRows.find((a) => a.opaque_code === "ATH-001")!.linked_accounts) as { source: string; id: string }[];
-  ok(linkedAccs.length === 3, "vérif. comptes : 3 comptes liés à ATH-001 (2 nolio + 1 trainheroic)");
-  for (const la of linkedAccs) {
-    const r = (await api.post(`/api/v1/accounts/${la.id}/check`, {}, coachACookie)).body as { ok: boolean; present: boolean; checked_at: number };
-    ok(r.ok === true && r.present === true, `vérif. compte ATH-001 (${la.source}) : le compte est toujours présent côté plateforme`);
-  }
+  const linkedAccs = JSON.parse(athRows.find((a) => a.opaque_code === "ATH-001")!.linked_accounts) as { source: string; id: string; last_check_ok: number | null; last_check_at: number | null }[];
+  ok(linkedAccs.length === 3, "statut comptes : 3 comptes liés à ATH-001 (2 nolio + 1 trainheroic)");
+  ok(linkedAccs.every((a) => a.last_check_ok === 1 && a.last_check_at !== null), "statut comptes : initialisé d'office à la liaison (pastille verte, zéro appel réseau)");
+  // Le sync (passe unique) rafraîchit le statut des comptes liés : présents → 1.
+  const syncN = (await api.post(`/api/v1/connections/${conn.id}/sync`, {}, coachACookie)).body as { accounts: number };
+  ok(syncN.accounts === 2, "sync : passe unique (comptes découverts + statut lié rafraîchi)");
   const athRows2 = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
   const linkedAccs2 = JSON.parse(athRows2.find((a) => a.opaque_code === "ATH-001")!.linked_accounts) as { last_check_ok: number | null; last_check_at: number | null }[];
-  ok(linkedAccs2.length === 3 && linkedAccs2.every((a) => a.last_check_ok === 1) && linkedAccs2.every((a) => a.last_check_at !== null), "vérif. comptes : statut persisté (pastille verte)");
-  const missing = await api.post(`/api/v1/accounts/00000000-0000-4000-8000-000000000000/check`, {}, coachACookie);
-  ok(missing.status === 404, "vérif. comptes : compte inconnu → 404");
+  ok(linkedAccs2.length === 3 && linkedAccs2.every((a) => a.last_check_ok === 1) && linkedAccs2.every((a) => a.last_check_at !== null), "sync : statut persisté après passe (pastille verte)");
+  const gone = await api.post(`/api/v1/accounts/${linkedAccs[0]!.id}/check`, {}, coachACookie);
+  ok(gone.status === 404, "vérif. comptes : route /check retirée (404) — le sync est la passe unique");
 }
 
 // 4. MCP HTTP — Bearer = CLÉ DU COACH A (l'identité du coach).
@@ -793,11 +792,8 @@ let coachBId = "";
 
 // 8. RÉGRESSION UI : formulaire `base_url = ""` (parse Zod, pas de 500).
 {
-  const c2 = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio (url vide)", credentials: { api_key: "nolio_sk_test", base_url: "" } }, coachACookie)).body as { id: string };
-  const t2 = (await api.post(`/api/v1/connections/${c2.id}/test`, {}, coachACookie)).body as { ok: boolean };
-  ok(t2.ok === true, "test : base_url vide acceptée (→ URL de référence)");
-  const s2 = (await api.post(`/api/v1/connections/${c2.id}/sync`, {}, coachACookie)).body as { source: string; accounts: number };
-  ok(!!s2.source && s2.accounts === 2, "vérification : base_url vide acceptée (comptes découverts, pas de 500)");
+  const c2 = (await api.post("/api/v1/connections", { source: "nolio", label: "Nolio (url vide)", credentials: { api_key: "nolio_sk_test", base_url: "" } }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number } };
+  ok(c2.check?.ok === true && c2.check.accounts === 2, "création : base_url vide acceptée (→ URL de référence, vérif. auto, pas de 500)");
   const r3 = await api.del(`/api/v1/connections/${c2.id}`, coachACookie);
   ok(r3.status === 200, "suppression de la connexion « url vide »");
 }

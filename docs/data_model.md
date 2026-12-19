@@ -51,8 +51,8 @@
 * `external_name` — `TEXT` — nom brut retourné par la plateforme
 * `source` — `TEXT`
 * `last_synced_at` — `INTEGER`
-* `last_check_at` — `INTEGER` — horodatage de la dernière vérification du compte (`POST /api/v1/accounts/:id/check`), `NULL` si jamais vérifié
-* `last_check_ok` — `INTEGER` — `1` = présent côté plateforme, `0` = introuvable, `NULL` = jamais vérifié (pastille d'état dans l'UI Coach)
+* `last_check_at` — `INTEGER` — horodatage de la dernière vérification du compte (initialisée d'office à la liaison ; rafraîchie par la passe unique du sync), `NULL` si jamais vérifiée
+* `last_check_ok` — `INTEGER` — `1` = présent côté plateforme, `0` = introuvable (pastille d'état dans l'UI Coach)
 
 ### `athlete_links` — Association `ATH-XXX` ↔ compte plateforme
 * `id` — `TEXT PK` (UUID)
