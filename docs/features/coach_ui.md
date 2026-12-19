@@ -1,208 +1,84 @@
 # Feature Spec : Espace Coach (Application Locale HALex)
 
 ## 1. Objectif
-Fournir au coach une interface web locale simple, rapide et claire (`http://127.0.0.1:3400`) pour gérer ses connexions aux plateformes, associer ses athlètes sous un pseudo, contrôler la visibilité des champs exposés à l'IA et vérifier les connexions. La UI **ne lit AUCUNE donnée** de séances/métriques : les lectures se font **en direct** par le pare-feu (MCP / API).
+Fournir au coach une interface web locale simple, rapide et claire (`http://127.0.0.1:3400`) pour gérer ses connexions aux plateformes, associer ses athlètes sous un pseudonyme, contrôler la visibilité des champs exposés à l'IA et vérifier l'état des connexions. L'interface **ne lit aucune donnée** de séances ni de métriques : ces lectures se font **en direct** via le pare-feu (MCP / API).
 
-**Multi-coach** : un déploiement héberge plusieurs coachs **entièrement
-isolés** (chacun son référentiel `ATH-XXX`, ses connexions, sa clé MCP,
-son OTP) + un **admin pur** qui provisionne et gère les comptes (jamais
-de donnée athlète). L'UI s'adapte au rôle de la session : chaque coach ne
-voit que **les siennes** données ; la navigation de l'**admin** ne montre
-que **« Ma sécurité » + « Administration »** — les écrans coach
-(connexions, athlètes, gouvernance) ne lui sont ni proposés ni accessibles
-(routes hors `/auth` `/instance` `/admin` : **403** structurel). Le bouton
-**Déconnexion** est dans l'**en-tête** (à droite).
+**Multi-coach :** un déploiement héberge plusieurs coachs **entièrement isolés** (chacun dispose de son référentiel `ATH-XXX`, de ses connexions, de sa clé MCP et de son OTP) ainsi qu'un **administrateur pur** qui crée et gère les comptes sans jamais voir de données athlètes.
+* L'interface s'adapte au rôle de la session : chaque coach ne voit que ses propres données.
+* La navigation de l'**administrateur** n'affiche que **« Ma sécurité »** et **« Administration »** (toutes les routes hors `/auth`, `/instance` et `/admin` retournent **403**).
+* Le bouton **Déconnexion** est situé en haut à droite dans l'en-tête.
 
 ---
 
 ## 2. Écrans & Parcours V1
 
 ### Écran 1 : Connexions Plateformes (`/connections`)
-- Une **carte par plateforme** (**Nolio**, **TrainHeroic**, et toute future
-  source du registre) : tampon **BROUILLON** (clé d'activation
-  `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` active pour la source) ou
-  **OFFICIELLE**.
-- **Mode brouillon** : aucune connexion réelle n'est possible ni requise —
-  pas de saisie d'identifiants ; le bouton **Activer le brouillon** crée la
-  connexion brouillon (`base_url = mock://<source>`, credentials fictifs).
-- **Mode officiel** : bouton **Configurer la connexion** → formulaire
-  dynamique généré depuis le `authSchema` (clé API, token OAuth,
-  identifiant/mot de passe selon la plateforme) ; stockage chiffré immédiat
-  (jamais réaffiché en clair — masquage `••••••••`).
-- Boutons **Tester la connexion** et **Vérifier maintenant** : la vérification = la plateforme répond + les **comptes découverts** sont mémorisés (aucune donnée n'est copiée — les séances/métriques se lisent **en direct** par le pare-feu) ; le résultat s'affiche « Connexion OK — le(s) compte(s) fonctionne(nt) ». Affichage de la date de dernière vérification et des éventuelles erreurs.
-- **Suppression** : bouton **Supprimer** avec modale de confirmation — la cascade SQLite vide comptes et liens de la connexion (`DELETE /api/v1/connections/:id`).
-- **Brouillon vs Officielle** : chaque connexion est marquée du tampon
-  **BROUILLON** (fausse API en mémoire — aucune requête réseau, état éphémère
-  perdu au redémarrage) ou **OFFICIELLE** (API réelle). Le brouillon s'active
-  par source (clés `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC`, signalées
-  sur la carte plateforme) — les clés sont l'autorité UNIQUE : clé OFF ⇒
-  **deux instances** : au moins une clé ON ⇒ toute la session opère sur
-  l'instance brouillon dédiée (`HALEX_MOCK_DB_PATH`, bande dédiée en haut
-  de l'UI) ; sinon sur l'instance réelle — les artefacts de brouillon ne
-  la polluent jamais. `mock://` est refusé (400) à la création hors
-  brouillon ; `npm run mock:reset` ré-initialise l'instance brouillon au
-  besoin (base vide + fixtures re-semés au redémarrage).
+* **Une carte par plateforme** (**Nolio**, **TrainHeroic**, et toute future source du registre), marquée du tampon **BROUILLON** (si la clé d'activation `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` est active pour la source) ou **OFFICIELLE**.
+* **Mode brouillon :** aucune saisie d'identifiants n'est requise. Le bouton **Activer le brouillon** crée une connexion factice (`base_url = mock://<source>`) pointant vers une fausse API en mémoire (aucune requête réseau, état éphémère réinitialisé au redémarrage).
+  * Dès qu'au moins une clé brouillon est active, toute la session opère sur la base dédiée (`HALEX_MOCK_DB_PATH`) signalée par une bannière en haut de l'interface, sans jamais polluer la base réelle.
+  * Hors mode brouillon, `mock://` est refusé (`400`). `npm run mock:reset` réinitialise l'instance brouillon.
+* **Mode officiel :** le bouton **Configurer la connexion** ouvre un formulaire dynamique généré depuis le `authSchema` (clé API, token OAuth, ou identifiant/mot de passe selon la plateforme). Les secrets sont chiffrés immédiatement et ne sont jamais réaffichés en clair (`••••••••`).
+* **Vérification :** les boutons **Tester la connexion** et **Vérifier maintenant** interrogent la plateforme pour confirmer l'accès et mémoriser les comptes découverts (sans copier de séances ni de métriques). L'écran affiche la date de dernière vérification, le résultat (« Connexion OK — le(s) compte(s) fonctionne(nt) ») et les éventuelles erreurs.
+* **Suppression :** modale de confirmation puis `DELETE /api/v1/connections/:id` (la suppression en cascade vide les comptes et liens associés).
 
 ### Écran 2 : Référentiel des Athlètes & Liaison de Comptes (`/athletes`)
-- **Comptes découverts — non liés (en premier)** : le bloc « A » liste,
-  par source, tous les comptes découverts **non rattachés** à un
-  `ATH-XXX` (`GET /api/v1/links/available`) — c'est la porte d'entrée de
-  la liaison. Chaque ligne ouvre la modale de rattachement (athlète
-  existant **ou** création immédiate de la fiche).
-- **Création d'une fiche** : uniquement **à partir d'un compte découvert** —
-  dans la modale de rattachement, l'option « + Nouvel athlète » crée la fiche
-  au moment de la liaison ; il n'y a plus de bloc de création autonome
-  (une fiche sans compte plateforme n'a pas de raison d'être).
-  - **Nom réel** : pré-rempli d'office avec le nom que la plateforme renvoie
-    (les décorations d'affichage du connecteur — « (compte personnel) »,
-    « (API fermée) » — en sont retirées) ; modifiable.
-  - **Pseudo IA** : auto-rempli au format `initiales_motcode` (ex.
-    `jpc_faucon`) — initiales TRÈS simplifiées du nom réel (1ʳᵉ lettre de
-    chaque partie) + un mot-code d'une liste locale, déterministe pour un
-    même nom ; modifiable. Le pseudo est **unique dans le référentiel de CE coach**
-    (insensible à la casse) : si la suggestion est déjà prise, un suffixe
-    `_2`, `_3`, … est posé ; validation UI + refus **`409`** à l'API
-    (`POST`/`PATCH /api/v1/athletes`).
-- **Rattachement multi-sources à une fiche existante** : un compte découvert
-  (ex. Nolio) peut être rattaché à une `ATH-XXX` déjà créée qui porte d'autres
-  comptes (ex. TrainHeroic) ; la modale liste les sources déjà liées à la fiche
-  cible avant confirmation.
-- **Référentiel filtrable :**
-  - Statut : **Tous / Liés / Non liés**.
-  - Plateforme : **Toutes / Nolio / TrainHeroic** (préparation « n+ » :
-    un filtre par source connue du registre).
-  - **Nombre de plateformes liées** : 1, 2, 3+.
-  - Chaque fiche affiche **un sous-bloc par plateforme** : le libellé de la
-    source et le **prénom + nom** du compte lié (issu de
-    `platform_accounts.external_name`). Il n'y a **pas de « page publique »** :
-    aucune source (Nolio API v2 comprise) n'expose d'URL de compte partageable,
-    et le schéma ne porte pas de colonne à cet effet.
-    - **Pastille de validation du compte** (à côté du libellé de la source) +
-      bouton **Vérifier** : « le compte fonctionne-t-il toujours ? » — la
-      vérification demande à la plateforme (Zone 1, `listAccounts`) si le
-      compte lié y est **encore listé** sous les identifiants de la connexion
-      (`POST /api/v1/accounts/:id/check`) : **verte** « Compte OK » /
-      **rouge** « Compte absent » / **grise** « Non vérifié » (jamais
-      vérifié). Le résultat est tracé (`last_check_at` / `last_check_ok`)
-      avec la date de la dernière vérification (infobulle) ; une erreur de
-      transport (réseau, auth, quota) s'affiche en ligne et **n'écrase pas**
-      le statut stocké. Indépendante de la « vérification » de la connexion
-      (écran 1).
-  - Aucune donnée de séances n'est affichée : la UI ne lit PAS de données
-    (les lectures se font en direct par le pare-feu, côté MCP / API).
-  - **Suppression de fiche** : bouton **Supprimer** + modale. Suppression
-    **locale HALex uniquement** — la fiche `ATH-XXX` et ses liaisons sont retirées
-    de la base (`DELETE /api/v1/athletes/:id`, cascade sur `athlete_links`) ;
-    les données Nolio / TrainHeroic ne sont **pas** touchées.
+* **Comptes découverts non liés (affichés en premier) :** liste par source tous les comptes externes non rattachés à un `ATH-XXX` (`GET /api/v1/links/available`). Chaque ligne ouvre la modale de rattachement vers un athlète existant ou permet de créer une nouvelle fiche.
+* **Création d'une fiche :** s'effectue uniquement depuis un compte découvert (option « + Nouvel athlète » dans la modale de rattachement).
+  * **Nom réel :** pré-rempli avec le nom retourné par la plateforme (nettoyé des décorations du connecteur comme « (compte personnel) ») et modifiable.
+  * **Pseudo IA :** suggéré au format `initiales_motcode` (ex. `jpc_faucon`, déterministe selon le nom) et modifiable. Il doit être unique dans le référentiel du coach (insensible à la casse) : un suffixe `_2`, `_3` est ajouté si la suggestion existe déjà, et l'API renvoie **`409`** en cas de doublon (`POST` / `PATCH /api/v1/athletes`).
+* **Rattachement multi-sources :** un compte découvert peut être lié à une fiche `ATH-XXX` déjà existante portant d'autres plateformes. La modale affiche les sources déjà liées avant confirmation.
+* **Référentiel filtrable :**
+  * Par statut : **Tous / Liés / Non liés**.
+  * Par plateforme : **Toutes / Nolio / TrainHeroic** (et toute future source du registre).
+  * Par nombre de plateformes liées : **1, 2, 3+**.
+* **Cartes athlètes :** chaque fiche affiche un sous-bloc par plateforme (nom de la source et prénom + nom issus de `platform_accounts.external_name`). Aucune donnée de séance n'est affichée et aucune URL de « page publique » n'est exposée.
+  * **Pastille d'état + bouton Vérifier :** vérifie si le compte est toujours listé sous les identifiants de la connexion (`POST /api/v1/accounts/:id/check`) : **verte** (« Compte OK »), **rouge** (« Compte absent ») ou **grise** (« Non vérifié »). Le résultat est enregistré (`last_check_at` / `last_check_ok`) ; une erreur réseau, d'auth ou de quota s'affiche en ligne sans écraser le dernier statut connu.
+* **Suppression de fiche :** modale de confirmation puis `DELETE /api/v1/athletes/:id` (cascade sur `athlete_links`). La suppression est purement locale et ne touche pas aux données sur Nolio ou TrainHeroic.
 
 ### Écran 3 : Gouvernance des Données & Confidentialité (`/privacy`)
-- **Un bloc par plateforme** : la gouvernance est groupée **par source**
-  (un bloc par plateforme, en particulier un bloc par plateforme ayant
-  une clé de connexion active — le libellé de la source + le compteur de
-  clés actives s'affichent en en-tête ; jamais de liste plate mélangée
-  nolio + trainheroic). À l'intérieur de chaque bloc, les champs du
-  manifeste de la source, sous-organisés par catégorie (Séances,
-  Biométrie/Readiness, Commentaires & Santé).
-- **Politique globale** + **surcharge par athlète** (`ATH-042`), avec
-  interrupteur **Exposer au LLM / MCP** (`ON` / `OFF`) par champ et par
-  plateforme. L'onglet **surcharge** affiche l'état **effectif de tous les
-  champs** (jamais une liste vide) : la surcharge athlète l'emporte s'il y en
-  a une, sinon le défaut global s'affiche ; un libellé indique la provenance
-  de chaque valeur (**surcharge** = ajustée pour cet athlète, **global** =
-  héritée de la politique globale).
-- Les champs sensibles sont tous à `OFF` par défaut avec un badge **Masqué par défaut** ; les champs structurels affichent **Bloqué structurellement** (sans interrupteur).
-- **Modale d'avertissement obligatoire :** passer un champ sensible à `ON` ouvre une fenêtre expliquant le risque de confidentialité (données de santé ou identifiantes — le genre de données couvertes par des lois de protection comme la Loi 25 (Québec), le RGPD, l'HIPAA, …) et exige un clic de confirmation avant enregistrement.
-- **Prévisualisation JSON en direct (« Ce que voit l'IA ») :** panneau permettant au coach d'inspecter exactement le payload anonymisé tel qu'il sera retourné par le serveur MCP pour `ATH-042`.
+* **Organisation par plateforme :** un bloc par source (avec son libellé et le compteur de clés actives), découpé par catégorie (Séances, Biométrie/Readiness, Commentaires & Santé). Jamais de liste plate mélangeant plusieurs sources.
+* **Politique globale & surcharge par athlète (`ATH-042`) :** interrupteur **Exposer au LLM / MCP** (`ON` / `OFF`) par champ. L'onglet de surcharge affiche toujours l'état effectif de **tous** les champs, avec un indicateur de provenance (**surcharge** ou **global**).
+* **Confidentialité par défaut :** les champs sensibles sont à `OFF` avec le badge **Masqué par défaut**. Les champs structurels affichent **Bloqué structurellement** (sans interrupteur).
+* **Modale d'avertissement obligatoire :** activer un champ sensible ouvre une confirmation expliquant le risque de confidentialité (données de santé ou identifiantes couvertes par la Loi 25, le RGPD, HIPAA, etc.) avant d'enregistrer.
+* **Prévisualisation JSON en direct (« Ce que voit l'IA ») :** permet d'inspecter exactement la charge utile anonymisée telle que retournée par le serveur MCP pour `ATH-042`.
 
 ---
 
 ## 3. Authentification Multi-Coach & MFA
 
-L'auth de l'UI est **toujours active** : un déploiement héberge plusieurs
-comptes (un **admin** pur + un ou plusieurs **coachs**), et il y a toujours
-au moins un admin. Le login est **username + mot de passe + code TOTP** :
-le champ TOTP est **toujours saisi** (ignoré par le serveur si le compte
-n'a pas de MFA — pas de fuite « qui a MFA »). La session est un cookie
-`halex_session` (HttpOnly, SameSite=Lax, 12 h glissantes, en mémoire : un
-redémarrage du processus = tout le monde se reconnecte) qui porte
-`{ coachId, isAdmin, username }` — c'est l'autorité du **scoping** :
-toute route `/api/v1/*` ne touche que les lignes DE CE COACH.
+L'authentification est **toujours active** (il existe toujours au moins un administrateur). La connexion demande **nom d'utilisateur + mot de passe + code TOTP** (le champ TOTP est toujours présent et simplement ignoré côté serveur si la MFA est désactivée, afin de ne pas révéler quels comptes l'utilisent).
 
-- **Mot de passe** : scrypt natif (`saltHex:hashHex`, `node:crypto` —
-  `src/auth/password.ts`).
-- **MFA (TOTP)** : RFC 6238, période 30 s, fenêtre ±1 pas ; le secret
-  base32 est **chiffré** (vault AES-256-GCM) dans `coaches.totp_secret`
-  (NULL = pas de MFA).
-- **Bootstrap (1er lancement UNIQUEMENT)** : `HALEX_ADMIN_USERNAME` +
-  `HALEX_ADMIN_PASSWORD` sont **requis** (refus de démarrage sinon — pas
-  de mode dev) et créent le 1er **admin** (pur : pas de MFA, pas de
-  clé MCP, aucune donnée à lui). Après le 1er lancement, les comptes
-  vivent dans la base : ces env ne sont PLUS lus (supprimables du
-  `.env`) — cf `docs/architecture.md` §5 et `docs/data_model.md` §5.
-- **Nouveaux coachs** : créés par l'admin (écran « Administration ») —
-  la clé MCP Bearer + le secret TOTP sont **générés à la création** et
-  affichés **UNE SEULE FOIS** (modale) — à transmettre **hors bande**
-  (jamais par l'UI, jamais re-chargeables) ; pas d'auto-inscription, le
-  site est public sur Internet.
+La session repose sur un cookie `halex_session` (`HttpOnly`, `SameSite=Lax`, 12 h glissantes, stocké en mémoire) portant `{ coachId, isAdmin, username }`. Chaque route `/api/v1/*` ne manipule que les données de ce `coachId`.
 
-**Écran de login :** le client n'a aucune autorité — `GET
-/api/v1/auth/status` (public) répond `{ authenticated, username, isAdmin }`
-et `GET /api/v1/auth/me` (session) donne le profil. Le bouton
-**Déconnexion** (en-tête, à droite) détruit la session.
-
-**Anti force brute :** 10 échecs par IP sur 10 minutes ⇒ 10 minutes de
-pause (429) ; message d'échec **unique** (pas de distinction « mauvais mot
-de passe » / « mauvais code »).
-
-**Zone 1 uniquement** : cette session concerne l'UI / API privée — pas le
-MCP (`/mcp` a sa propre **clé Bearer par coach**, cf
-`docs/features/mcp.md` §5).
+* **Mot de passe :** `scrypt` natif (`saltHex:hashHex`, `src/auth/password.ts`).
+* **MFA (TOTP) :** RFC 6238 (période 30 s, fenêtre ±1 pas) ; secret base32 chiffré AES-256-GCM dans `coaches.totp_secret` (`NULL` si désactivée).
+* **Bootstrap (1er lancement uniquement) :** `HALEX_ADMIN_USERNAME` et `HALEX_ADMIN_PASSWORD` sont requis sur base vide (démarrage refusé sinon) pour créer le premier administrateur pur. Une fois la base initialisée, ces variables ne sont plus lues.
+* **Nouveaux coachs :** créés par l'administrateur dans **Administration** (pas d'auto-inscription). La clé MCP Bearer et le secret TOTP sont générés à la création et affichés **une seule fois** pour transmission hors bande.
+* **Points d'API auth :** `GET /api/v1/auth/status` (public : `{ authenticated, username, isAdmin }`) et `GET /api/v1/auth/me` (session).
+* **Anti force brute :** 10 échecs par IP sur 10 minutes entraînent un blocage de 10 minutes (`429`), avec un message d'erreur unique (sans distinguer mot de passe et code TOTP).
+* **Portée :** cette session protège uniquement la Zone 1 (UI et API privée). Le serveur `/mcp` utilise sa propre **clé Bearer par coach** (voir `docs/features/mcp.md`).
 
 ---
 
-## 4. Écran « Ma sécurité » (auto-service du compte connecté)
+## 4. Écran « Ma sécurité » (auto-service)
 
-Accessible par **tous** les comptes (admin et coach) — gère **son propre**
-compte, jamais celui d'un autre :
-
-- **Profil** : identifiant, rôle (Coach / Administration), MFA requise ou
-  non, état de sa clé MCP (posée + date).
-- **MFA (TOTP)** : « Activer le MFA » / « Ré-enregistrer le MFA » — un
-  **nouveau** secret est généré et affiché **UNE SEULE FOIS** (+ URI
-  `otpauth://`) ; le coach rescanne son appli et confirme avec son 1er
-  code.
-- **Clé MCP** : « Réinitialiser la clé MCP » — une **nouvelle** clé est
-  générée (l'ancienne immédiatement morte) et affichée **UNE SEULE
-  FOIS** ; le coach la reconfigure dans son agent IA. *Session admin :
-  le bloc n'est pas affiché* (l'admin n'a AUCUNE clé MCP).
-- **Mot de passe** : changement auto-service (le mdp actuel est exigé).
-
-Les secrets (TOTP, clé) sont des **modales « affichée une seule fois »**
-— jamais re-chargeables (le plaintext n'est jamais stocké).
+Accessible à tous les comptes (admin et coach) pour gérer uniquement son propre profil :
+* **Profil :** identifiant, rôle, statut MFA, et état de la clé MCP (présence et date).
+* **MFA (TOTP) :** activer ou ré-enregistrer la MFA génère un nouveau secret affiché **une seule fois** (+ URI `otpauth://`), à confirmer avec un premier code.
+* **Clé MCP :** réinitialiser la clé invalide immédiatement l'ancienne et affiche la nouvelle **une seule fois**. *(Masqué pour les comptes administrateur.)*
+* **Mot de passe :** modification après saisie du mot de passe actuel.
 
 ---
 
-## 5. Écran « Administration » (session ADMIN uniquement)
+## 5. Écran « Administration » (admin uniquement)
 
-Affiché **uniquement** pour une session admin (la route `/api/v1/admin/*`
-répond 403 sinon, et l'onglet n'est pas dans la nav d'un coach simple).
-L'admin est **pur** : il gère les **comptes** et voit des **compteurs**
-(n° d'athlètes, n° de connexions) — **jamais de donnée athlète**.
+Visible et accessible uniquement aux administrateurs (`403` sur `/api/v1/admin/*` sinon). L'administrateur gère les comptes et voit des compteurs d'usage (`N athlète(s) · N connexion(s)`), jamais de données athlètes.
 
-- **Créer un compte coach** : identifiant, nom d'affichage, mot de passe
-  (8+), MFA requis (oui/non). À la création, la **clé MCP Bearer** et le
-  **secret TOTP** sont générés et affichés **UNE SEULE FOIS** (modale) —
-  à transmettre **hors bande** (jamais par l'UI, jamais
-  re-chargeables).
-- **Liste des comptes** : rôle, actif/désactivé, MFA, clé MCP posée,
-  **charge** (`N athlète(s) · N connexion(s)`) — des compteurs, pas des
-  données.
-- **Par compte** :
-  - **Réinitialiser la clé MCP** (nouvelle clé, affichée une seule fois) ;
-  - **Réinitialiser le TOTP** (nouveau secret, affiché une seule fois) ;
-  - **Réinitialiser le mdp** (nouveau mot de passe) ;
-  - **Activer / Désactiver** ;
-  - **Supprimer** (modale de confirmation) — **CASCADE** : ses athlètes,
-    connexions et politiques sont vidés (rien ne reste, pas de fuite).
-- **Garde** : pas de suppression ni de désactivation du **dernier admin
-  actif** (refus `409` remonté en message).
+* **Création de coach :** identifiant, nom d'affichage, mot de passe (8+ caractères), MFA requise (`oui`/`non`). La clé MCP Bearer et le secret TOTP sont générés et affichés **une seule fois**.
+* **Actions par compte :**
+  * réinitialiser la clé MCP (affichée une seule fois) ;
+  * réinitialiser le secret TOTP (affiché une seule fois) ;
+  * réinitialiser le mot de passe ;
+  * activer ou désactiver le compte ;
+  * supprimer le compte (avec confirmation et suppression en cascade de ses athlètes, connexions et politiques).
+* **Garde-fou :** impossible de supprimer ou de désactiver le **dernier administrateur actif** (retourne `409`).
