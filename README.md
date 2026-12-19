@@ -1,31 +1,28 @@
 # HALex
 
-**Pour qui ?** : 
-- un coach ou vous !
+**Pour qui ?**
+- Pour vous, que vous soyez coach avec plusieurs athlètes ou simplement athlète !
 
-**Pourquoi ?** : 
-- Combiner plusieurs comptes/sources sous un seul alias / pseudonyme
-- Expose à un agent IA (Claude, Hermes, ...) des données sportives **anonymisées** > jamais de nom réel et de données sensibles
-- Puis vous pourrez commander vos séances / vos plateformes avec votre agent !
+**Pourquoi ?**
+- Regrouper plusieurs comptes/sources sous un seul alias (pseudonyme).
+- Exposer à un agent IA (Claude, Hermes, etc.) des données sportives **anonymisées** (sans nom réel ni données sensibles).
+- Piloter vos séances avec votre agent : obtenir des retours et des conseils, et même soumettre de nouvelles séances.
 
-**Plateformes compatibles (read/write)** :
-- [Nolio](https://www.nolio.io/) - vous devez générer une clé d'API avec les permissions nécessaires (voir [ici](./docs/config.md#nolio))
-- [TrainHeroic](https://www.trainheroic.com/) - compte username / password
+**Plateformes compatibles**
+- [Nolio](https://www.nolio.io/) — utilise une clé d'API (voir [ici](./docs/config.md#nolio))
+- [TrainHeroic](https://www.trainheroic.com/) — utilise vos identifiants (nom d'utilisateur / mot de passe)
 
-**Autre** :
-- Tous les authentifications sont chiffrées (AES-256-GCM, clé `HALEX_MASTER_KEY`) mais également les noms réels.
-
-**MCP / API** : lecture/écriture **ciblée** (planification, passthrough) — chaque réponse traverse le filtre
+**MCP / API** : lecture/écriture **ciblée** (planification, passthrough) — chaque réponse passe par le filtre de confidentialité.
 
 ## Démo
 
 ### Dans votre agent
 
-Exemple de l'intégration dans claude :
+Exemple d'intégration dans Claude :
 
 ![claude](./docs/img/claude.png)
 
-L'application expose sous https://votredomaine/HALex/mcp
+L'application expose le serveur MCP à l'adresse `https://votredomaine/HALex/mcp` :
 
 ![claude](./docs/img/claude-mcp.png)
 
@@ -39,46 +36,45 @@ Page d'authentification :
 
 #### Admin
 
-La page pour modifier vos paramètres de sécurité :
+Page de modification des paramètres de sécurité :
 
 ![halex sec](./docs/img/halex-admin-sec.png)
 
-La page pour gérer les comptes des coachs :
+Page de gestion des comptes coachs :
 
 ![halex management](./docs/img/halex-admin-management.png)
 
 #### Coach
 
-La page pour lier vos comptes :
+Page de connexion à vos plateformes :
 
 ![halex plateformes](./docs/img/halex-plateform.png)
 
-Ajouter une connexion par exemple :
+Exemple d'ajout d'une connexion :
 
 ![halex ajouter une plateforme](./docs/img/halex-add-plateform.png)
 
-La page affichant la liste des athlètes trouvés par plateforme :
+Liste des athlètes récupérés par plateforme :
 
 ![halex comptes de vos athlètes par plateforme](./docs/img/halex-athlete-accounts.png)
 
-Ensuite vous pouvez lier les comptes de vos utilisateurs avec un alias, par exemple on commence avec le compte Nolio :
+Vous pouvez ensuite associer les comptes d'un même athlète sous un alias. Par exemple, en commençant par son compte Nolio :
 
-On commence par trouver ou mais ici on créait un alias :
+On sélectionne un alias existant ou, ici, on en crée un nouveau :
 
 ![halex créer un alias pour un compte Nolio](./docs/img/halex-alias-athlete-creation.png)
 
 ![halex lier le compte à ce nouvel alias](./docs/img/halex-alias-athlete-creation.png)
 
-On lie le compte TrainHeroic à ce même alias :
+On associe ensuite son compte TrainHeroic à ce même alias :
 
 ![halex lier un compte TrainHeroic à ce même alias](./docs/img/halex-th-alias-athlete-account.png)
 
-Puis vous voyez la liste de vos athlètes / alias :
+Enfin, vous retrouvez la liste complète de vos athlètes / alias :
 
 ![halex liste de vos alias avec les athlètes associés](./docs/img/halex-alias-athlete-accounts.png)
 
-## Docs
+## Documentation
 
-[Doc technique](./docs/architecture.md)
-
-[Dev](./docs/dev.md)
+- [Documentation technique](./docs/architecture.md)
+- [Guide de développement](./docs/dev.md)
