@@ -3,11 +3,11 @@ import { api, type ConnectionRow, type ConnectorInfo } from "../api.js";
 import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from "../ui.js";
 
 /**
- * Écran 1 — Connexions plateformes.
+ * Écran 1 — Connexions par plateforme.
  * Une carte par plateforme, tampon BROUILLON (clé d'activation par source)
- * ou OFFICIELLE. En brouillon : aucune connexion réelle n'est possible —
+ * ou Réelle. En brouillon : aucune connexion réelle n'est possible —
  * pas de saisie d'identifiants, le bouton « Activer le brouillon » crée la
- * connexion `mock://` (credentials fictifs). En officiel : formulaire
+ * connexion `mock://` (credentials fictifs). En Réelle : formulaire
  * dynamique issu de l'`authSchema` (credentials chiffrés AES-256-GCM,
  * jamais réaffichés — masquage ••••).
  */
@@ -152,7 +152,7 @@ export function Connections() {
 
   return (
     <div>
-      <Section index="01" title="Connexions plateformes" subtitle="Identifiants chiffrés">
+      <Section index="01" title="Connexions par plateforme" subtitle="Identifiants chiffrés">
         <div className="grid md:grid-cols-2 gap-4">
           <div className="space-y-3">
             {connectors.map((c) => {
@@ -161,21 +161,18 @@ export function Connections() {
                 <Panel key={c.id} className="rise rise-1">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="font-display font-bold">{c.label}</span>
-                    <span
-                      className={`stamp ${c.mockActive ? "text-warn" : "text-exposed"}`}
-                      title={
-                        c.mockActive
-                          ? "Clé d'activation brouillon : aucune requête réseau ne sort de HALex"
-                          : "API réelle de la plateforme"
-                      }
-                    >
-                      {c.mockActive ? "Brouillon" : "Officielle"}
-                    </span>
+                    {c.mockActive && (
+                      <span
+                        className="stamp text-warn"
+                        title="Clé d'activation Fake : aucune requête réseau ne sort de HALex">
+                        Brouillon
+                      </span>
+                    )}
                   </div>
                   <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
                     {c.mockActive
-                      ? "Fausse API en mémoire : zéro réseau, état éphémère (perdu au redémarrage). Aucune connexion réelle."
-                      : "API réelle : identifiants chiffrés (AES-256-GCM), jamais réaffichés."}
+                      ? "Fake API / en mémoire : zéro réseau, état éphémère (perdu au redémarrage). Aucune connexion réelle."
+                      : "Les identifiants ne seront jamais réaffichés."}
                   </p>
                   <div className="mt-3">
                     {c.mockActive ? (
@@ -242,16 +239,13 @@ export function Connections() {
                     <div className="flex items-baseline gap-3 min-w-0">
                       <span className="font-display font-bold">{connector?.label ?? c.source}</span>
                       <span className="font-mono text-[10px] text-paper-faint">{c.label}</span>
+                      {c.mock && (
                       <span
-                        className={`stamp ${c.mock ? "text-warn" : "text-exposed"}`}
-                        title={
-                          c.mock
-                            ? "Brouillon : fausse API en mémoire (aucune requête réseau) — l'état est éphémère, perdu au redémarrage"
-                            : "Connexion officielle : API réelle de la plateforme"
-                        }
-                      >
-                        {c.mock ? "Brouillon" : "Officielle"}
+                        className="stamp text-warn"
+                        title="Brouillon : fausse API en mémoire (aucune requête réseau) — l'état est éphémère, perdu au redémarrage">
+                          Brouillon
                       </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="font-mono text-xs" title="Credentials masqués (AES-256-GCM)">

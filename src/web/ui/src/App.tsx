@@ -18,7 +18,7 @@ type AuthState =
 // « Administration » (les écrans coach ne le concernent pas ; côté
 // serveur, les routes coach lui sont refusées en 403).
 const NAV_COACH: { id: View; index: string; label: string }[] = [
-  { id: "connections", index: "01", label: "Connexions plateformes" },
+  { id: "connections", index: "01", label: "Connexions par plateforme" },
   { id: "athletes", index: "02", label: "Référentiel des athlètes" },
   { id: "privacy", index: "03", label: "Gouvernance & confidentialité" },
   { id: "security", index: "04", label: "Ma sécurité" },
