@@ -48,11 +48,7 @@ Page de gestion des comptes coachs :
 
 Page de connexion à vos plateformes :
 
-![halex plateformes](./docs/img/halex-plateform.png)
-
-Exemple d'ajout d'une connexion :
-
-![halex ajouter une plateforme](./docs/img/halex-add-plateform.png)
+![halex ajouter une plateforme](./docs/img/halex-plateform.png)
 
 Nolio :
 
