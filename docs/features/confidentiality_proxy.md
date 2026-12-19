@@ -6,8 +6,7 @@ Un connecteur est déclaratif et expose :
 * `id` / `label` — identifiant stable de source (`"nolio"`, `"trainheroic"`).
 * `authSchema` — liste des champs d'authentification (`apiKey`, `password`, `text`), utilisée pour générer le formulaire dynamique de `/connections`.
 * `fieldManifest` — catalogue des champs produits et leur classe de confidentialité (voir §2).
-* `testConnection(creds)` — vérification légère sans effet de bord lourd.
-* `listAccounts(creds)` — comptes ou athlètes visibles pour la liaison.
+* `listAccounts(creds)` — comptes ou athlètes visibles pour la liaison. C'est aussi la **passe de vérification unique** : le fait que la plateforme y réponde prouve que les credentials fonctionnent (pas de verbe « tester » séparé) ; la création de connexion et le bouton « Vérifier maintenant » l'exécutent, et elle rafraîchit le statut des comptes liés (`last_check_at` / `last_check_ok`).
 * `fetchWorkouts(creds, account, window)` — séances brutes en Zone 1 (incluant les séances planifiées dans la fenêtre demandée).
 * `fetchMetrics(creds, account, window)` — métriques brutes en Zone 1.
 * `planWorkout?(creds, account, plan)` — écriture optionnelle, accessible uniquement via `halex_plan_workout` ou `Planner` (`src/planner.ts`). Le `Planner` résout `ATH-XXX` vers les comptes liés en Zone 1, déchiffre les identifiants et ne remonte en Zone 2 que l'alias, le code opaque et un résumé sans identifiant externe ni nom réel. Un connecteur non compatible renvoie un refus explicite.
@@ -88,13 +87,12 @@ Mécaniques génériques de protection des données (compatibles avec des cadres
 
 Toutes les routes `/api/v1/*` sont scopées au `coach_id` de session ; `/api/v1/admin/*` est réservé aux administrateurs (`403` sinon).
 
-* `GET/POST /api/v1/connections` — création chiffrée et liste (secrets masqués `••••`).
-* `POST /api/v1/connections/:id/test|sync` — test ou vérification (upsert des comptes découverts, sans copie de séances/métriques). Retourne `{ ok: false, error }` (HTTP 200) en cas d'échec applicatif/réseau.
+* `GET/POST /api/v1/connections` — création chiffrée et liste (secrets masqués `••••`). La **création** déclenche la vérification d'office (passe unique) et remonte le résultat dans la réponse (`check: { ok, accounts }` ou `{ ok: false, error }`).
+* `POST /api/v1/connections/:id/sync` — la passe de vérification unique (upsert des comptes découverts + rafraîchissement du statut des comptes liés : présent dans la liste fraîche = 1, absent = 0), sans copie de séances/métriques. Retourne `{ ok: false, error }` (HTTP 200) en cas d'échec applicatif/réseau.
 * `DELETE /api/v1/connections/:id` — suppression avec cascade SQLite (modale de confirmation côté UI).
 * `GET /api/v1/links/available` — comptes découverts non rattachés à un `ATH-XXX`.
 * `GET /api/v1/connections/:id/accounts` — comptes découverts d'une connexion.
-* `POST /api/v1/accounts/:id/check` — vérifie si le compte lié est toujours présent via `listAccounts` et met à jour `last_check_at` / `last_check_ok` (les erreurs de transport n'écrasent pas l'état précédent).
 * `GET/POST /api/v1/athletes` — gestion du référentiel privé et génération de `ATH-XXX`.
-* `POST /api/v1/athletes/:id/links` — liaison d'un compte découvert à un athlète.
+* `POST /api/v1/athletes/:id/links` — liaison d'un compte découvert à un athlète (initialise le statut du compte d'office : `last_check_ok = 1`, `last_check_at` = horodatage, zéro appel réseau).
 * `GET/POST /api/v1/privacy` — lecture/mise à jour (`scope=global|athlete`). En lecture `athlete`, retourne l'état effectif de tous les champs avec `effectiveScope`. En écriture `athlete`, exige `athlete_id` (refus sinon) ; repasser un champ à `OFF` ne demande pas d'acquittement.
 * `GET /api/v1/preview` — aperçu exact du payload anonymisé produit pour le MCP.

@@ -298,26 +298,19 @@ async function buildApp(ctx: AppContext) {
     db.raw
       .prepare("INSERT INTO platform_connections (id, coach_id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(id, me.coachId, body.source, body.label, ciphertext, Date.now());
-    return { id, source: body.source, label: body.label };
-  });
-
-  app.post("/api/v1/connections/:id/test", async (req, reply) => {
-    const me = authed(req)!;
-    const { id } = req.params as { id: string };
-    const conn = db.raw
-      .prepare("SELECT source, coach_id FROM platform_connections WHERE id = ?")
-      .get(id) as { source: string; coach_id: string } | undefined;
-    if (!conn || conn.coach_id !== me.coachId) {
-      return reply.code(404).send({ error: "Connexion introuvable." });
-    }
-    const creds = loadConnectionCredentials(db, config.masterKey, id);
-    const connector = registry.get(conn.source as "nolio" | "trainheroic");
+    // Vérification AUTOMATIQUE à la création : plus de bouton « Tester » ni
+    // « Vérifier » séparés — le sync (listAccounts) prouve que les
+    // credentials fonctionnent ET découvre les comptes d'office. Le
+    // résultat remonte dans la réponse (l'UI l'affiche) ; en échec, la
+    // connexion persiste (re-vérifiable depuis l'écran Athlètes).
+    let check: { ok: true; accounts: number } | { ok: false; error: string };
     try {
-      await connector.testConnection(creds);
-      return { ok: true };
+      const result = await sync.syncConnection(id, body.credentials);
+      check = { ok: true, accounts: result.accounts };
     } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      check = { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+    return { id, source: body.source, label: body.label, check };
   });
 
   app.post("/api/v1/connections/:id/sync", async (req) => {
@@ -333,7 +326,7 @@ async function buildApp(ctx: AppContext) {
       return result;
     } catch (e) {
       // Une erreur de connecteur (réseau, auth, quota) ne doit pas devenir un
-      // 500 opaque : le message lisible remonte à l'UI (comme le /test).
+      // 500 opaque : le message lisible remonte à l'UI.
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   });
@@ -353,44 +346,6 @@ async function buildApp(ctx: AppContext) {
       .prepare("SELECT id, external_name FROM platform_accounts WHERE connection_id = ? ORDER BY external_name")
       .all(id) as { id: string; external_name: string }[];
     return rows.map((r) => ({ id: r.id, label: r.external_name }));
-  });
-
-  // Vérification d'un compte lié : « le compte fonctionne-t-il toujours ? »
-  // Zone 1 uniquement — `listAccounts` du connecteur : l'id externe doit
-  // encore être listé par la plateforme sous CES identifiants. Le résultat
-  // est tracé sur `platform_accounts` (`last_check_at` / `last_check_ok`) :
-  // c'est la pastille verte/rouge de l'UI Coach. Une ERREUR connecteur
-  // (réseau, auth, quota) ne passe PAS : le statut stocké n'est pas écrasé.
-  app.post("/api/v1/accounts/:id/check", async (req, reply) => {
-    const me = authed(req)!;
-    const { id } = req.params as { id: string };
-    const row = db.raw
-      .prepare(
-        `SELECT pa.id, pa.external_id, pa.connection_id, pc.source, pc.coach_id
-         FROM platform_accounts pa
-         JOIN platform_connections pc ON pc.id = pa.connection_id
-         WHERE pa.id = ?`,
-      )
-      .get(id) as
-      | { id: string; external_id: string; connection_id: string; source: string; coach_id: string }
-      | undefined;
-    if (!row || row.coach_id !== me.coachId) {
-      return reply.code(404).send({ error: "Compte introuvable." });
-    }
-    const creds = loadConnectionCredentials(db, config.masterKey, row.connection_id);
-    const connector = registry.get(row.source as "nolio" | "trainheroic");
-    let accounts: { externalId: string }[];
-    try {
-      accounts = await connector.listAccounts(creds);
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
-    }
-    const present = accounts.some((a) => a.externalId === row.external_id);
-    const now = Date.now();
-    db.raw
-      .prepare("UPDATE platform_accounts SET last_check_at = ?, last_check_ok = ? WHERE id = ?")
-      .run(now, present ? 1 : 0, row.id);
-    return { ok: true, present, checked_at: now };
   });
 
   // Suppression d'une connexion (cascade : comptes → liens).
@@ -532,6 +487,13 @@ async function buildApp(ctx: AppContext) {
     db.raw
       .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, ?, ?, ?)")
       .run(idLink, id, body.source, body.platform_account_id, Date.now());
+    // Statut initialisé D'OFFICE : le compte vient de la liste découverte
+    // (donc présent côté plateforme sous ces identifiants) — plus de bouton
+    // « Vérifier » par compte : la pastille naît verte, et le sync suivant
+    // (écran Athlètes) la rafraîchit (présence re-confirmée ou absence).
+    db.raw
+      .prepare("UPDATE platform_accounts SET last_check_at = ?, last_check_ok = 1 WHERE id = ?")
+      .run(Date.now(), body.platform_account_id);
     return { id: idLink, source: body.source, platform_account_id: body.platform_account_id };
   });
 

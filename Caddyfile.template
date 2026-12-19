@@ -15,9 +15,10 @@
 # Prérequis (modem) : redirections 80 + 443 vers l'hôte (la 3400 n'est
 # plus nécessaire : Caddy EST l'entrée publique).
 #
-# Fichier SOURCE (le domaine n'est PAS commité) : la valeur vient de
+# Fichier TEMPLATE (le domaine n'est PAS commité) : la valeur vient de
 # `HALEX_DEPLOY_HOST` dans `.env.prod` (gitignored) — `scripts/package-prod.mjs`
-# génère le `Caddyfile` (racine + package) en remplaçant `{{HALEX_DEPLOY_HOST}}`.
+# génère le `Caddyfile` (dans le package de prod) en remplaçant
+# `{{HALEX_DEPLOY_HOST}}`.
 {{HALEX_DEPLOY_HOST}} {
 	# /halex (sans slash final) -> /halex/ : les assets du bundle sont
 	# RELATIFS (./assets/...) — la résolution du navigateur exige une URL

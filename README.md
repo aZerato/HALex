@@ -54,6 +54,14 @@ Exemple d'ajout d'une connexion :
 
 ![halex ajouter une plateforme](./docs/img/halex-add-plateform.png)
 
+Nolio :
+
+![halex ajouter une plateforme](./docs/img/halex-add-plateform-nolio.png)
+
+TrainHeroic :
+
+![halex ajouter une plateforme](./docs/img/halex-add-plateform-th.png)
+
 Liste des athlètes récupérés par plateforme :
 
 ![halex comptes de vos athlètes par plateforme](./docs/img/halex-athlete-accounts.png)

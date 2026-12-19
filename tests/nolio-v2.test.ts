@@ -143,9 +143,9 @@ const hostRoot = () => `http://127.0.0.1:${port}`;
 const fullPrefix = () => `http://127.0.0.1:${port}/api/v2/`;
 
 describe("connecteur Nolio — API v2 (émulation locale)", () => {
-  it("testConnection : base_url racine d'hôte OU préfixe complet — même route /api/v2/me/", async () => {
-    await connector.testConnection(creds(hostRoot()));
-    await connector.testConnection(creds(fullPrefix()));
+  it("listAccounts : base_url racine d'hôte OU préfixe complet — même route /api/v2/me/", async () => {
+    await connector.listAccounts(creds(hostRoot()));
+    await connector.listAccounts(creds(fullPrefix()));
     const meCalls = requests.filter((r) => r.path === "/api/v2/me/");
     expect(meCalls.length).toBe(2);
     for (const r of meCalls) expect(r.auth).toBe(`Bearer ${TOKEN}`);
@@ -259,9 +259,13 @@ describe("connecteur Nolio — API v2 (émulation locale)", () => {
   });
 
   it("enveloppe d'erreur : code reformulé, jamais le secret", async () => {
+    // `fetchWorkouts` (et non `listAccounts`, qui reformule l'échec de `/me/`
+    // en message générique) : l'erreur de `nolioFetch` remonte telle quelle.
     const bad = { api_key: "nolio_sk_bad_token", base_url: hostRoot() };
-    await expect(connector.testConnection(bad)).rejects.toThrow(/permission_denied/);
-    await expect(connector.testConnection(bad)).rejects.toThrow(/Abonnement actif/);
+    const window = { startDate: "2026-11-01", endDate: "2026-12-01" };
+    const account = { externalId: "self", externalName: "" };
+    await expect(connector.fetchWorkouts(bad, account, window)).rejects.toThrow(/permission_denied/);
+    await expect(connector.fetchWorkouts(bad, account, window)).rejects.toThrow(/Abonnement actif/);
     const last = requests.at(-1);
     expect(last?.auth).toBe("Bearer nolio_sk_bad_token");
   });

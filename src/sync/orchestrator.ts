@@ -36,6 +36,14 @@ export class SyncOrchestrator {
    * répond) et les comptes découverts sont upsertés. `creds` : identifiants
    * en clair, uniquement en mémoire (jamais persistés en clair — le
    * ciphertext est le seul support de repos).
+   *
+   * UN SEUL PASSE `listAccounts` COUVRE TOUT (pas de verbe « tester » ni
+   * « check par compte » séparés) :
+   *  - les credentials sont valides (la plateforme répond au `listAccounts`) ;
+   *  - les comptes découverts sont upsertés ;
+   *  - le statut des comptes LIÉS est rafraîchi sur le MÊME passage
+   *    (`last_check_at` / `last_check_ok`) : présent dans la liste fraîche = 1,
+   *    absent = 0 — c'est la pastille verte/rouge de l'UI Coach.
    */
   async syncConnection(
     connectionId: string,
@@ -63,14 +71,31 @@ export class SyncOrchestrator {
       throw e;
     }
 
+    const now = Date.now();
+    // Statut des comptes liés : présence dans la liste fraîche (MÊME passage).
+    const present = new Set(accounts.map((a) => a.externalId));
+    const linked = this.db.raw
+      .prepare(
+        `SELECT pa.id, pa.external_id
+         FROM platform_accounts pa
+         JOIN athlete_links l ON l.platform_account_id = pa.id
+         WHERE pa.connection_id = ?`,
+      )
+      .all(conn.id) as { id: string; external_id: string }[];
+    for (const row of linked) {
+      this.db.raw
+        .prepare("UPDATE platform_accounts SET last_check_at = ?, last_check_ok = ? WHERE id = ?")
+        .run(now, present.has(row.external_id) ? 1 : 0, row.id);
+    }
+
     this.db.raw
       .prepare("UPDATE platform_connections SET last_sync_at = ?, last_sync_error = NULL WHERE id = ?")
-      .run(Date.now(), conn.id);
+      .run(now, conn.id);
     return {
       connectionId: conn.id,
       source: conn.source,
       accounts: accounts.length,
-      syncedAt: Date.now(),
+      syncedAt: now,
     };
   }
 

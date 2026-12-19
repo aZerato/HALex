@@ -50,16 +50,13 @@ function suggestAlias(name: string): string {
 
 /**
  * Pastille de vérification d'un compte lié (« le compte fonctionne-t-il
- * toujours ? ») + bouton « Vérifier ». La vérification demande à la
- * plateforme (Zone 1, `listAccounts`) si l'id externe lié est encore listé
- * sous CES identifiants de connexion. États : verte « Compte OK » /
- * rouge « Compte absent » / grise « Non vérifié ». Erreur connecteur
- * (réseau, auth, quota) → message en ligne ; le statut stocké n'est PAS
- * écrasé (l'échec de transport n'est pas un « compte absent »).
+ * toujours ? »). Le statut est initialisé D'OFFICE à la liaison (le compte
+ * vient de la liste découverte, donc présent : zéro appel réseau) et
+ * rafraîchi à chaque « Vérifier maintenant » (la passe unique = le sync :
+ * présent dans la liste fraîche = 1, absent = 0).
+ * États : verte « Compte OK » / rouge « Compte absent » / grise « Non vérifié ».
  */
-function AccountCheck({ acc, onDone }: { acc: LinkedAccount; onDone: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
+function AccountCheck({ acc }: { acc: LinkedAccount }) {
   const state = acc.last_check_ok === 1 ? "ok" : acc.last_check_ok === 0 ? "absent" : "none";
   const dot = state === "ok" ? "bg-exposed" : state === "absent" ? "bg-signal" : "bg-ink-600";
   const label = state === "ok" ? "Compte OK" : state === "absent" ? "Compte absent" : "Non vérifié";
@@ -67,37 +64,11 @@ function AccountCheck({ acc, onDone }: { acc: LinkedAccount; onDone: () => void 
   const title = acc.last_check_at
     ? "Dernière vérification : " + new Date(acc.last_check_at).toLocaleString("fr-CA")
     : "Jamais vérifié";
-  async function run() {
-    setBusy(true);
-    setErr("");
-    try {
-      const r = await api.post<{ ok: boolean; present: boolean; error?: string }>(
-        `/api/v1/accounts/${acc.id}/check`,
-        {},
-      );
-      if (r.ok === false) throw new Error(r.error ?? "Vérification impossible.");
-      await onDone();
-    } catch (e) {
-      setErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
-    <div className="flex items-center gap-2">
-      {err !== "" && <span className="font-mono text-[10px] text-signal">{err}</span>}
-      <span title={title} className={"font-mono text-[10px] tracking-[0.15em] uppercase " + color}>
-        <span className={"inline-block h-2 w-2 rounded-full mr-1 align-middle " + dot} aria-hidden="true" />
-        {label}
-      </span>
-      <button
-        onClick={() => void run()}
-        disabled={busy}
-        className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors disabled:opacity-40"
-      >
-        {busy ? "Vérif…" : "Vérifier"}
-      </button>
-    </div>
+    <span title={title} className={"font-mono text-[10px] tracking-[0.15em] uppercase " + color}>
+      <span className={"inline-block h-2 w-2 rounded-full mr-1 align-middle " + dot} aria-hidden="true" />
+      {label}
+    </span>
   );
 }
 
@@ -213,9 +184,10 @@ export function Athletes() {
   }
 
   /**
-   * Vérification des plateformes depuis CETTE page (et non seulement depuis
-   * Connexions) : c'est ici qu'on découvre les comptes à rattacher.
-   * Vérifie toutes les connexions (aucune donnée copiée), puis rafraîchit les comptes non liés.
+   * LE SEUL verbe de vérification (plus de bouton « Tester » ni « Vérifier »
+   * par compte) : la passe unique par connexion = credentials + découverte +
+   * rafraîchissement du statut des comptes liés (présence dans la liste
+   * fraîche). C'est ici qu'on découvre les comptes à rattacher.
    */
   async function syncAll() {
     setSyncBusy(true);
@@ -388,7 +360,7 @@ export function Athletes() {
                                 <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
                                   {s.source}
                                 </span>
-                                {acc && <AccountCheck acc={acc} onDone={() => void refresh()} />}
+                                {acc && <AccountCheck acc={acc} />}
                               </div>
                               <p className="font-mono text-sm text-paper mt-1">{acc?.name ?? "Compte"}</p>
                             </div>
