@@ -109,7 +109,7 @@ halex/
 │   └── web/ui/                       # Interface Coach (React + Vite + Tailwind)
 ├── tests/                            # Tests unitaires et intégration (vault, filter, scrub, auth, mock, nolio-v2)
 ├── e2e-e2e.ts                        # Tests E2E (multi-coach, isolation, MCP, bootstrap, auth)
-├── Dockerfile / docker-compose.yml / Caddyfile
+├── Dockerfile / docker-compose.yml / Caddyfile.template
 ├── .env.example
 ├── package.json
 └── tsconfig.json

@@ -4,7 +4,9 @@
  *
  * - Lit `HALEX_DEPLOY_HOST` dans `.env.prod` (le SEUL endroit où le domaine
  *   vit — jamais commité) ;
- * - génère le `Caddyfile` depuis `Caddyfile.template` (racine + package) ;
+ * - génère le `Caddyfile` depuis `Caddyfile.template` et le publie dans le
+ *   package (PAS de `Caddyfile` à la racine du repo — seul le template vit
+ *   là) ;
  * - assemble `dist/halex-prod/` : source + Dockerfile + compose + Caddyfile
  *   + README — PAS de `.env`, PAS de volume : ceux de l'hôte de déploiement
  *   restent tels quels (`HALEX_MASTER_KEY` inchangée — elle déchiffre les
@@ -92,10 +94,7 @@ function main() {
   }
   const caddyfile = readFileSync(templatePath, "utf8").replaceAll("{{HALEX_DEPLOY_HOST}}", host);
 
-  // 1. `Caddyfile` de la racine (pour un `docker compose` direct depuis le repo).
-  writeFileSync(path.join(ROOT, "Caddyfile"), caddyfile);
-
-  // 2. Package : `dist/halex-prod/` (purgé, reconstruit à chaque run).
+  // Package : `dist/halex-prod/` (purgé, reconstruit à chaque run).
   const outDir = path.join(ROOT, "dist", "halex-prod");
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
@@ -149,7 +148,7 @@ function main() {
 
   console.log("Package de déploiement prêt :");
   console.log(`  domaine (depuis .env.prod) : ${host}`);
-  console.log(`  Caddyfile : généré (racine + ${path.join("dist", "halex-prod")})`);
+  console.log(`  Caddyfile : généré (${path.join("dist", "halex-prod")})`);
   console.log(`  contenu : ${srcFiles} fichiers src/ + ${scriptsFiles} fichiers scripts/ + ${topFiles.length} fichiers racine + Caddyfile + INSTALL.txt`);
   console.log(`  PAS de : .env, .env.prod, volume, node_modules`);
   console.log("");

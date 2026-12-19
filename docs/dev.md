@@ -55,7 +55,7 @@ npm run package:prod
 ```
 
 * Valide `HALEX_DEPLOY_HOST` dans `.env.prod`.
-* Génère le `Caddyfile` (à la racine et dans le package).
+* Génère le `Caddyfile` (à partir du template `Caddyfile.template`).
 * Assemble `dist/halex-prod/` : sources, `Dockerfile`, `docker-compose.yml`, `Caddyfile` et `INSTALL.txt` (sans `.env`, volume ni `node_modules`).
 
 ## Déploiement (Docker + Caddy)
