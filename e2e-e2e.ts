@@ -298,6 +298,26 @@ let garminConnId = "";
   ok(!availU2.some((a) => a.id === targetAcc.id), "relier : le compte est de nouveau lié (plus dans la liste « non liés »)");
 }
 
+// 3i. GARMIN : délier → libellé neutre (« n'est plus à personne ») ; relier → libellé du propriétaire courant.
+{
+  const rowsG = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const accsG = JSON.parse(rowsG.find((a) => a.opaque_code === "ATH-002")!.linked_accounts) as { source: string; link_id: string }[];
+  const g = accsG.find((a) => a.source === "garmin")!;
+  const rG = await api.del(`/api/v1/athletes/${ath2.id}/links/${g.link_id}`, coachACookie);
+  ok(rG.status === 200, "garmin délier : la liaison ATH-002 ↔ compte garmin est retirée (200)");
+  const connsG = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; label: string }[];
+  ok(connsG.find((c) => c.id === garminConnId)!.label === "Garmin — clé API", "garmin délier : libellé NEUTRE (le compte n'est plus à personne)");
+  const availG = (await api.get("/api/v1/links/available", coachACookie)).body as { source: string; connection_id: string }[];
+  ok(availG.some((a) => a.source === "garmin" && a.connection_id === garminConnId), "garmin délier : l'orphelin est dans « non liés » (avec connection_id, purgable)");
+  // Re-liage : le libellé suit le PROPRIÉTAIRE COURANT (ATH-002 = « Buse »).
+  const gAcc = (await api.get(`/api/v1/connections/${garminConnId}/accounts`, coachACookie)).body as { id: string }[];
+  await api.post(`/api/v1/athletes/${ath2.id}/links`, { source: "garmin", platform_account_id: gAcc[0]!.id }, coachACookie);
+  const connsG2 = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; label: string }[];
+  ok(connsG2.find((c) => c.id === garminConnId)!.label === "Garmin — Buse", "garmin relier : libellé = alias de la fiche courante");
+  const availG2 = (await api.get("/api/v1/links/available", coachACookie)).body as { connection_id: string }[];
+  ok(!availG2.some((a) => a.connection_id === garminConnId), "garmin relier : l'orphelin n'est plus dans « non liés »");
+}
+
 // 4. MCP HTTP — Bearer = CLÉ DU COACH A (l'identité du coach).
 {
   const transport = mcpTransport(base, keyA);

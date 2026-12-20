@@ -2,7 +2,13 @@ import { useEffect, useState } from "react";
 import { api, type AthleteRow, type ConnectionRow, type ConnectorInfo } from "../api.js";
 import { Btn, Field, Modal, Panel, Section, inputClass } from "../ui.js";
 
-type AvailableAccount = { id: string; external_name: string; source: string; connection_label: string };
+type AvailableAccount = {
+  id: string;
+  external_name: string;
+  source: string;
+  connection_id: string;
+  connection_label: string;
+};
 /**
  * Compte plateforme lié à l'athlète (nom du compte + statut de vérification :
  * `last_check_ok` — 1 = « le compte fonctionne toujours » (present),
@@ -115,6 +121,8 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   const [confirmDelete, setConfirmDelete] = useState<AthleteRow | null>(null);
   // délier un compte d'une fiche (local : la source sort du pare-feu pour cet athlète)
   const [confirmUnlink, setConfirmUnlink] = useState<{ athlete: AthleteRow; acc: LinkedAccount } | null>(null);
+  // supprimer DÉFINITIVEMENT une clé Garmin orphelinée (clé chiffrée + compte)
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<AvailableAccount | null>(null);
 
   async function refresh() {
     const [rows, avail, cat] = await Promise.all([
@@ -269,6 +277,26 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   }
 
   /**
+   * Supprimer DÉFINITIVEMENT une clé Garmin (orphan — plus à personne) :
+   * purge la clé chiffrée + son compte (cascade sur les liens) — local
+   * HALex uniquement, aucune écriture plateforme. Une clé Garmin périt
+   * (révocable) : pour re-suivre cette personne, il faudra ressaisir une
+   * clé sur la fiche.
+   */
+  async function doDeleteKey() {
+    if (!confirmDeleteKey) return;
+    const connId = confirmDeleteKey.connection_id;
+    setConfirmDeleteKey(null);
+    setError("");
+    try {
+      await api.del(`/api/v1/connections/${connId}`);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  /**
    * Ouvre la modale « Clé Garmin » de la fiche : 1 clé = 1 compte (le propre
    * de la clé, lecture seule, révocable par l'athlète). En brouillon, le
    * formulaire est pré-rempli `mock://garmin` (fausse API en mémoire).
@@ -371,9 +399,20 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                         {isPending ? (
                           <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">liaison…</span>
                         ) : (
-                          <Btn kind="ghost" onClick={() => void openLinking(acc)}>
-                            Lier…
-                          </Btn>
+                          <div className="flex items-center gap-3">
+                            {acc.source === "garmin" && (
+                              <button
+                                onClick={() => setConfirmDeleteKey(acc)}
+                                title="Supprimer cette clé Garmin (la clé chiffrée et son compte sont purgés de HALex — aucune écriture plateforme)"
+                                className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                              >
+                                Supprimer
+                              </button>
+                            )}
+                            <Btn kind="ghost" onClick={() => void openLinking(acc)}>
+                              Lier…
+                            </Btn>
+                          </div>
                         )}
                       </li>
                     );
@@ -587,6 +626,28 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
             </Btn>
             <Btn kind="danger" onClick={() => void doUnlink()}>
               Délier le compte
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale de confirmation : supprimer DÉFINITIVEMENT une clé Garmin (orphelinée) */}
+      {confirmDeleteKey && (
+        <Modal title="Supprimer la clé Garmin" onClose={() => setConfirmDeleteKey(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-3">
+            Supprimer la clé <span className="text-paper">{confirmDeleteKey.connection_label}</span> ?
+          </p>
+          <p className="text-signal font-mono text-xs leading-relaxed mb-5">
+            La clé (chiffrée) et son compte sont purgés de HALex — aucune écriture plateforme.
+            Une clé Garmin est <span className="text-paper">périmable</span> et révocable : pour re-suivre
+            cette personne, il faudra ressaisir une clé sur sa fiche.
+          </p>
+          <div className="flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setConfirmDeleteKey(null)}>
+              Annuler
+            </Btn>
+            <Btn kind="danger" onClick={() => void doDeleteKey()}>
+              Supprimer la clé
             </Btn>
           </div>
         </Modal>
