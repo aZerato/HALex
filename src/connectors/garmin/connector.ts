@@ -213,24 +213,29 @@ function str(v: unknown): string | undefined {
  */
 interface ActivityRow {
   activityId?: number;
-  name?: string;
-  activityType?: string;
-  startLocal?: string;
+  activityName?: string;
+  activityType?: { typeKey?: string; typeId?: number; parentTypeId?: number };
+  startTimeLocal?: string;
   distance?: number; // mètres
   duration?: number; // secondes
   elevationGain?: number; // mètres
 }
 
 function toRawWorkout(a: ActivityRow): RawWorkout {
-  const date = (str(a.startLocal) ?? "").slice(0, 10);
+  // Le DTO réel porte `startTimeLocal` (string « YYYY-MM-DD HH:MM:SS », temps
+  // local encodé comme s'il était UTC) et `activityType` = OBJET `{ typeKey }`
+  // (pas une chaîne). `startLocal` n'existe que comme nom de *paramètre* de
+  // tri (le défaut Garmin) — pas comme champ de réponse.
+  const date = (str(a.startTimeLocal) ?? "").slice(0, 10);
   const distanceKm = a.distance != null ? Math.round(a.distance / 100) / 10 : null;
   const durationMin = a.duration != null ? Math.round(a.duration / 60) : null;
+  const typeKey = str(a.activityType?.typeKey);
   return {
     externalWorkoutId: a.activityId != null ? String(a.activityId) : `garmin-${date}`,
     date,
-    title: str(a.name) ?? str(a.activityType) ?? "Activité",
+    title: str(a.activityName) ?? typeKey ?? "Activité",
     summary: {
-      type: str(a.activityType) ?? "unknown",
+      type: typeKey ?? "unknown",
       distance_km: distanceKm,
       duration_min: durationMin,
       elevation_gain_m: num(a.elevationGain),
@@ -407,10 +412,12 @@ export const garminConnector: PlatformConnector = {
     const base = effectiveBase(creds);
     const token = await getToken(base, creds.api_key);
     const rows = await searchActivities(base, token, window.startDate, window.endDate);
-    // Défense : filtre côté client si l'API ignore les bornes.
+    // Défense : filtre côté client si l'API ignore les bornes. Le champ est
+    // `startTimeLocal` (voir `toRawWorkout`) — un `startLocal` fantôme
+    // renverrait des dates vides et filtrerait TOUT (aucune séance remontée).
     return rows
       .filter((a) => {
-        const d = (str(a.startLocal) ?? "").slice(0, 10);
+        const d = (str(a.startTimeLocal) ?? "").slice(0, 10);
         return d >= window.startDate && d <= window.endDate;
       })
       .map(toRawWorkout);

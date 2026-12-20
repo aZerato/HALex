@@ -31,12 +31,18 @@ const JWT = "eyJhbGciOi0ganN0LXRlc3QifQ.cign.ature";
 const MIN = "2026-11-01";
 const MAX = "2026-12-01";
 
+// Champs CONFORMES au DTO réel de la Personal API (vérifié) :
+//  - `activityName` (pas `name`) ;
+//  - `startTimeLocal` (pas `startLocal`) — string « YYYY-MM-DD HH:MM:SS »
+//    (temps local encodé comme s'il était UTC) ;
+//  - `activityType` = OBJET `{ typeKey, typeId }` (pas une chaîne).
+// `startLocal` n'est qu'un nom de *paramètre* de tri (le défaut Garmin).
 const ACTIVITIES = [
   {
     activityId: 9001,
-    name: "Sortie 10 km",
-    activityType: "running",
-    startLocal: "2026-11-20T06:45:00",
+    activityName: "Sortie 10 km",
+    activityType: { typeKey: "running", typeId: 1 },
+    startTimeLocal: "2026-11-20 06:45:00",
     distance: 10000, // mètres
     duration: 3300, // secondes
     elevationGain: 120, // mètres
@@ -46,9 +52,9 @@ const ACTIVITIES = [
   },
   {
     activityId: 9002,
-    name: "Fond 18 km",
-    activityType: "running",
-    startLocal: "2026-11-28T07:10:00",
+    activityName: "Fond 18 km",
+    activityType: { typeKey: "running", typeId: 1 },
+    startTimeLocal: "2026-11-28 07:10:00",
     distance: 18000,
     duration: 7200,
     elevationGain: 210,
