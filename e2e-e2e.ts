@@ -234,7 +234,7 @@ let thConnId = "";
   ok(linked3.some((s) => s.source === "nolio") && linked3.some((s) => s.source === "trainheroic"), "fiche ATH-001 liée sur nolio ET trainheroic (rattachement multi-sources)");
 }
 
-// 3g. Connexion GARMIN (mock) — 1 clé = 1 compte (le propre de la clé), lié à ATH-002.
+// 3g. Connexion GARMIN (mock) — 1 clé = 1 compte, lié à ATH-002.
 let garminConnId = "";
 {
   const gConn = (await api.post("/api/v1/connections", {

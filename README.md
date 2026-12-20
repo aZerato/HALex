@@ -81,6 +81,12 @@ On associe ensuite son compte TrainHeroic à ce même alias :
 
 ![halex lier un compte TrainHeroic à ce même alias](./docs/img/halex-th-alias-athlete-account.png)
 
+Garmin :
+
+![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin.png)
+
+![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin-2.png)
+
 Enfin, vous retrouvez la liste complète de vos athlètes / alias :
 
 ![halex liste de vos alias avec les athlètes associés](./docs/img/halex-alias-athlete-accounts.png)

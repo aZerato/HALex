@@ -47,7 +47,7 @@ Ajouter une source consiste à créer `src/connectors/<source>/connector.ts` et 
 ### 1quater. Garmin — Personal API (réelle, **lecture seule**)
 
 **Deux modes d'authentification, UNE source (`garmin`) :**
-* **Mode « suivi » (implémenté) — CLÉ API par athlète.** Chaque athlète client fournit SA clé API Garmin Personal (partage de suivi) ; HALex ne stocke JAMAIS le e-mail/mot de passe Garmin, uniquement la clé (révocable), chiffrée au repos par le vault. **1 clé = 1 compte** : pas d'énumération de comptes (contrairement à Nolio) — le compte unique est le PROPRE de la clé, lié par le coach à un `ATH-XXX` (création en une étape **sur la fiche de l'athlète** — voir `docs/features/coach_ui.md` ; la carte de l'écran Connexions n'est qu'un rappel + raccourci).
+* **Mode « suivi » (implémenté) — CLÉ API par athlète.** Chaque athlète client fournit SA clé API Garmin Personal (partage de suivi) ; HALex ne stocke JAMAIS le e-mail/mot de passe Garmin, uniquement la clé (révocable), chiffrée au repos par le vault. **1 clé = 1 compte** : pas d'énumération de comptes (contrairement à Nolio) — le compte unique = une clé, lié par le coach à un `ATH-XXX` (création en une étape **sur la fiche de l'athlète** — voir `docs/features/coach_ui.md` ; la carte de l'écran Connexions n'est qu'un rappel + raccourci).
 * **Mode « compte personnel » (dimensionné, DÉFERRÉ) — identifiants du coach.** Lecture + écriture sur le compte du coach lui-même (jamais sur un athlète). Non implémenté : l'API Personal est 100 % GET, et le chemin d'écriture (compte personnel) s'appuierait sur le SSO mobile Garmin (non documenté, fragile — Cloudflare) + DI OAuth + MFA + auto-refresh. Voir `docs/features/garmin.md` pour le dimensionnement.
 
 **Contrat d'auth (vérifié) :**

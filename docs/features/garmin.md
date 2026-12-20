@@ -58,4 +58,4 @@ Garmin est la 3ᵉ source de HALex : le coach lit les **activités** (sports GPS
 
 ## 4. Mode brouillon
 
-`HALEX_MOCK_GARMIN=true` : fausse API en mémoire (zéro réseau), **1 compte `self`** dérivé de la clé (le propre de la clé — pas d'état mock partagé entre plusieurs clés). Fixtures déterministes : activités GPS course/cyclisme (distance/durée/dénivelé, **sans coordonnées**) + métriques quotidiennes clés sur les clés du manifeste. Hors mode brouillon, `mock://` est refusé (`400`).
+`HALEX_MOCK_GARMIN=true` : fausse API en mémoire (zéro réseau), **1 compte `self`** dérivé de la clé (pas d'état mock partagé entre plusieurs clés). Fixtures déterministes : activités GPS course/cyclisme (distance/durée/dénivelé, **sans coordonnées**) + métriques quotidiennes clés sur les clés du manifeste. Hors mode brouillon, `mock://` est refusé (`400`).
