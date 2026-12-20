@@ -18,8 +18,11 @@ const CATEGORIES: { id: Category; label: string }[] = [
  * surcharge par athlète ; masquage par défaut ; modale
  * d'avertissement obligatoire ; prévisualisation live « Ce que voit l'IA ».
  */
-export function Privacy() {
-  const [scope, setScope] = useState<"global" | "athlete">("global");
+export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null }) {
+  // Posée par le raccourci « Confidentialité » d'une fiche athlète :
+  // l'écran démarre sur l'onglet « Surcharge par athlète » pour cette
+  // fiche. À l'absence (navigation par la barre) : comportement par défaut.
+  const [scope, setScope] = useState<"global" | "athlete">(initialAthleteId ? "athlete" : "global");
   const [athletes, setAthletes] = useState<AthleteRow[]>([]);
   const [athleteId, setAthleteId] = useState("");
   const [states, setStates] = useState<FieldState[]>([]);
@@ -49,8 +52,12 @@ export function Privacy() {
         setAthletes(rows);
         setSources(cons);
         setConnections(conns);
+        // Fiche imposée par le raccourci (raccrochée si la liste a changé) :
+        // on démarre sur la surcharge de cette fiche ; sinon la 1ʳᵉ fiche.
         const first = rows[0];
-        if (first) setAthleteId(first.id);
+        const wanted = initialAthleteId ? rows.find((r) => r.id === initialAthleteId) : undefined;
+        if (wanted) setAthleteId(wanted.id);
+        else if (first) setAthleteId(first.id);
       })
       .catch((e) => setError((e as Error).message));
   }, []);

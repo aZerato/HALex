@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Db } from "../db/client.js";
 import { decryptCredentials } from "../crypto/vault.js";
 import { registry } from "../connectors/registry.js";
-import type { PlatformConnector } from "../connectors/contract.js";
+import type { PlatformConnector, SourceId } from "../connectors/contract.js";
 
 /**
  * Vérification de connexion (COMPTES) — lecture LIVE, sans copie locale.
@@ -53,7 +53,7 @@ export class SyncOrchestrator {
       .prepare("SELECT id, source FROM platform_connections WHERE id = ?")
       .get(connectionId) as { id: string; source: string } | undefined;
     if (!conn) throw new Error("Connexion introuvable.");
-    const connector: PlatformConnector = registry.get(conn.source as "nolio" | "trainheroic");
+    const connector: PlatformConnector = registry.get(conn.source as SourceId);
 
     // Comptes (upsert par external_id) — la « vérification » est la liste
     // des comptes que les identifiants donnent droit à voir.

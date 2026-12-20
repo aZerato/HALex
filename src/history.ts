@@ -1,6 +1,6 @@
 import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
-import type { HistoryQuery } from "./connectors/contract.js";
+import type { HistoryQuery, SourceId } from "./connectors/contract.js";
 import { loadConnectionCredentials } from "./sync/orchestrator.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { scrubRawResponse } from "./privacy/scrub.js";
@@ -97,7 +97,7 @@ export class HistoryReader {
    * `source` doit être une source qui implémente `history` (TrainHeroic).
    */
   async read(opaqueCode: string, source: string, query: HistoryQuery): Promise<HistoryOutcome> {
-    const connector = registry.get(source as "nolio" | "trainheroic");
+    const connector = registry.get(source as SourceId);
     if (!connector.history) {
       return {
         athleteId: opaqueCode,

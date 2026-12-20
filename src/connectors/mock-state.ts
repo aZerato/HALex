@@ -19,7 +19,7 @@ import { mockMetrics, mockWorkouts } from "./mock.js";
  * mêmes données — indispensable aux tests et au démo local.
  */
 
-export type MockProfile = "endurance" | "strength";
+export type MockProfile = "endurance" | "strength" | "garmin";
 
 export interface MockAccount {
   externalId: string;

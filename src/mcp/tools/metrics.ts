@@ -18,7 +18,7 @@ export function registerMetricTools(server: McpServer, filter: PrivacyFilter): v
         "Ne retourne que les champs autorisés par la politique de confidentialité.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
-        source: z.string().default("all").describe("nolio | trainheroic | all (défaut all)"),
+        source: z.string().default("all").describe("nolio | trainheroic | garmin | all (défaut all)"),
         days: z.number().int().min(1).max(90).default(14).describe("Fenêtre glissante en jours (1-90)"),
       },
     },

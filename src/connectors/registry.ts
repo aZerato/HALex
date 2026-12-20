@@ -1,4 +1,5 @@
 import type { PlatformConnector, SourceId } from "./contract.js";
+import { garminConnector } from "./garmin/connector.js";
 import { nolioConnector } from "./nolio/connector.js";
 import { trainHeroicConnector } from "./trainheroic/connector.js";
 
@@ -9,6 +10,7 @@ import { trainHeroicConnector } from "./trainheroic/connector.js";
  */
 class ConnectorRegistry {
   private readonly connectors = new Map<SourceId, PlatformConnector>([
+    ["garmin", garminConnector],
     ["nolio", nolioConnector],
     ["trainheroic", trainHeroicConnector],
   ]);

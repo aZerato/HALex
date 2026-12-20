@@ -1,6 +1,6 @@
 import type { Db } from "../db/client.js";
 import { registry } from "../connectors/registry.js";
-import type { RawMetric, RawWorkout } from "../connectors/contract.js";
+import type { RawMetric, RawWorkout, SourceId } from "../connectors/contract.js";
 import { loadConnectionCredentials } from "../sync/orchestrator.js";
 import { PolicyService } from "./policy-service.js";
 
@@ -181,7 +181,7 @@ export class PrivacyFilter {
     const workouts: SafeWorkout[] = [];
     for (const src of sources) {
       const accounts = this.linkedAccounts(athlete.id, src);
-      const connector = registry.get(src as "nolio" | "trainheroic");
+      const connector = registry.get(src as SourceId);
       for (const acc of accounts) {
         // Lecture LIVE (Zone 1) : la donnée BRUTE vient de la plateforme.
         let rows: RawWorkout[];
@@ -247,7 +247,7 @@ export class PrivacyFilter {
     const metrics: SafeMetric[] = [];
     for (const src of sources) {
       const accounts = this.linkedAccounts(athlete.id, src);
-      const connector = registry.get(src as "nolio" | "trainheroic");
+      const connector = registry.get(src as SourceId);
       for (const acc of accounts) {
         let rows: RawMetric[];
         try {

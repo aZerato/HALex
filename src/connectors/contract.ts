@@ -17,7 +17,7 @@ export type FieldClassification =
   | "sensitive_hidden_by_default"
   | "standard";
 
-export type SourceId = "nolio" | "trainheroic";
+export type SourceId = "nolio" | "trainheroic" | "garmin";
 
 export interface FieldManifestEntry {
   /** Clé canonique du champ, ex. `metrics.hrv_rmssd`. */

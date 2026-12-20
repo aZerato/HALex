@@ -32,6 +32,11 @@ export default function App() {
   const [view, setView] = useState<View>("connections");
   const [mockInstance, setMockInstance] = useState(false);
   const [auth, setAuth] = useState<AuthState>({ status: "checking" });
+  // Fiche ciblée pour l'écran Gouvernance & confidentialité : posée par le
+  // raccourci « Confidentialité » d'une fiche athlète (onglet
+  // « Surcharge par athlète » pré-sélectionné) ; nulle = navigation
+  // classique (comportement par défaut de l'écran).
+  const [privacyTarget, setPrivacyTarget] = useState<string | null>(null);
 
   // Porte d'auth : l'AUTORITÉ est le serveur (il y a toujours au moins un
   // admin : l'auth est TOUJOURS active). Le profil de session (role admin,
@@ -128,7 +133,13 @@ export default function App() {
           {nav.map((n) => (
             <button
               key={n.id}
-              onClick={() => setView(n.id)}
+              onClick={() => {
+                // Une entrée « Gouvernance » par la barre de navigation
+                // repart du comportement par défaut de l'écran (pas de
+                // fiche imposée — la fiche ciblée vient du raccourci).
+                if (n.id === "privacy") setPrivacyTarget(null);
+                setView(n.id);
+              }}
               className={
                 "flex items-baseline gap-3 px-5 py-3 border-b-2 transition-colors whitespace-nowrap " +
                 (effectiveView === n.id
@@ -160,9 +171,16 @@ export default function App() {
       )}
 
       <main className="flex-1">
-        {effectiveView === "connections" && <Connections />}
-        {effectiveView === "athletes" && <Athletes />}
-        {effectiveView === "privacy" && <Privacy />}
+        {effectiveView === "connections" && <Connections onGoToAthletes={() => setView("athletes")} />}
+        {effectiveView === "athletes" && (
+          <Athletes
+            onOpenPrivacy={(athleteId) => {
+              setPrivacyTarget(athleteId);
+              setView("privacy");
+            }}
+          />
+        )}
+        {effectiveView === "privacy" && <Privacy initialAthleteId={privacyTarget} />}
         {effectiveView === "security" && <Security me={me} />}
         {effectiveView === "admin" && me.isAdmin && <Admin />}
       </main>

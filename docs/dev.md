@@ -11,11 +11,11 @@ npm start                  # UI Coach + API sur 127.0.0.1:3400
 ```
 
 * `npm run dev` — mode watch.
-* `npm run typecheck` / `npm test` (unitaires) / `npm run e2e` / `npm run build` — suite attendue : 0 erreur TypeScript, 69/69 tests unitaires, 0 échec E2E, build OK.
+* `npm run typecheck` / `npm test` (unitaires) / `npm run e2e` / `npm run build` — suite attendue : 0 erreur TypeScript, 75/75 tests unitaires, 0 échec E2E, build OK.
 
 ### Mode brouillon (sans comptes réels)
 
-`HALEX_MOCK_NOLIO=true` et `HALEX_MOCK_TRAINHEROIC=true` (clés indépendantes par source) activent une fausse API en mémoire (aucun appel réseau). Les écritures d'agent y sont appliquées de façon éphémère et mutable, et l'application (ainsi que le MCP) s'appuie sur la base dédiée `HALEX_MOCK_DB_PATH` sans jamais toucher aux données réelles. `npm run mock:reset` réinitialise l'instance brouillon.
+`HALEX_MOCK_NOLIO`, `HALEX_MOCK_TRAINHEROIC` et `HALEX_MOCK_GARMIN` (`true`, clés indépendantes par source) activent une fausse API en mémoire (aucun appel réseau). Les écritures d'agent y sont appliquées de façon éphémère et mutable, et l'application (ainsi que le MCP) s'appuie sur la base dédiée `HALEX_MOCK_DB_PATH` sans jamais toucher aux données réelles. `npm run mock:reset` réinitialise l'instance brouillon.
 
 ### Bootstrap (1er lancement uniquement — base vide)
 
@@ -85,7 +85,7 @@ src/mcp-stdio.ts        # Point d'entrée MCP STDIO (1 processus = 1 coach)
 src/mcp/server.ts       # Outils MCP (Zone 2)
 src/planner.ts          # Planification (écriture) — résolution opaque en Zone 1
 src/passthrough.ts      # Passthrough natif — cible imposée + réponse épurée
-src/connectors/         # Connecteurs (nolio, trainheroic, mock) + registre
+src/connectors/         # Connecteurs (garmin, nolio, trainheroic, mock) + registre
 src/privacy/            # Filtre + épureur (frontière Zone 2)
 src/web/ui/             # UI Coach (React + Vite + Tailwind)
 ```
