@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="./docs/img/halex_logo.jpeg" alt="HALex Logo" width="150"/>
+<img src="./docs/img/halex_logo.jpg" alt="HALex Logo" width="150"/>
 
 </div>
 
