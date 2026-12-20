@@ -1,97 +1,102 @@
-# HALex
-
 <div align="center">
 
 <img src="./docs/img/halex_logo.jpg" alt="HALex Logo" width="150"/>
 
 </div>
 
-**Pour qui ?**
-- Pour vous, que vous soyez coach avec plusieurs athlètes ou simplement athlète !
+---
 
-**Pourquoi ?**
-- Regrouper plusieurs comptes/sources sous un seul alias (pseudonyme).
-- Exposer à un agent IA (Claude, Hermes, etc.) des données sportives **anonymisées** (sans nom réel ni données sensibles).
-- Piloter vos séances avec votre agent : obtenir des retours et des conseils, et même soumettre de nouvelles séances.
+<h1 align="center" style="display: none;">HALex</h1>
 
-**Plateformes compatibles**
-- [Nolio (lecture/écriture)](https://www.nolio.io/) — utilise une clé d'API (voir [ici](./docs/config.md#nolio))
-- [TrainHeroic (lecture/écriture)](https://www.trainheroic.com/) — utilise vos identifiants (nom d'utilisateur / mot de passe)
-- [Garmin (lecture)](https://connect.garmin.com/) — clé d'API personnelle (voir [ici](https://developer.garmin.com/gc-developer-program/personal/personal-api))
+[![English](https://img.shields.io/badge/Language-English-red)](README.md)
+[![Français](https://img.shields.io/badge/Language-French-blue)](README.fr-FR.md)
 
-**MCP / API** : lecture/écriture **ciblée** (planification, passthrough) — chaque réponse passe par le filtre de confidentialité.
+**Who is it for?**
+- For you, whether you are a coach managing multiple athletes or simply an athlete!
 
-## Démo
+**Why?**
+- Group multiple accounts/sources under a single alias (pseudonym).
+- Expose **anonymized** sports data (no real names or sensitive data) to an AI agent (Claude, Hermes, etc.).
+- Drive your training with your agent: get feedback and advice, and even submit new workouts.
 
-### Dans votre agent
+**Supported platforms**
+- [Nolio](https://www.nolio.io/) — uses an API key (see [here](./docs/config.md#nolio)) = (read/write)
+- [TrainHeroic](https://www.trainheroic.com/) — uses your credentials (username / password) = (read/write)
+- [Garmin](https://connect.garmin.com/) — personal API key for your athletes (see [here](https://developer.garmin.com/gc-developer-program/personal/personal-api)) = (read) and a credential-based mode (username / password) for your **OWN** account = (read/write)
 
-Exemple d'intégration dans Claude :
+**MCP / API**: **targeted** read/write (planning, passthrough) — every response goes through the privacy filter.
+
+## Demo
+
+### In your agent
+
+Example integration in Claude:
 
 ![claude](./docs/img/claude.png)
 
-L'application expose le serveur MCP à l'adresse `https://votredomaine/HALex/mcp` :
+The app exposes the MCP server at `https://yourdomain/HALex/mcp`:
 
 ![claude](./docs/img/claude-mcp.png)
 
 ![claude](./docs/img/claude-mcp-2.png)
 
-### L'interface
+### The UI
 
-Page d'authentification :
+Authentication page:
 
 ![halex auth](./docs/img/halex-auth.png)
 
 #### Admin
 
-Page de modification des paramètres de sécurité :
+Security settings page:
 
 ![halex sec](./docs/img/halex-admin-sec.png)
 
-Page de gestion des comptes coachs :
+Coach account management page:
 
 ![halex management](./docs/img/halex-admin-management.png)
 
 #### Coach
 
-Page de connexion à vos plateformes :
+Platform connections page:
 
-![halex ajouter une plateforme](./docs/img/halex-plateform.png)
+![halex add a platform](./docs/img/halex-plateform.png)
 
-Nolio :
+Nolio:
 
-![halex ajouter une plateforme](./docs/img/halex-add-plateform-nolio.png)
+![halex add a platform](./docs/img/halex-add-plateform-nolio.png)
 
-TrainHeroic :
+TrainHeroic:
 
-![halex ajouter une plateforme](./docs/img/halex-add-plateform-th.png)
+![halex add a platform](./docs/img/halex-add-plateform-th.png)
 
-Liste des athlètes récupérés par plateforme :
+List of athletes discovered per platform:
 
-![halex comptes de vos athlètes par plateforme](./docs/img/halex-athlete-accounts.png)
+![halex athlete accounts per platform](./docs/img/halex-athlete-accounts.png)
 
-Vous pouvez ensuite associer les comptes d'un même athlète sous un alias. Par exemple, en commençant par son compte Nolio :
+You can then link an athlete's accounts under a single alias. For example, starting with their Nolio account:
 
-On sélectionne un alias existant ou, ici, on en crée un nouveau :
+Select an existing alias or, here, create a new one:
 
-![halex créer un alias pour un compte Nolio](./docs/img/halex-alias-athlete-creation.png)
+![halex create alias for a Nolio account](./docs/img/halex-alias-athlete-creation.png)
 
-![halex lier le compte à ce nouvel alias](./docs/img/halex-alias-athlete-creation.png)
+![halex link account to this new alias](./docs/img/halex-alias-athlete-creation.png)
 
-On associe ensuite son compte TrainHeroic à ce même alias :
+Next, link their TrainHeroic account to that same alias:
 
-![halex lier un compte TrainHeroic à ce même alias](./docs/img/halex-th-alias-athlete-account.png)
+![halex link TrainHeroic account to the same alias](./docs/img/halex-th-alias-athlete-account.png)
 
-Garmin :
+Garmin:
 
-![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin.png)
+![halex link Garmin API key to an alias](./docs/img/halex-add-plateform-garmin.png)
 
-![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin-2.png)
+![halex link Garmin API key to an alias](./docs/img/halex-add-plateform-garmin-2.png)
 
-Enfin, vous retrouvez la liste complète de vos athlètes / alias :
+Finally, you can view the full list of your athletes / aliases:
 
-![halex liste de vos alias avec les athlètes associés](./docs/img/halex-alias-athlete-accounts.png)
+![halex list of aliases with linked athletes](./docs/img/halex-alias-athlete-accounts.png)
 
 ## Documentation
 
-- [Documentation technique](./docs/architecture.md)
-- [Guide de développement](./docs/dev.md)
+- [Technical documentation](./docs/architecture.md)
+- [Development guide](./docs/dev.md)
