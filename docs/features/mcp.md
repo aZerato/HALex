@@ -2,7 +2,7 @@
 
 ## 1. Objectif
 
-Exposer à un agent IA (**Claude**, **Hermes Agent** ou un **LLM local**) des outils MCP simples et fiables permettant d'interroger les données sportives par pseudonyme (`ATH-042`) et par source (`nolio`, `trainheroic`, etc.), avec la garantie technique qu'aucune donnée non autorisée ne passe.
+Exposer à un agent IA (**Claude**, **Hermes Agent** ou un **LLM local**) des outils MCP simples et fiables permettant d'interroger les données sportives par pseudonyme (`ATH-042`) et par source (`nolio`, `trainheroic`, `garmin`, etc.), avec la garantie technique qu'aucune donnée non autorisée ne passe.
 
 ---
 
@@ -54,7 +54,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
 * **Description :** récupère les séances d'un athlète sur une plage de dates, filtrables par plateforme.
 * **Entrées :**
   * `athleteId` (`string`, ex. `"ATH-042"`)
-  * `source` (`string`, optionnel, défaut `"all"` — ex. `"trainheroic"`, `"nolio"`, `"all"`)
+  * `source` (`string`, optionnel, défaut `"all"` — ex. `"trainheroic"`, `"nolio"`, `"garmin"`, `"all"`)
   * `startDate` (`YYYY-MM-DD`)
   * `endDate` (`YYYY-MM-DD`)
   * `summaryOnly` (`boolean`, défaut `true` — omet le détail série par série pour économiser le contexte LLM)
@@ -98,7 +98,8 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
 * **Deux formes :**
   * **TEXTE** (sans `exercises`) : `sportName` + durée/distance/RPE/description. `sportName` est requis sur Nolio (résolu vers `spt_…`) et optionnel sur TrainHeroic.
   * **STRUCTURÉE** (avec `exercises`) : TrainHeroic uniquement — exercices de la bibliothèque (`exerciseId`), séries/reps/poids (scalaire ou par série), RPE et `superset` (même libellé = un bloc). Refusé sur Nolio.
-* **Entrées :** `athleteId`, `source` (`"nolio" | "trainheroic" | "all"`, défaut `"all"`), `name`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`, optionnel), `sportName`, `durationMin`, `distanceKm`, `rpe` (0–10), `description`, `exercises` (optionnel), `dryRun` (optionnel).
+* **Entrées :** `athleteId`, `source` (`"nolio" | "trainheroic" | "garmin" | "all"`, défaut `"all"`), `name`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`, optionnel), `sportName`, `durationMin`, `distanceKm`, `rpe` (0–10), `description`, `exercises` (optionnel), `dryRun` (optionnel).
+* **Garmin :** source `garmin` = refus explicite (« Écriture non implémentée pour cette source. ») — l'API Personal est 100 % GET ; la ligne `results[]` de la source ne bloque pas les autres.
 * **Traitement (`src/planner.ts`) :** résolution opaque → comptes liés et déchiffrement en Zone 1 → `planWorkout` (validation des unités contre la bibliothèque avant écriture pour le mode structuré TH). Avec `dryRun: true`, valide sans rien écrire et renvoie un aperçu (`preview`, plus `advisories` pour TH structuré).
 * **Sortie :** `{ athleteId, alias, results: [{ source, ok, message, dryRun?, preview?, advisories? }] }`. Une source en échec ne bloque pas les autres.
 
@@ -109,10 +110,11 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   3. exécute la requête via `PlatformConnector.passthroughCall` ;
   4. épure la réponse avec `src/privacy/scrub.ts` (PII/GPS/secrets masqués, références d'athlètes réécrites vers l'opaque ou `[compte externe non lié]`, métriques filtrées) ;
   5. journalise l'appel dans `passthrough_audit` (sans jamais stocker le corps).
-* **Entrées :** `source` (`"nolio" | "trainheroic"`), `athleteId` (optionnel), `method` (`"GET" | "POST" | "PATCH" | "DELETE"`), `path` (ex. `/planned/trainings/`), `params` (optionnel), `body` (JSON natif).
+* **Entrées :** `source` (`"nolio" | "trainheroic" | "garmin"`), `athleteId` (optionnel), `method` (`"GET" | "POST" | "PATCH" | "DELETE"`), `path` (ex. `/planned/trainings/`), `params` (optionnel), `body` (JSON natif).
 * **Sortie :** `{ source, target, status, data, privacy?: { masked } }`. Les réponses de plus de 120 000 caractères sont tronquées avec aperçu et recommandation d'affiner la requête.
 * **Fonctionnalités natives Nolio API v2 :** `POST /planned/trainings/` avec structure `workout` complète (`step`, `repeat`, `exercise`, `superset`, `emom`, `for_time`, `amrap`, cibles `raw`/pace/watts/zone/metric/RPE), `PATCH`/`DELETE` (avec `If-Match`), `dry_run: true`, catalogues (`/sports/`, `/library/exercises/`, `/metrics/items/`), récurrence.
 * **TrainHeroic :** passthrough non implémenté (pas d'API publique documentée — utiliser les outils dédiés via le SDK).
+* **Garmin :** passthrough non implémenté — refus explicite (« Passthrough natif non implémenté »), l'API Personal étant 100 % GET.
 
 ---
 

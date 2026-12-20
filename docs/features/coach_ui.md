@@ -13,7 +13,7 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
 ## 2. Écrans & Parcours V1
 
 ### Écran 1 : Connexions Plateformes (`/connections`)
-* **Une carte par plateforme** (**Nolio**, **TrainHeroic**, et toute future source du registre), marquée du tampon **BROUILLON** (si la clé d'activation `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` est active pour la source) ou **OFFICIELLE**.
+* **Une carte par plateforme** (**Nolio**, **TrainHeroic**, **Garmin**, et toute future source du registre), marquée du tampon **BROUILLON** (si la clé d'activation `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` / `HALEX_MOCK_GARMIN` est active pour la source) ou **OFFICIELLE**.
 * **Mode brouillon :** aucune saisie d'identifiants n'est requise. Le bouton **Activer le brouillon** crée une connexion factice (`base_url = mock://<source>`) pointant vers une fausse API en mémoire (aucune requête réseau, état éphémère réinitialisé au redémarrage).
   * Dès qu'au moins une clé brouillon est active, toute la session opère sur la base dédiée (`HALEX_MOCK_DB_PATH`) signalée par une bannière en haut de l'interface, sans jamais polluer la base réelle.
   * Hors mode brouillon, `mock://` est refusé (`400`). `npm run mock:reset` réinitialise l'instance brouillon.
@@ -29,7 +29,7 @@ Fournir au coach une interface web locale simple, rapide et claire (`http://127.
 * **Rattachement multi-sources :** un compte découvert peut être lié à une fiche `ATH-XXX` déjà existante portant d'autres plateformes. La modale affiche les sources déjà liées avant confirmation.
 * **Référentiel filtrable :**
   * Par statut : **Tous / Liés / Non liés**.
-  * Par plateforme : **Toutes / Nolio / TrainHeroic** (et toute future source du registre).
+  * Par plateforme : **Toutes / Nolio / TrainHeroic / Garmin** (et toute future source du registre).
   * Par nombre de plateformes liées : **1, 2, 3+**.
 * **Cartes athlètes :** chaque fiche affiche un sous-bloc par plateforme (nom de la source et prénom + nom issus de `platform_accounts.external_name`). Aucune donnée de séance n'est affichée et aucune URL de « page publique » n'est exposée.
   * **Pastille d'état du compte :** initialisée **d'office à la liaison** (le compte vient de la liste découverte, donc présent : `last_check_ok = 1`, `last_check_at` = horodatage, zéro appel réseau) — **verte** (« Compte OK ») / **rouge** (« Compte absent ») / **grise** (« Non vérifié »). Le bouton **Vérifier maintenant** (le seul verbe de vérification, situé ici) relance la passe unique sur chaque connexion : credentials + découverte + rafraîchissement du statut de tous les comptes liés (présent dans la liste fraîche = 1, absent = 0).

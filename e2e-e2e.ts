@@ -12,6 +12,7 @@ import path from "node:path";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "halex-e2e-"));
 process.env.HALEX_MOCK_NOLIO = "true";
 process.env.HALEX_MOCK_TRAINHEROIC = "true";
+process.env.HALEX_MOCK_GARMIN = "true";
 process.env.HALEX_MASTER_KEY = "a".repeat(64);
 process.env.HALEX_LOG_LEVEL = "silent";
 
@@ -83,7 +84,7 @@ const created = await createApp({
   port: 0,
   host: "127.0.0.1",
   mcpHttpEnabled: true,
-  mock: { nolio: true, trainheroic: true },
+  mock: { nolio: true, trainheroic: true, garmin: true },
   bootstrap: BOOTSTRAP,
 });
 const { app, ctx } = created;
@@ -153,7 +154,12 @@ ok(sync.source === "nolio" && sync.accounts === 2, `vérification (passe unique)
 // 2b. Brouillon : catalogue + drapeau ligne.
 {
   const ct = (await api.get("/api/v1/connectors", coachACookie)).body as { id: string; mockActive: boolean }[];
-  ok(ct.find((c) => c.id === "nolio")!.mockActive === true && ct.find((c) => c.id === "trainheroic")!.mockActive === true, "brouillon : catalogue — clés par source (ON)");
+  ok(
+    ct.find((c) => c.id === "nolio")!.mockActive === true &&
+      ct.find((c) => c.id === "trainheroic")!.mockActive === true &&
+      ct.find((c) => c.id === "garmin")!.mockActive === true,
+    "brouillon : catalogue — clés par source (ON : nolio + trainheroic + garmin)",
+  );
   const rows = (await api.get("/api/v1/connections", coachACookie)).body as { mock: boolean }[];
   ok(rows.every((r) => r.mock === true), "brouillon : la connexion est marquée mock (drapeau UI)");
 }
@@ -226,6 +232,32 @@ let thConnId = "";
   const ath3 = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
   const linked3 = JSON.parse(ath3.find((a) => a.opaque_code === "ATH-001")!.linked) as { source: string }[];
   ok(linked3.some((s) => s.source === "nolio") && linked3.some((s) => s.source === "trainheroic"), "fiche ATH-001 liée sur nolio ET trainheroic (rattachement multi-sources)");
+}
+
+// 3g. Connexion GARMIN (mock) — 1 clé = 1 compte (le propre de la clé), lié à ATH-002.
+let garminConnId = "";
+{
+  const gConn = (await api.post("/api/v1/connections", {
+    source: "garmin",
+    label: "Garmin E2E",
+    credentials: { api_key: "mock-key", base_url: "mock://garmin" },
+  }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number } };
+  garminConnId = gConn.id;
+  ok(gConn.check?.ok === true && gConn.check.accounts === 1, `connexion Garmin : vérif. auto à la création (1 clé = 1 compte, ${gConn.check.accounts} découvert)`);
+  const gRows = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; mock: boolean }[];
+  ok(gRows.find((r) => r.id === gConn.id)!.mock === true, "brouillon Garmin : la clé HALEX_MOCK_GARMIN active la fausse API");
+  const gAccounts = (await api.get(`/api/v1/connections/${gConn.id}/accounts`, coachACookie)).body as { id: string; label: string }[];
+  ok(gAccounts.length === 1 && gAccounts[0]!.label.length > 0, "Garmin : 1 compte découvert (pas d'énumération d'athlètes)");
+  await api.post(`/api/v1/athletes/${ath2.id}/links`, { source: "garmin", platform_account_id: gAccounts[0]!.id }, coachACookie);
+  const athG = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
+  const linkedG = JSON.parse(athG.find((a) => a.opaque_code === "ATH-002")!.linked) as { source: string }[];
+  ok(linkedG.some((s) => s.source === "nolio") && linkedG.some((s) => s.source === "garmin"), "fiche ATH-002 liée sur nolio ET garmin (la clé de l'athlète)");
+  // Confidentialité par défaut (Loi 25) : standard exposé, sensible masqué.
+  const privG = (await api.get(`/api/v1/privacy?scope=athlete&athlete_id=${ath2.id}`, coachACookie)).body as { source: string; fieldKey: string; classification: string; isExposed: 0 | 1 }[];
+  const gSteps = privG.find((p) => p.source === "garmin" && p.fieldKey === "metrics.steps");
+  const gHrv = privG.find((p) => p.source === "garmin" && p.fieldKey === "metrics.hrv_rmssd");
+  ok(gSteps?.classification === "standard" && gSteps?.isExposed === 1, "privacy Garmin : `metrics.steps` standard, exposé par défaut");
+  ok(gHrv?.classification === "sensitive_hidden_by_default" && gHrv?.isExposed === 0, "privacy Garmin : `metrics.hrv_rmssd` sensible, masqué par défaut");
 }
 
 // 3f. Statut des comptes liés : initialisé d'office à la liaison, rafraîchi au sync.
@@ -594,6 +626,63 @@ let thConnId = "";
   await clientP.close();
 }
 
+// 4i. GARMIN (clé A) : LECTURE SEULE, 1 clé = 1 compte, GPS/PII jamais.
+{
+  const clientG = new Client({ name: "e2e-garmin", version: "0" });
+  await clientG.connect(mcpTransport(base, keyA));
+  const g30 = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const gToday = new Date().toISOString().slice(0, 10);
+  const gRes = (await clientG.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: "ATH-002", source: "garmin", startDate: g30, endDate: gToday },
+  })) as { content: { text: string }[] };
+  const gJson = JSON.parse(gRes.content[0]!.text) as { workouts: { source: string }[] };
+  ok(
+    gJson.workouts.length > 0 &&
+      gJson.workouts.every((w) => w.source === "garmin") &&
+      !/latitude|longitude/i.test(gRes.content[0]!.text),
+    "Garmin : lectures LIVE (1 clé = 1 compte) + zéro GPS dans le payload",
+  );
+  const mRes = (await clientG.callTool({
+    name: "halex_get_metrics",
+    arguments: { athleteId: "ATH-002", source: "garmin", days: 14 },
+  })) as { content: { text: string }[] };
+  const mJson = JSON.parse(mRes.content[0]!.text) as { metrics: { values: Record<string, unknown> }[] };
+  const gKeys = new Set(mJson.metrics.flatMap((m) => Object.keys(m.values)));
+  ok(
+    mJson.metrics.length > 0 &&
+      gKeys.has("steps") && gKeys.has("calories") && gKeys.has("stress") &&
+      ![...gKeys].some((k) => ["hrv_rmssd", "resting_hr", "sleep", "body_battery", "body_weight"].includes(k)),
+    "Garmin : métriques standard exposées (pas/calories/stress), sensibles masquées par défaut",
+  );
+  // Écriture REFUSÉE : l'API Personal est 100 % GET (pas de planWorkout).
+  const pRes = (await clientG.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-002", source: "garmin", name: "X", date: gToday, sportName: "Course" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const pJson = JSON.parse(pRes.content[0]!.text) as { results: { source: string; ok: boolean; message: string }[] };
+  ok(
+    !pRes.isError && pJson.results.length === 1 &&
+      pJson.results.every((r) => r.source === "garmin" && r.ok === false) &&
+      /non implémentée/i.test(JSON.stringify(pJson.results)),
+    "Garmin : planification REFUSÉE (source sans écriture — refus explicite)",
+  );
+  // Passthrough REFUSÉ (pas de passthroughCall sur la source).
+  const ptRes = (await clientG.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "garmin", method: "GET", path: "/me/" },
+  })) as { content: { text: string }[]; isError: boolean };
+  ok(ptRes.isError && /non implémenté/i.test(ptRes.content[0]!.text), "Garmin : passthrough REFUSÉ (API 100 % GET)");
+  // Historique REFUSÉ (pas de history sur la source).
+  const hRes = (await clientG.callTool({
+    name: "halex_get_training_history",
+    arguments: { athleteId: "ATH-002", source: "garmin", kind: "records" },
+  })) as { content: { text: string }[] };
+  const hJson = JSON.parse(hRes.content[0]!.text) as { note?: string };
+  ok(/sans historique/i.test(hJson.note ?? ""), "Garmin : historique REFUSÉ (pas de lecture d'historique)");
+  await clientG.close();
+}
+
 // ============================================================================
 // 5. ISOLATION MULTI-COACH : coach B, sa propre clé, son propre référentiel.
 // ============================================================================
@@ -682,7 +771,7 @@ let coachBId = "";
   const coachesList = (await api.get("/api/v1/admin/coaches", adminCookie)).body as { username: string; athleteCount: number; connectionCount: number; isAdmin: boolean }[];
   const a = coachesList.find((c) => c.username === "coach-a")!;
   const b = coachesList.find((c) => c.username === "coach-b")!;
-  ok(a.athleteCount === 2 && a.connectionCount === 2, "admin : compteurs coach A (2 athlètes, 2 connexions)");
+  ok(a.athleteCount === 2 && a.connectionCount === 3, "admin : compteurs coach A (2 athlètes, 3 connexions)");
   ok(b.athleteCount === 2 && b.connectionCount === 1, "admin : compteurs coach B (2 athlètes, 1 connexion)");
   ok(!/real_name|opaque_code/.test(JSON.stringify(coachesList)), "admin : jamais de donnée athlète dans la liste");
 }
@@ -707,7 +796,7 @@ let coachBId = "";
   ok(rowsA.length === 2, "coach A : INTACT après suppression de B");
   const rawM = (await import("./src/db/client.js")).openDb(path.join(tmp, "halex-mock.db")).raw;
   ok((rawM.prepare("SELECT COUNT(*) c FROM athletes").get() as { c: number }).c === 2, "cascade : athletes = 2 (ceux de A)");
-  ok((rawM.prepare("SELECT COUNT(*) c FROM platform_connections").get() as { c: number }).c === 2, "cascade : connexions = 2 (celles de A)");
+  ok((rawM.prepare("SELECT COUNT(*) c FROM platform_connections").get() as { c: number }).c === 3, "cascade : connexions = 3 (celles de A)");
   rawM.close();
   const goneB = await login(base, "coach-b", "pass-b-12345", totpCode(totpA, new Date()));
   ok(goneB.status === 401, "coach B : plus connectable après suppression");
@@ -735,6 +824,8 @@ let coachBId = "";
   ok(r2.status === 200, "DELETE de la connexion principale");
   const r4 = await api.del(`/api/v1/connections/${thConnId}`, coachACookie);
   ok(r4.status === 200, "DELETE de la connexion TrainHeroic");
+  const r5 = await api.del(`/api/v1/connections/${garminConnId}`, coachACookie);
+  ok(r5.status === 200, "DELETE de la connexion Garmin");
 }
 {
   const conns = (await api.get("/api/v1/connections", coachACookie)).body as unknown[];
@@ -760,7 +851,7 @@ let coachBId = "";
     port: 0,
     host: "127.0.0.1",
     mcpHttpEnabled: false,
-    mock: { nolio: false, trainheroic: false },
+    mock: { nolio: false, trainheroic: false, garmin: false },
     bootstrap: BOOTSTRAP,
   });
   const app2 = created2.app;
@@ -819,7 +910,7 @@ let coachBId = "";
     host: "127.0.0.1",
     mcpHttpEnabled: true,
     trustProxy: true,
-    mock: { nolio: false, trainheroic: false },
+    mock: { nolio: false, trainheroic: false, garmin: false },
     bootstrap: {
       adminUser: "admin2",
       adminPass: "admin-pass-2-123",

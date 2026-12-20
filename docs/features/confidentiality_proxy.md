@@ -3,7 +3,7 @@
 ## 1. Contrat `PlatformConnector` (`src/connectors/contract.ts`)
 
 Un connecteur est déclaratif et expose :
-* `id` / `label` — identifiant stable de source (`"nolio"`, `"trainheroic"`).
+* `id` / `label` — identifiant stable de source (`"nolio"`, `"trainheroic"`, `"garmin"`).
 * `authSchema` — liste des champs d'authentification (`apiKey`, `password`, `text`), utilisée pour générer le formulaire dynamique de `/connections`.
 * `fieldManifest` — catalogue des champs produits et leur classe de confidentialité (voir §2).
 * `listAccounts(creds)` — comptes ou athlètes visibles pour la liaison. C'est aussi la **passe de vérification unique** : le fait que la plateforme y réponde prouve que les credentials fonctionnent (pas de verbe « tester » séparé) ; la création de connexion et le bouton « Vérifier maintenant » l'exécutent, et elle rafraîchit le statut des comptes liés (`last_check_at` / `last_check_ok`).
@@ -20,8 +20,8 @@ Un connecteur est déclaratif et expose :
 Ajouter une source consiste à créer `src/connectors/<source>/connector.ts` et à l'enregistrer dans le registre, sans modifier les autres points d'entrée.
 
 ### Mode brouillon (sandbox en mémoire)
-* **Activation :** les variables `HALEX_MOCK_NOLIO` et `HALEX_MOCK_TRAINHEROIC` font autorité par connecteur. Dès qu'au moins une clé est active, l'application et le MCP basculent sur la base dédiée `HALEX_MOCK_DB_PATH` (une bannière l'indique dans l'UI, et les connexions portent le tampon **BROUILLON** ou **OFFICIELLE**).
-* **Comportement :** fausse API en mémoire (`src/connectors/mock.ts` + `mock-state.ts`), zéro réseau, état mutable et éphémère (réinitialisé au redémarrage à partir d'une graine déterministe). Les fixtures reproduisent le profil de chaque source (endurance + splits/HRV/sommeil pour Nolio ; blocs/exercices/supersets/RPE pour TrainHeroic).
+* **Activation :** les variables `HALEX_MOCK_NOLIO`, `HALEX_MOCK_TRAINHEROIC` et `HALEX_MOCK_GARMIN` font autorité par connecteur. Dès qu'au moins une clé est active, l'application et le MCP basculent sur la base dédiée `HALEX_MOCK_DB_PATH` (une bannière l'indique dans l'UI, et les connexions portent le tampon **BROUILLON** ou **OFFICIELLE**).
+* **Comportement :** fausse API en mémoire (`src/connectors/mock.ts` + `mock-state.ts`), zéro réseau, état mutable et éphémère (réinitialisé au redémarrage à partir d'une graine déterministe). Les fixtures reproduisent le profil de chaque source (endurance + splits/HRV/sommeil pour Nolio ; blocs/exercices/supersets/RPE pour TrainHeroic ; activités GPS course/cyclisme + métriques quotidiennes pour Garmin).
 * **Isolation :** hors mode brouillon, `mock://` est refusé (`400`). `npm run mock:reset` réinitialise l'instance brouillon sans toucher à la base réelle.
 
 ### 1bis. Nolio — API v2 (réelle)
@@ -43,6 +43,30 @@ Ajouter une source consiste à créer `src/connectors/<source>/connector.ts` et 
   * `analytics` : `queryAnalytics` par athlète.
 * **Champs :** `metrics.rpe` ; pas de flux quotidien `free_text` ni `body_weight` (les notes libres de l'athlète relèvent de `workouts.comments`).
 * **Écriture & dry-run :** passthrough non implémenté. `planWorkout` publie via `buildSession` + `publish` en mode **TEXTE** ou **STRUCTURÉE** (validation des unités contre la bibliothèque avant toute écriture). `dryRun` valide sans écrire et retourne un aperçu (`preview`) sans identifiant externe.
+
+### 1quater. Garmin — Personal API (réelle, **lecture seule**)
+
+**Deux modes d'authentification, UNE source (`garmin`) :**
+* **Mode « suivi » (implémenté) — CLÉ API par athlète.** Chaque athlète client fournit SA clé API Garmin Personal (partage de suivi) ; HALex ne stocke JAMAIS le e-mail/mot de passe Garmin, uniquement la clé (révocable), chiffrée au repos par le vault. **1 clé = 1 compte** : pas d'énumération de comptes (contrairement à Nolio) — le compte unique est le PROPRE de la clé, lié par le coach à un `ATH-XXX`.
+* **Mode « compte personnel » (dimensionné, DÉFERRÉ) — identifiants du coach.** Lecture + écriture sur le compte du coach lui-même (jamais sur un athlète). Non implémenté : l'API Personal est 100 % GET, et le chemin d'écriture (compte personnel) s'appuierait sur le SSO mobile Garmin (non documenté, fragile — Cloudflare) + DI OAuth + MFA + auto-refresh. Voir `docs/features/garmin.md` pour le dimensionnement.
+
+**Contrat d'auth (vérifié) :**
+* **Échange de token :** `POST /personalapitoken-service/personal-api/personal-api-key/token` avec `Authorization: ApiKey <clé>` → le corps est un **JWT nu** (texte, pas du JSON), valide ~24 h, **pas de refresh token** ; l'échange est la passe de vérification (clé valide = JWT échangé).
+* **Appels de données :** `Authorization: Bearer <token>` + en-tête `Accept` wildcard (le `application/json` → HTTP 406).
+* **Quota :** ~100 req/min ; un `429` porte `retryInSeconds` (honoré + retent, attente plafonnée à 30 s).
+* **Jour vide :** 204 / `null` / `[]` — interprété comme une liste vide.
+* **Plafonds de plage (catégorie officielle) :** `steps`/`stress` ≤ 28 j, `hydration`/`sleep`/`bodyBattery` ≤ 31 j, `weight` ≤ 180 j, `dailysummaries` ≤ 1 an (366 j), recherche d'activités `limit` ≤ 200 (≥ 250 → 500). Les fenêtres sont plafonnées par endpoint.
+
+**Lectures :**
+* **Séances :** `GET /activitylist-service/activities/search/activities?startDate&endDate&sortBy=startLocal&sortOrder=asc&start&limit` (pagination par offset, `limit` 100).
+* **Métriques quotidiennes (agrégat par date) :** `/usersummary-service/v2/dailysummaries` (pas/calories/stress/Body Battery/FC repos), `/hrv-service/hrv/daily/{from}/{to}` (`lastNightAvg`), `/sleep-service/sleep/dailySleepSummariesByDate` (score global `sleepScores.overall.value`), `/weight-service/weight/all/{from}/{to}` (DTO en **grammes** → kg).
+* **Profil (best-effort, nom d'affichage) :** `/userprofile-service/userprofile/settings` — jamais de PII persistée au-delà du nom.
+
+**Lecture SEULE :** l'API Personal est 100 % GET — le connecteur n'implémente ni `planWorkout` ni `passthroughCall` ni `history` ni `searchLibrary` (refus explicites en Zone 2 : « Écriture non implémentée pour cette source. » / « Passthrough natif non implémenté » / « Source sans historique »). Le passthrough natif (`halex_platform_call`) reste Nolio uniquement.
+
+**GPS / PII :** les DTO d'activité portent `startLatitude`/`startLongitude` — ils sont structurellement exclus du `summary` (`hard_blocked`, jamais recopiés). Le manifeste Garmin : `workouts.summary`/`workouts.detail` + `metrics.steps`/`metrics.calories`/`metrics.stress` = `standard` ; `metrics.hrv_rmssd`/`metrics.resting_hr`/`metrics.sleep`/`metrics.body_battery`/`metrics.body_weight` = `sensitive_hidden_by_default` (masqués par défaut, Loi 25).
+
+**Brouillon :** `HALEX_MOCK_GARMIN` — fausse API en mémoire (activités GPS course/cyclisme sans coordonnées + métriques quotidiennes déterministes), zéro réseau, 1 compte `self`.
 
 ---
 

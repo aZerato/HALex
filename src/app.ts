@@ -16,6 +16,7 @@ import { Planner } from "./planner.js";
 import { PassthroughGateway } from "./passthrough.js";
 import { HistoryReader } from "./history.js";
 import { registry } from "./connectors/registry.js";
+import type { SourceId } from "./connectors/contract.js";
 import { encryptCredentials } from "./crypto/vault.js";
 import { createHalexMcpServer } from "./mcp/server.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -246,7 +247,7 @@ async function buildApp(ctx: AppContext) {
       // carte l'affiche. Au moins une clé ON ⇒ la session opère sur
       // l'instance brouillon dédiée (selectDbPath) : les artefacts de
       // brouillon ne polluent jamais l'instance réelle.
-      mockActive: config.mock?.[c.id as "nolio" | "trainheroic"] ?? false,
+      mockActive: config.mock?.[c.id] ?? false,
     }));
   });
 
@@ -270,13 +271,13 @@ async function buildApp(ctx: AppContext) {
           last_sync_error: string | null;
           created_at: number;
         };
-        const connector = registry.get(r.source as "nolio" | "trainheroic");
+        const connector = registry.get(r.source as SourceId);
         return { ...r, mock: connector.isMockConnection?.() ?? false };
       });
   });
 
   const connectionSchema = z.object({
-    source: z.enum(["nolio", "trainheroic"]),
+    source: z.enum(["nolio", "trainheroic", "garmin"]),
     label: z.string().min(1),
     credentials: z.record(z.string(), z.string()),
   });
@@ -462,7 +463,7 @@ async function buildApp(ctx: AppContext) {
   });
 
   // --- Liaison de comptes (unification ATH-XXX) ----------------------------
-  const linkSchema = z.object({ source: z.enum(["nolio", "trainheroic"]), platform_account_id: z.string() });
+  const linkSchema = z.object({ source: z.enum(["nolio", "trainheroic", "garmin"]), platform_account_id: z.string() });
 
   app.post("/api/v1/athletes/:id/links", async (req, reply) => {
     const me = authed(req)!;

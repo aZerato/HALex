@@ -16,9 +16,9 @@ import path from "node:path";
  * - `HALEX_PORT` : port HTTP de l'UI Coach & API locale (défaut 3400).
  * - `HALEX_HOST` : bind par défaut `127.0.0.1` (auto-hébergement locale).
  * - `HALEX_MCP_HTTP_ENABLED` : expose-t-on `/mcp` en Streamable HTTP ?
- * - `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` : clés d'activation
- *   INDÉPENDANTE du brouillon par connecteur (fausse API en mémoire, zéro
- *   réseau) — pour développer/tester sans compte réel.
+ * - `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` / `HALEX_MOCK_GARMIN` :
+ *   clés d'activation INDÉPENDANTE du brouillon par connecteur (fausse API
+ *   en mémoire, zéro réseau) — pour développer/tester sans compte réel.
  * - Bootstrap multi-coach (1er lancement UNIQUEMENT) :
  *   - `HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD` : le 1er ADMIN
  *     (gère les coachs, aucune donnée à lui). REQUIS pour bootstrapper.
@@ -40,6 +40,7 @@ const envSchema = z.object({
     .default("false"),
   HALEX_MOCK_NOLIO: z.enum(["true", "false"]).default("false"),
   HALEX_MOCK_TRAINHEROIC: z.enum(["true", "false"]).default("false"),
+  HALEX_MOCK_GARMIN: z.enum(["true", "false"]).default("false"),
   // --- Bootstrap multi-coach (uniquement au 1er lancement) --------------
   //   Le 1er ADMIN (gère les coachs, aucune donnée à lui) :
   HALEX_ADMIN_USERNAME: z.string().min(1).optional(),
@@ -63,7 +64,7 @@ export interface Config {
    * `loadConfig` le calcule ; une app test peut l'omettre (les connecteurs
    * lisent l'environnement via `isMockSource`).
    */
-  mock?: { nolio: boolean; trainheroic: boolean };
+  mock?: { nolio: boolean; trainheroic: boolean; garmin: boolean };
   /**
    * Bootstrap multi-coach — UNIQUEMENT au 1er lancement (base vide).
    *  - `adminUser`/`adminPass` : le 1er ADMIN (gère les coachs, aucune
@@ -156,6 +157,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
         `HALEX_MCP_HTTP_ENABLED=${env.HALEX_MCP_HTTP_ENABLED}`,
         `HALEX_MOCK_NOLIO=${env.HALEX_MOCK_NOLIO}`,
         `HALEX_MOCK_TRAINHEROIC=${env.HALEX_MOCK_TRAINHEROIC}`,
+        `HALEX_MOCK_GARMIN=${env.HALEX_MOCK_GARMIN}`,
         "",
         "# --- Bootstrap multi-coach (1er lancement UNIQUEMENT) --------------",
         "# Le 1er ADMIN (gère les coachs — aucune donnée à lui) :",
@@ -197,6 +199,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
     mock: {
       nolio: env.HALEX_MOCK_NOLIO === "true",
       trainheroic: env.HALEX_MOCK_TRAINHEROIC === "true",
+      garmin: env.HALEX_MOCK_GARMIN === "true",
     },
   };
 }
@@ -207,7 +210,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
  * l'app web ET le MCP (pas de lecture sur la « mauvaise » instance).
  */
 export function mockModeOf(config: Pick<Config, "mock">): boolean {
-  return (config.mock?.nolio ?? false) || (config.mock?.trainheroic ?? false);
+  return (config.mock?.nolio ?? false) || (config.mock?.trainheroic ?? false) || (config.mock?.garmin ?? false);
 }
 
 /**

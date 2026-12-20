@@ -16,7 +16,7 @@ type LinkedAccount = {
   last_check_ok: number | null;
 };
 type FilterMode = "all" | "linked" | "unlinked";
-type SourceFilter = "all" | "nolio" | "trainheroic";
+type SourceFilter = "all" | "nolio" | "trainheroic" | "garmin";
 type CountFilter = "any" | "1" | "2" | "3+";
 
 /**
@@ -313,6 +313,7 @@ export function Athletes() {
                   <FilterTab active={sourceFilter === "all"} onClick={() => setSourceFilter("all")}>Toutes</FilterTab>
                   <FilterTab active={sourceFilter === "nolio"} onClick={() => setSourceFilter("nolio")}>Nolio</FilterTab>
                   <FilterTab active={sourceFilter === "trainheroic"} onClick={() => setSourceFilter("trainheroic")}>TrainHeroic</FilterTab>
+                  <FilterTab active={sourceFilter === "garmin"} onClick={() => setSourceFilter("garmin")}>Garmin</FilterTab>
                 </FilterGroup>
                 <FilterGroup label="Nb de plateformes">
                   <FilterTab active={countFilter === "any"} onClick={() => setCountFilter("any")}>Toutes</FilterTab>

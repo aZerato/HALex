@@ -4,7 +4,7 @@
 
 * **Base unique locale :** toutes les données résident dans un fichier SQLite unique (`data/halex.db`), piloté par **Drizzle ORM** et `better-sqlite3` (`src/db/client.ts`). Le schéma est appliqué de façon idempotente (`CREATE TABLE IF NOT EXISTS`), sans moteur de migrations externe.
 * **Deux zones, une seule base :** la séparation entre le cœur privé (Zone 1) et l'exposition anonymisée (Zone 2) est assurée au-dessus de la base par le pare-feu (`src/privacy/filter.ts`). La Zone 2 ne lit jamais les tables brutes : elle consomme uniquement des résultats filtrés (pseudonymisation + liste blanche).
-* **Provenance préservée :** chaque séance et chaque métrique conserve sa source native (`"nolio"`, `"trainheroic"`, etc.) via `athlete_links` → `platform_accounts`.
+* **Provenance préservée :** chaque séance et chaque métrique conserve sa source native (`"nolio"`, `"trainheroic"`, `"garmin"`, etc.) via `athlete_links` → `platform_accounts`.
 * **Identifiants chiffrés :** `platform_connections.credentials_ciphertext` et `coaches.totp_secret` contiennent uniquement le texte chiffré AES-256-GCM (préfixe `v1:`), jamais de valeur en clair (`src/crypto/vault.ts`).
 * **Multi-coach isolé :** un déploiement héberge plusieurs coachs totalement étanches (chacun dispose de son référentiel `ATH-XXX`, de ses connexions, de ses politiques, de sa clé MCP et de son OTP). La colonne `coach_id` (`ON DELETE CASCADE` vers `coaches`) isole directement `athletes`, `platform_connections` et `field_exposure_policies` ; les autres tables (`platform_accounts`, `athlete_links`) héritent de cette isolation par clé étrangère. `opaque_code` est unique **par coach** : chaque coach repart de `ATH-001`. L'administrateur (`is_admin = 1`) ne possède aucune donnée métier.
 
@@ -37,7 +37,7 @@
 ### `platform_connections` — Connexions chiffrées (Zone 1)
 * `id` — `TEXT PK` (UUID)
 * `coach_id` — `FK` → `coaches.id` (`ON DELETE CASCADE`)
-* `source` — `TEXT` — identifiant du connecteur (`nolio`, `trainheroic`)
+* `source` — `TEXT` — identifiant du connecteur (`nolio`, `trainheroic`, `garmin`)
 * `label` — `TEXT` — libellé affiché dans l'interface
 * `credentials_ciphertext` — `TEXT NOT NULL` — identifiants chiffrés en AES-256-GCM
 * `last_sync_at` — `INTEGER` — horodatage de la dernière vérification
@@ -109,10 +109,11 @@ Journal d'audit sans clé étrangère ni cascade. Ni le corps de la requête ni 
 | `credentials.api_tokens` | `hard_blocked` | Secrets — non exportables |
 | `workouts.summary`, `workouts.detail` | `standard` | Exposés par défaut |
 | `workouts.comments` | `sensitive_hidden_by_default` | Texte libre (risque santé / identité) |
-| `metrics.hrv_rmssd`, `resting_hr`, `sleep_quality`, `fatigue`, `body_weight`, `free_text` | `sensitive_hidden_by_default` | Données de santé — masquées par défaut (Loi 25, RGPD, HIPAA, etc.) |
+| `metrics.hrv_rmssd`, `resting_hr`, `sleep_quality`, `sleep`, `fatigue`, `body_battery`, `body_weight`, `free_text` | `sensitive_hidden_by_default` | Données de santé — masquées par défaut (Loi 25, RGPD, HIPAA, etc.) |
 | `metrics.rpe` | `standard` | Effort perçu |
+| `metrics.steps`, `metrics.calories`, `metrics.stress` | `standard` | Pas / calories / stress quotidiens (Garmin) |
 
-Les manifestes sont définis dans `src/connectors/nolio/connector.ts` et `src/connectors/trainheroic/connector.ts`. Les blocages structurels communs sont centralisés dans `HARD_BLOCKED_ALWAYS` (`src/connectors/contract.ts`).
+Les manifestes sont définis dans `src/connectors/nolio/connector.ts`, `src/connectors/trainheroic/connector.ts` et `src/connectors/garmin/connector.ts`. Les blocages structurels communs sont centralisés dans `HARD_BLOCKED_ALWAYS` (`src/connectors/contract.ts`).
 
 ---
 
