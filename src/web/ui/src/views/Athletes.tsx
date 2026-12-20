@@ -95,8 +95,8 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   const [syncBusy, setSyncBusy] = useState(false);
 
   // Clé Garmin (Personal API) — 1 clé = 1 compte, lecture seule : la
-  // connexion se crée DROIT sur la fiche (pas d'écran Connexions générique)
-  // et le compte unique (le propre de la clé) est lié en une même opération.
+  // connexion se crée directement sur la fiche (pas d'écran Connexions générique)
+  // et le compte unique est lié en une même opération.
   const [garmin, setGarmin] = useState<AthleteRow | null>(null);
   const [garminKey, setGarminKey] = useState("");
   const [garminBase, setGarminBase] = useState("");
@@ -297,8 +297,8 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   }
 
   /**
-   * Ouvre la modale « Clé Garmin » de la fiche : 1 clé = 1 compte (le propre
-   * de la clé, lecture seule, révocable par l'athlète). En brouillon, le
+   * Ouvre la modale « Clé Garmin » de la fiche : 1 clé = 1 compte
+   * (lecture seule, révocable par l'athlète). En brouillon, le
    * formulaire est pré-rempli `mock://garmin` (fausse API en mémoire).
    */
   function openGarmin(a: AthleteRow) {
@@ -310,7 +310,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   /**
    * Une étape : créer la connexion Garmin (clé chiffrée AES-256-GCM) →
    * vérification d'office (échange de token = la passe unique) → liaison du
-   * compte unique (le propre de la clé) à la fiche. En échec de vérification,
+   * compte unique à la fiche. En échec de vérification,
    * la connexion orpheline (aucun compte à rattacher) est supprimée.
    */
   async function doAddGarmin() {
@@ -654,7 +654,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
       )}
 
       {/* Modale « Clé Garmin » : la connexion se crée sur la fiche (1 clé
-          = 1 compte — le propre de la clé — lecture seule, révocable par
+          = 1 compte — lecture seule, révocable par
           l'athlète à tout moment). En brouillon : pré-rempli `mock://garmin`. */}
       {garmin && (
         <Modal title={`Clé Garmin — ${garmin.alias}`} onClose={() => setGarmin(null)}>
@@ -662,7 +662,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
             La clé API Garmin (Personal API) est fournie <span className="text-signal">par l'athlète</span> —
             jamais d'identifiant ni de mot de passe Garmin.
             <br />
-            1 clé = 1 compte (le propre de la clé) · lecture seule · révocable à tout moment.
+            1 clé = 1 compte · lecture seule · révocable à tout moment.
           </p>
           <div className="space-y-3">
             <Field label="Clé API" hint="Chiffrée au repos (AES-256-GCM), jamais réaffichée">

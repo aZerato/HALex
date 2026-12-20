@@ -85,6 +85,12 @@ Enfin, vous retrouvez la liste complète de vos athlètes / alias :
 
 ![halex liste de vos alias avec les athlètes associés](./docs/img/halex-alias-athlete-accounts.png)
 
+Garmin :
+
+![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin.png)
+
+![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin-2.png)
+
 ## Documentation
 
 - [Documentation technique](./docs/architecture.md)

@@ -16,7 +16,7 @@ import { readMetrics, readWorkouts } from "../mock-state.js";
  * Chaque athlète client fournit SA clé API (partage de suivi) ; HALex ne
  * stocke JAMAIS le e-mail/mot de passe Garmin, uniquement la clé (révocable),
  * chiffrée au repos par le vault. **1 clé = 1 compte** : pas d'énumération de
- * comptes (contrairement à Nolio), le compte unique est le PROPRE de la clé,
+ * comptes (contrairement à Nolio), le compte unique et
  * lié automatiquement à un `ATH-XXX`.
  *
  * Contrat d'auth (vérifié) :
@@ -367,9 +367,9 @@ export const garminConnector: PlatformConnector = {
   isMockConnection: () => isMockBase(),
 
   /**
-   * **1 clé = 1 compte** (pas d'énumération) : le compte unique est le PROPRE
-   * de la clé. L'échange de token est la **passe de vérification** (la clé
-   * est valide si elle échange un JWT). Le nom d'affichage est best-effort
+   * **1 clé = 1 compte** (pas d'énumération) :
+   * Le clé d'API permet l'échange de token (la clé
+   * est valide si elle échange un token JWT). Le nom d'affichage est le guid garmin de l'utilisateur
    * (profil, jamais de PII persistée au-delà du nom, Zone 1).
    */
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
