@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
-import { api, type AthleteRow, type ConnectionRow } from "../api.js";
+import { api, type AthleteRow, type ConnectionRow, type ConnectorInfo } from "../api.js";
 import { Btn, Field, Modal, Panel, Section, inputClass } from "../ui.js";
 
-type AvailableAccount = { id: string; external_name: string; source: string; connection_label: string };
+type AvailableAccount = {
+  id: string;
+  external_name: string;
+  source: string;
+  connection_id: string;
+  connection_label: string;
+};
 /**
  * Compte plateforme lié à l'athlète (nom du compte + statut de vérification :
  * `last_check_ok` — 1 = « le compte fonctionne toujours » (present),
@@ -12,11 +18,12 @@ type LinkedAccount = {
   source: string;
   name: string;
   id: string;
+  link_id: string;
   last_check_at: number | null;
   last_check_ok: number | null;
 };
 type FilterMode = "all" | "linked" | "unlinked";
-type SourceFilter = "all" | "nolio" | "trainheroic";
+type SourceFilter = "all" | "nolio" | "trainheroic" | "garmin";
 type CountFilter = "any" | "1" | "2" | "3+";
 
 /**
@@ -81,11 +88,22 @@ function AccountCheck({ acc }: { acc: LinkedAccount }) {
  *    plateformes liées (1, 2, 3+).
  * Nom réel uniquement dans cette UI privée ; code opaque ATH-XXX généré.
  */
-export function Athletes() {
+export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string) => void }) {
   const [athletes, setAthletes] = useState<AthleteRow[]>([]);
   const [available, setAvailable] = useState<AvailableAccount[]>([]);
   const [error, setError] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
+
+  // Clé Garmin (Personal API) — 1 clé = 1 compte, lecture seule : la
+  // connexion se crée DROIT sur la fiche (pas d'écran Connexions générique)
+  // et le compte unique (le propre de la clé) est lié en une même opération.
+  const [garmin, setGarmin] = useState<AthleteRow | null>(null);
+  const [garminKey, setGarminKey] = useState("");
+  const [garminBase, setGarminBase] = useState("");
+  const [garminBusy, setGarminBusy] = useState(false);
+  // Brouillon Garmin actif (clé HALEX_MOCK_GARMIN) : le formulaire est
+  // pré-rempli `mock://garmin` (aucun réseau, 1 compte `self`).
+  const [garminMock, setGarminMock] = useState(false);
 
   // filtres du référentiel
   const [mode, setMode] = useState<FilterMode>("all");
@@ -101,14 +119,20 @@ export function Athletes() {
 
   // suppression d'une fiche (locale HALex uniquement — aucune écriture plateforme)
   const [confirmDelete, setConfirmDelete] = useState<AthleteRow | null>(null);
+  // délier un compte d'une fiche (local : la source sort du pare-feu pour cet athlète)
+  const [confirmUnlink, setConfirmUnlink] = useState<{ athlete: AthleteRow; acc: LinkedAccount } | null>(null);
+  // supprimer DÉFINITIVEMENT une clé Garmin orphelinée (clé chiffrée + compte)
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<AvailableAccount | null>(null);
 
   async function refresh() {
-    const [rows, avail] = await Promise.all([
+    const [rows, avail, cat] = await Promise.all([
       api.get<AthleteRow[]>("/api/v1/athletes"),
       api.get<AvailableAccount[]>("/api/v1/links/available"),
+      api.get<ConnectorInfo[]>("/api/v1/connectors"),
     ]);
     setAthletes(rows);
     setAvailable(avail);
+    setGarminMock(cat.find((c) => c.id === "garmin")?.mockActive === true);
   }
 
   useEffect(() => {
@@ -233,6 +257,94 @@ export function Athletes() {
     }
   }
 
+  /**
+   * Délier un compte d'une fiche : retire la LIAISON (local HALex uniquement) —
+   * la source sort immédiatement de l'aperçu « Ce que voit l'IA » et des
+   * lectures MCP de cet athlète. Aucune écriture plateforme ; le compte
+   * réapparaît dans la liste « non liés » et reste rattachable.
+   */
+  async function doUnlink() {
+    if (!confirmUnlink) return;
+    const { athlete, acc } = confirmUnlink;
+    setConfirmUnlink(null);
+    setError("");
+    try {
+      await api.del(`/api/v1/athletes/${athlete.id}/links/${acc.link_id}`);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  /**
+   * Supprimer DÉFINITIVEMENT une clé Garmin (orphan — plus à personne) :
+   * purge la clé chiffrée + son compte (cascade sur les liens) — local
+   * HALex uniquement, aucune écriture plateforme. Une clé Garmin périt
+   * (révocable) : pour re-suivre cette personne, il faudra ressaisir une
+   * clé sur la fiche.
+   */
+  async function doDeleteKey() {
+    if (!confirmDeleteKey) return;
+    const connId = confirmDeleteKey.connection_id;
+    setConfirmDeleteKey(null);
+    setError("");
+    try {
+      await api.del(`/api/v1/connections/${connId}`);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  /**
+   * Ouvre la modale « Clé Garmin » de la fiche : 1 clé = 1 compte (le propre
+   * de la clé, lecture seule, révocable par l'athlète). En brouillon, le
+   * formulaire est pré-rempli `mock://garmin` (fausse API en mémoire).
+   */
+  function openGarmin(a: AthleteRow) {
+    setGarmin(a);
+    setGarminKey(garminMock ? "mock" : "");
+    setGarminBase(garminMock ? "mock://garmin" : "");
+  }
+
+  /**
+   * Une étape : créer la connexion Garmin (clé chiffrée AES-256-GCM) →
+   * vérification d'office (échange de token = la passe unique) → liaison du
+   * compte unique (le propre de la clé) à la fiche. En échec de vérification,
+   * la connexion orpheline (aucun compte à rattacher) est supprimée.
+   */
+  async function doAddGarmin() {
+    const a = garmin;
+    if (!a) return;
+    setGarminBusy(true);
+    setError("");
+    try {
+      const r = await api.post<{ id: string; check: { ok: boolean; accounts?: number; error?: string } }>(
+        "/api/v1/connections",
+        {
+          source: "garmin",
+          label: `Garmin — ${a.alias}`,
+          credentials: { api_key: garminKey.trim(), base_url: garminBase },
+        },
+      );
+      if (r.check.ok !== true) {
+        await api.del(`/api/v1/connections/${r.id}`);
+        throw new Error(`Clé refusée : ${r.check.error ?? "vérification échouée"}`);
+      }
+      const accs = await api.get<{ id: string; label: string }[]>(`/api/v1/connections/${r.id}/accounts`);
+      if (accs.length === 0) throw new Error("Aucun compte découvert pour cette clé.");
+      await api.post(`/api/v1/athletes/${a.id}/links`, { source: "garmin", platform_account_id: accs[0]!.id });
+      setGarmin(null);
+      setGarminKey("");
+      setGarminBase("");
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setGarminBusy(false);
+    }
+  }
+
   const filtered = athletes.filter((a) => {
     const linked = linkedOf(a);
     const n = linked.length;
@@ -287,9 +399,20 @@ export function Athletes() {
                         {isPending ? (
                           <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">liaison…</span>
                         ) : (
-                          <Btn kind="ghost" onClick={() => void openLinking(acc)}>
-                            Lier…
-                          </Btn>
+                          <div className="flex items-center gap-3">
+                            {acc.source === "garmin" && (
+                              <button
+                                onClick={() => setConfirmDeleteKey(acc)}
+                                title="Supprimer cette clé Garmin (la clé chiffrée et son compte sont purgés de HALex — aucune écriture plateforme)"
+                                className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                              >
+                                Supprimer
+                              </button>
+                            )}
+                            <Btn kind="ghost" onClick={() => void openLinking(acc)}>
+                              Lier…
+                            </Btn>
+                          </div>
                         )}
                       </li>
                     );
@@ -313,6 +436,7 @@ export function Athletes() {
                   <FilterTab active={sourceFilter === "all"} onClick={() => setSourceFilter("all")}>Toutes</FilterTab>
                   <FilterTab active={sourceFilter === "nolio"} onClick={() => setSourceFilter("nolio")}>Nolio</FilterTab>
                   <FilterTab active={sourceFilter === "trainheroic"} onClick={() => setSourceFilter("trainheroic")}>TrainHeroic</FilterTab>
+                  <FilterTab active={sourceFilter === "garmin"} onClick={() => setSourceFilter("garmin")}>Garmin</FilterTab>
                 </FilterGroup>
                 <FilterGroup label="Nb de plateformes">
                   <FilterTab active={countFilter === "any"} onClick={() => setCountFilter("any")}>Toutes</FilterTab>
@@ -338,35 +462,64 @@ export function Athletes() {
                         <span className="font-display text-lg font-black tracking-tight">{a.alias}</span>
                         <span className="font-mono text-xs text-signal">{a.opaque_code}</span>
                       </div>
-                      <button
-                        onClick={() => setConfirmDelete(a)}
-                        className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
-                      >
-                        Supprimer
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          onClick={() => onOpenPrivacy(a.id)}
+                          title="Ouvrir « Gouvernance & confidentialité » sur la surcharge de cette fiche"
+                          className="font-mono text-[10px] tracking-[0.12em] uppercase text-paper-dim hover:text-paper transition-colors"
+                        >
+                          Confidentialité
+                        </button>
+                        <button
+                          onClick={() => setConfirmDelete(a)}
+                          className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                        >
+                          Supprimer
+                        </button>
+                      </div>
                     </div>
 
-                    {linked.length === 0 ? (
+                    {linkedAccounts.length === 0 ? (
                       <p className="mt-4 font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint">
                         Aucun compte lié
                       </p>
                     ) : (
                       <div className="mt-4 space-y-2">
-                        {linked.map((s) => {
-                          const acc = linkedAccounts.find((x) => x.source === s.source);
-                          return (
-                            <div key={s.source} className="border hairline px-3 py-2">
-                              <div className="flex items-center justify-between gap-3">
-                                <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
-                                  {s.source}
-                                </span>
-                                {acc && <AccountCheck acc={acc} />}
+                        {linkedAccounts.map((acc) => (
+                          <div key={acc.id} className="border hairline px-3 py-2">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
+                                {acc.source}
+                              </span>
+                              <div className="flex items-center gap-3">
+                                <AccountCheck acc={acc} />
+                                <button
+                                  onClick={() => setConfirmUnlink({ athlete: a, acc })}
+                                  title={`Délier ce compte de ${a.opaque_code} (action locale : la source sort de l'aperçu et des lectures MCP de cet athlète, aucune écriture plateforme)`}
+                                  className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                                >
+                                  Délier
+                                </button>
                               </div>
-                              <p className="font-mono text-sm text-paper mt-1">{acc?.name ?? "Compte"}</p>
                             </div>
-                          );
-                        })}
+                            <p className="font-mono text-sm text-paper mt-1">{acc.name}</p>
+                          </div>
+                        ))}
                       </div>
+                    )}
+
+                    {/* Garmin : la clé API se saisit DROIT ici (1 clé = 1
+                        compte, lecture seule, révocable) — pas d'écran
+                        Connexions générique. Cachée dès que la fiche a une
+                        liaison garmin. */}
+                    {!linked.some((s) => s.source === "garmin") && (
+                      <button
+                        onClick={() => openGarmin(a)}
+                        title="Créer la connexion Garmin (clé API de l'athlète) et lier le compte unique à cette fiche, en une étape"
+                        className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
+                      >
+                        Garmin · clé API personnelle — ajouter
+                      </button>
                     )}
                   </Panel>
                 );
@@ -450,6 +603,95 @@ export function Athletes() {
             </Btn>
             <Btn kind="danger" onClick={() => void doDelete()}>
               Supprimer la fiche
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale de confirmation : délier un compte d'une fiche */}
+      {confirmUnlink && (
+        <Modal title="Délier le compte" onClose={() => setConfirmUnlink(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-3">
+            Délier <span className="text-paper">{confirmUnlink.acc.name}</span> ({confirmUnlink.acc.source}) de la
+            fiche <span className="text-paper">{confirmUnlink.athlete.opaque_code}</span> ?
+          </p>
+          <p className="text-signal font-mono text-xs leading-relaxed mb-5">
+            Action <span className="text-paper">locale HALex uniquement</span> : cette source sort immédiatement
+            de l'aperçu « Ce que voit l'IA » et des lectures MCP de cet athlète. Aucune donnée n'est écrite sur la
+            plateforme ; le compte réapparaît dans la liste « non liés » et reste rattachable.
+          </p>
+          <div className="flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setConfirmUnlink(null)}>
+              Annuler
+            </Btn>
+            <Btn kind="danger" onClick={() => void doUnlink()}>
+              Délier le compte
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale de confirmation : supprimer DÉFINITIVEMENT une clé Garmin (orphelinée) */}
+      {confirmDeleteKey && (
+        <Modal title="Supprimer la clé Garmin" onClose={() => setConfirmDeleteKey(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-3">
+            Supprimer la clé <span className="text-paper">{confirmDeleteKey.connection_label}</span> ?
+          </p>
+          <p className="text-signal font-mono text-xs leading-relaxed mb-5">
+            La clé (chiffrée) et son compte sont purgés de HALex — aucune écriture plateforme.
+            Une clé Garmin est <span className="text-paper">périmable</span> et révocable : pour re-suivre
+            cette personne, il faudra ressaisir une clé sur sa fiche.
+          </p>
+          <div className="flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setConfirmDeleteKey(null)}>
+              Annuler
+            </Btn>
+            <Btn kind="danger" onClick={() => void doDeleteKey()}>
+              Supprimer la clé
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale « Clé Garmin » : la connexion se crée sur la fiche (1 clé
+          = 1 compte — le propre de la clé — lecture seule, révocable par
+          l'athlète à tout moment). En brouillon : pré-rempli `mock://garmin`. */}
+      {garmin && (
+        <Modal title={`Clé Garmin — ${garmin.alias}`} onClose={() => setGarmin(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
+            La clé API Garmin (Personal API) est fournie <span className="text-signal">par l'athlète</span> —
+            jamais d'identifiant ni de mot de passe Garmin.
+            <br />
+            1 clé = 1 compte (le propre de la clé) · lecture seule · révocable à tout moment.
+          </p>
+          <div className="space-y-3">
+            <Field label="Clé API" hint="Chiffrée au repos (AES-256-GCM), jamais réaffichée">
+              <input
+                className={inputClass}
+                type="password"
+                value={garminKey}
+                onChange={(e) => setGarminKey(e.target.value)}
+                placeholder="gapi_…"
+              />
+            </Field>
+            <Field
+              label="URL de base"
+              hint={garminMock ? "Brouillon actif : `mock://garmin` (aucun réseau)" : "Vide = URL de référence"}
+            >
+              <input
+                className={inputClass}
+                value={garminBase}
+                onChange={(e) => setGarminBase(e.target.value)}
+                placeholder={garminMock ? "mock://garmin" : "https://personal.connectapi.garmin.com"}
+              />
+            </Field>
+          </div>
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setGarmin(null)} disabled={garminBusy}>
+              Annuler
+            </Btn>
+            <Btn onClick={() => void doAddGarmin()} disabled={garminBusy || garminKey.trim() === ""}>
+              {garminBusy ? "Création + liaison…" : `Créer + lier à ${garmin.opaque_code}`}
             </Btn>
           </div>
         </Modal>

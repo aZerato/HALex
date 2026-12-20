@@ -1,4 +1,5 @@
 import { loadConfig, type Config } from "./config.js";
+import type { SourceId } from "./connectors/contract.js";
 
 let cached: Config | null = null;
 
@@ -15,7 +16,7 @@ export function getConfig(): Config {
  * Le brouillon est-il actif pour LA SOURCE donnée (clé d'activation
  * indépendante par connecteur) ? C'est ce que lisent les connecteurs.
  */
-export function isMockSource(source: "nolio" | "trainheroic"): boolean {
+export function isMockSource(source: SourceId): boolean {
   const c = getConfig();
   return c.mock?.[source] ?? false;
 }

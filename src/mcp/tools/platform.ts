@@ -33,7 +33,7 @@ export function registerPlatformTools(server: McpServer, gateway: PassthroughGat
         "`athleteId` omis = compte propre du coach (scope /me/). " +
         "Écriture documentée : à utiliser avec soin — le coach est le seul à autoriser.",
       inputSchema: {
-        source: z.enum(["nolio", "trainheroic"]).describe("Plateforme cible"),
+        source: z.enum(["nolio", "trainheroic", "garmin"]).describe("Plateforme cible"),
         athleteId: z
           .string()
           .optional()

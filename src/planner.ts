@@ -1,6 +1,6 @@
 import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
-import type { ExerciseMatch, PlanInput } from "./connectors/contract.js";
+import type { ExerciseMatch, PlanInput, SourceId } from "./connectors/contract.js";
 import { loadConnectionCredentials } from "./sync/orchestrator.js";
 
 /**
@@ -92,7 +92,7 @@ export class Planner {
    * les sources liées). Une source sans implémentation d'écriture renvoie un
    * motif de refus explicite, sans bloquer les autres.
    */
-  async plan(opaqueCode: string, source: "all" | "nolio" | "trainheroic", plan: PlanInput): Promise<PlanOutcome> {
+  async plan(opaqueCode: string, source: "all" | SourceId, plan: PlanInput): Promise<PlanOutcome> {
     const athlete = this.resolveAthlete(opaqueCode);
     if (!athlete) {
       return { athleteId: opaqueCode, alias: "", results: [], note: `Athlète inconnu : ${opaqueCode}` };
@@ -102,7 +102,7 @@ export class Planner {
 
     const results: PlanOutcomeRow[] = [];
     for (const acc of targets) {
-      const connector = registry.get(acc.source as "nolio" | "trainheroic");
+      const connector = registry.get(acc.source as SourceId);
       if (!connector.planWorkout) {
         results.push({ source: acc.source, ok: false, message: "Écriture non implémentée pour cette source.", date: plan.date, name: plan.name });
         continue;

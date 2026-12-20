@@ -5,7 +5,7 @@
 **HALex** est une application locale / auto-hébergée conçue comme un **sas de confidentialité et d'agrégation multi-plateformes** pour coach sportif.
 
 * **Multi-coach isolé :** un déploiement peut héberger plusieurs coachs totalement étanches. Chacun possède son propre référentiel `ATH-XXX`, ses connexions plateformes, ses politiques de confidentialité, sa clé MCP (Bearer) et son 2FA (TOTP). L'administrateur gère uniquement les comptes et des compteurs globaux, sans jamais voir les données des athlètes. L'isolation est structurelle (`coach_id` + clés étrangères en cascade, instances `PrivacyFilter` / `Planner` / `PassthroughGateway` instanciées par `coach_id`).
-* **Zéro changement pour les athlètes :** ils continuent d'utiliser leurs plateformes habituelles (**Nolio**, **TrainHeroic**, et d'autres à venir).
+* **Zéro changement pour les athlètes :** ils continuent d'utiliser leurs plateformes habituelles (**Nolio**, **TrainHeroic**, **Garmin**, et d'autres à venir).
 * **Unification des comptes sous pseudonyme :** le coach associe les comptes externes d'un athlète sous un identifiant opaque (`ATH-042`) et un pseudo (*Faucon*).
 * **Pare-feu de confidentialité :** les données personnelles identifiantes (PII), traces GPS et secrets API sont bloqués structurellement. Les champs sensibles (commentaires libres, poids, santé/biométrie) sont **masqués par défaut** et déblocables champ par champ par le coach avec avertissement explicite.
 * **Exposition MCP & API anonymisée :** un agent IA (**Claude**, **Hermes Agent**, LLM local) interroge HALex par pseudo et par source. Au-delà des lectures filtrées, le passthrough natif (`halex_platform_call`) permet à l'agent de piloter l'API complète des plateformes (structure d'entraînement, allure/zones/RPE, récurrence, `dry_run`…).
@@ -15,7 +15,7 @@
 ## 2. Architecture en Deux Zones Étanches
 
 ```text
-[Sources : Nolio, TrainHeroic, futures plateformes...]
+[Sources : Nolio, TrainHeroic, Garmin, futures plateformes...]
          │  (Identifiants / Tokens chiffrés AES-256-GCM)
          ▼
 ┌─────────────────────────────────────────────────────────────────┐
@@ -96,6 +96,7 @@ halex/
 │   ├── connectors/
 │   │   ├── contract.ts / registry.ts # Interface PlatformConnector + FieldManifest
 │   │   ├── mock.ts / mock-state.ts   # Fixtures déterministes et état brouillon en mémoire
+│   │   ├── garmin/                   # Connecteur Garmin (Personal API, lecture seule)
 │   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
 │   │   └── trainheroic/              # Connecteur TrainHeroic (@trainheroic-unofficial)
 │   ├── sync/orchestrator.ts          # Vérification des comptes (lecture LIVE, sans copie)
@@ -107,7 +108,7 @@ halex/
 │   │   ├── server.ts / format.ts     # Définition des outils MCP et formatage JSON
 │   │   └── tools/                    # athletes, workouts, metrics, history, library, plans, platform
 │   └── web/ui/                       # Interface Coach (React + Vite + Tailwind)
-├── tests/                            # Tests unitaires et intégration (vault, filter, scrub, auth, mock, nolio-v2)
+├── tests/                            # Tests unitaires et intégration (vault, filter, scrub, auth, mock, nolio-v2, garmin)
 ├── e2e-e2e.ts                        # Tests E2E (multi-coach, isolation, MCP, bootstrap, auth)
 ├── Dockerfile / docker-compose.yml / Caddyfile.template
 ├── .env.example
@@ -129,7 +130,7 @@ halex/
   * `HALEX_DB_PATH` : base SQLite réelle (défaut : `./data/halex.db`).
   * `HALEX_MOCK_DB_PATH` : base SQLite brouillon (défaut : `./data/halex-mock.db`).
 * **Mode brouillon (sandbox en mémoire) :**
-  * `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` : `true|false`, activent indépendamment une fausse API en mémoire (zéro requête réseau) pour simuler les lectures et écritures d'un agent.
+  * `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` / `HALEX_MOCK_GARMIN` : `true|false`, activent indépendamment une fausse API en mémoire (zéro requête réseau) pour simuler les lectures et écritures d'un agent.
   * Dès qu'au moins une de ces variables est active, l'application et le MCP basculent sur `HALEX_MOCK_DB_PATH` afin de ne jamais polluer la base réelle. Un redémarrage réinitialise les fixtures en mémoire (`npm run mock:reset` réinitialise le fichier SQLite brouillon).
 * **Authentification & bootstrap :**
   * `HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD` : requis uniquement au premier lancement (base vide) pour créer le premier compte administrateur. Ces variables ne sont plus lues ensuite.

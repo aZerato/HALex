@@ -42,7 +42,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         "d'identifiant externe.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
-        source: z.enum(["nolio", "trainheroic", "all"]).default("all").describe("Plateforme cible (défaut : toutes les sources liées)"),
+        source: z.enum(["nolio", "trainheroic", "garmin", "all"]).default("all").describe("Plateforme cible (défaut : toutes les sources liées)"),
         name: z.string().min(1).describe("Titre de la séance, ex. « Sortie 10 km endurance »"),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu"),
         sportName: z.string().min(1).optional().describe("Sport du catalogue de la plateforme, ex. « Course » / « Cyclisme » — REQUIS pour la planification TEXTE sur Nolio ; ignoré pour une planification STRUCTURÉE (`exercises`), et optionnel pour un bloc texte TrainHeroic"),

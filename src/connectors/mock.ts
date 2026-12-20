@@ -42,7 +42,7 @@ export interface MockWindow {
   source: string;
   account: string;
   window: { startDate: string; endDate: string };
-  profile?: "endurance" | "strength";
+  profile?: "endurance" | "strength" | "garmin";
 }
 
 const STRENGTH_TITLES = [
@@ -97,7 +97,7 @@ function shuffled<T>(arr: T[], rand: () => number): T[] {
   return a;
 }
 
-export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "strength" }): RawWorkout[] {
+export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "strength" | "garmin" }): RawWorkout[] {
   const { source, account, window, profile } = opts;
   const rand = mulberry32(hashSeed(source + ":" + account + ":" + window.startDate + ":" + window.endDate));
   const out: RawWorkout[] = [];
@@ -105,9 +105,40 @@ export function mockWorkouts(opts: MockWindow & { profile: "endurance" | "streng
   const end = Date.parse(window.endDate + "T00:00:00Z") / 86400000;
   const span = Math.min(Math.floor(end - start), 90);
 
-  for (let day = 0; day <= span; day += profile === "endurance" ? 1 + Math.floor(rand() * 2) : 2 + Math.floor(rand() * 2)) {
+  for (let day = 0; day <= span; day += profile === "strength" ? 2 + Math.floor(rand() * 2) : 1 + Math.floor(rand() * 2)) {
     const date = isoAddDays(window.startDate, day);
-    if (profile === "endurance") {
+    if (profile === "garmin") {
+      // Activité GPS (course/cyclisme) : distance + durée + dénivelé. Le GPS
+      // (coordonnées) n'est JAMAIS produit ici — comme en réel, il est
+      // structurellement exclu du `summary` (hard_blocked).
+      const kind = rand();
+      const cycling = kind < 0.3;
+      let distance: number;
+      let durationMin: number;
+      let title: string;
+      if (cycling) {
+        distance = 25 + Math.round(rand() * 40);
+        durationMin = 40 + Math.round(rand() * 50);
+        title = `Cyclisme ${distance} km`;
+      } else {
+        distance = 5 + Math.round(rand() * 8);
+        durationMin = 25 + Math.round(rand() * 40);
+        title = `Course ${distance} km`;
+      }
+      out.push({
+        externalWorkoutId: `garmin-${day}-${source}`,
+        date,
+        title,
+        summary: {
+          type: cycling ? "cycling" : "running",
+          distance_km: distance,
+          duration_min: durationMin,
+          elevation_gain_m: Math.round(20 + rand() * 300),
+        },
+        detail: null,
+        durationMin,
+      });
+    } else if (profile === "endurance") {
       // Cycle type de séance réaliste (coureur amateur) : sorties faciles,
       // fond long, intervalles, rythme — distance + allure par km (splits).
       const kind = rand();
@@ -228,7 +259,24 @@ export function mockMetrics(opts: MockWindow): RawMetric[] {
   for (let day = 0; day <= span; day++) {
     const date = isoAddDays(window.startDate, day);
     if (rand() > 0.25) {
-      if (profile === "strength") {
+      if (profile === "garmin") {
+        // Forme Garmin Personal API : pas/calories/stress (standard) + HRV /
+        // FC repos / sommeil / Body Battery / poids (sensibles, masqués par
+        // défaut). Même graine => mêmes valeurs (déterministe).
+        out.push({
+          date,
+          values: {
+            steps: Math.round(4000 + rand() * 9000),
+            calories: Math.round(180 + rand() * 400),
+            stress: Math.round(20 + rand() * 30),
+            hrv_rmssd: Math.round(40 + rand() * 45),
+            resting_hr: Math.round(50 + rand() * 16),
+            sleep: Math.round((5 + rand() * 3) * 10) / 10,
+            body_battery: Math.round(30 + rand() * 70),
+            body_weight: Math.round((68 + Math.sin(day / 9) * 1.2 + rand() * 0.3) * 10) / 10,
+          },
+        });
+      } else if (profile === "strength") {
         out.push({
           date,
           values: {

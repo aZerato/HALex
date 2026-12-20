@@ -4,7 +4,7 @@ import { registry } from "./connectors/registry.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { scrubRawResponse } from "./privacy/scrub.js";
 import { loadConnectionCredentials } from "./sync/orchestrator.js";
-import type { PassthroughRequest } from "./connectors/contract.js";
+import type { PassthroughRequest, SourceId } from "./connectors/contract.js";
 
 /**
  * Gateway du passthrough natif (ÉCRITURE + LECTURE) — `halex_platform_call`.
@@ -68,7 +68,7 @@ export class PassthroughGateway {
     if (!registry.isKnown(source)) {
       return { ok: false, note: `Source non prise en charge par HALex : ${source}` };
     }
-    const connector = registry.get(source as "nolio" | "trainheroic");
+    const connector = registry.get(source as SourceId);
     if (!connector.passthroughCall) {
       return {
         ok: false,

@@ -15,7 +15,7 @@ export function registerWorkoutTools(server: McpServer, filter: PrivacyFilter): 
         "Jamais d'identifiant externe ni de donnée non autorisée par la politique de confidentialité.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
-        source: z.string().default("all").describe("nolio | trainheroic | all (défaut all)"),
+        source: z.string().default("all").describe("nolio | trainheroic | garmin | all (défaut all)"),
         startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu"),
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu"),
         summaryOnly: z.boolean().default(true).describe("omet le détail série par série (économie de contexte)"),
