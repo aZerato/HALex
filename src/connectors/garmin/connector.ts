@@ -112,6 +112,16 @@ function isMockBase(): boolean {
 }
 
 /**
+ * Brouillon : le `externalId` du compte unique, dérivé de la CLÉ (déterministe)
+ * — chaque clé de démo a SES données (`garmin:self-…`), pas d'état partagé.
+ */
+function mockSelfId(apiKey: string): string {
+  let h = 0;
+  for (const ch of apiKey) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return "self-" + h.toString(36);
+}
+
+/**
  * Échange de la CLÉ API vers un JWT. Le corps de réponse est un **JWT nu**
  * (texte), pas du JSON. `Authorization: ApiKey <clé>` (pas `Bearer`).
  */
@@ -360,7 +370,10 @@ export const garminConnector: PlatformConnector = {
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
     const creds = credsSchema.parse(credsRaw);
     if (isMockBase()) {
-      return [{ externalId: "self", externalName: "Athlète Garmin (démo)" }];
+      // Fausse API : 1 clé = 1 compte — le `self` est dérivé de la CLÉ, pour
+      // que chaque clé de démo porte SES données (pas d'état mock partagé
+      // entre plusieurs clés d'athlètes différentes).
+      return [{ externalId: mockSelfId(creds.api_key), externalName: "Athlète Garmin (démo)" }];
     }
     const base = effectiveBase(creds);
     // Vérification dure : la clé échange un JWT (sinon 401/403).

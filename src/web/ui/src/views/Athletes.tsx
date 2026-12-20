@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type AthleteRow, type ConnectionRow } from "../api.js";
+import { api, type AthleteRow, type ConnectionRow, type ConnectorInfo } from "../api.js";
 import { Btn, Field, Modal, Panel, Section, inputClass } from "../ui.js";
 
 type AvailableAccount = { id: string; external_name: string; source: string; connection_label: string };
@@ -81,11 +81,22 @@ function AccountCheck({ acc }: { acc: LinkedAccount }) {
  *    plateformes liées (1, 2, 3+).
  * Nom réel uniquement dans cette UI privée ; code opaque ATH-XXX généré.
  */
-export function Athletes() {
+export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string) => void }) {
   const [athletes, setAthletes] = useState<AthleteRow[]>([]);
   const [available, setAvailable] = useState<AvailableAccount[]>([]);
   const [error, setError] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
+
+  // Clé Garmin (Personal API) — 1 clé = 1 compte, lecture seule : la
+  // connexion se crée DROIT sur la fiche (pas d'écran Connexions générique)
+  // et le compte unique (le propre de la clé) est lié en une même opération.
+  const [garmin, setGarmin] = useState<AthleteRow | null>(null);
+  const [garminKey, setGarminKey] = useState("");
+  const [garminBase, setGarminBase] = useState("");
+  const [garminBusy, setGarminBusy] = useState(false);
+  // Brouillon Garmin actif (clé HALEX_MOCK_GARMIN) : le formulaire est
+  // pré-rempli `mock://garmin` (aucun réseau, 1 compte `self`).
+  const [garminMock, setGarminMock] = useState(false);
 
   // filtres du référentiel
   const [mode, setMode] = useState<FilterMode>("all");
@@ -103,12 +114,14 @@ export function Athletes() {
   const [confirmDelete, setConfirmDelete] = useState<AthleteRow | null>(null);
 
   async function refresh() {
-    const [rows, avail] = await Promise.all([
+    const [rows, avail, cat] = await Promise.all([
       api.get<AthleteRow[]>("/api/v1/athletes"),
       api.get<AvailableAccount[]>("/api/v1/links/available"),
+      api.get<ConnectorInfo[]>("/api/v1/connectors"),
     ]);
     setAthletes(rows);
     setAvailable(avail);
+    setGarminMock(cat.find((c) => c.id === "garmin")?.mockActive === true);
   }
 
   useEffect(() => {
@@ -233,6 +246,55 @@ export function Athletes() {
     }
   }
 
+  /**
+   * Ouvre la modale « Clé Garmin » de la fiche : 1 clé = 1 compte (le propre
+   * de la clé, lecture seule, révocable par l'athlète). En brouillon, le
+   * formulaire est pré-rempli `mock://garmin` (fausse API en mémoire).
+   */
+  function openGarmin(a: AthleteRow) {
+    setGarmin(a);
+    setGarminKey(garminMock ? "mock" : "");
+    setGarminBase(garminMock ? "mock://garmin" : "");
+  }
+
+  /**
+   * Une étape : créer la connexion Garmin (clé chiffrée AES-256-GCM) →
+   * vérification d'office (échange de token = la passe unique) → liaison du
+   * compte unique (le propre de la clé) à la fiche. En échec de vérification,
+   * la connexion orpheline (aucun compte à rattacher) est supprimée.
+   */
+  async function doAddGarmin() {
+    const a = garmin;
+    if (!a) return;
+    setGarminBusy(true);
+    setError("");
+    try {
+      const r = await api.post<{ id: string; check: { ok: boolean; accounts?: number; error?: string } }>(
+        "/api/v1/connections",
+        {
+          source: "garmin",
+          label: `Garmin — ${a.alias}`,
+          credentials: { api_key: garminKey.trim(), base_url: garminBase },
+        },
+      );
+      if (r.check.ok !== true) {
+        await api.del(`/api/v1/connections/${r.id}`);
+        throw new Error(`Clé refusée : ${r.check.error ?? "vérification échouée"}`);
+      }
+      const accs = await api.get<{ id: string; label: string }[]>(`/api/v1/connections/${r.id}/accounts`);
+      if (accs.length === 0) throw new Error("Aucun compte découvert pour cette clé.");
+      await api.post(`/api/v1/athletes/${a.id}/links`, { source: "garmin", platform_account_id: accs[0]!.id });
+      setGarmin(null);
+      setGarminKey("");
+      setGarminBase("");
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setGarminBusy(false);
+    }
+  }
+
   const filtered = athletes.filter((a) => {
     const linked = linkedOf(a);
     const n = linked.length;
@@ -339,12 +401,21 @@ export function Athletes() {
                         <span className="font-display text-lg font-black tracking-tight">{a.alias}</span>
                         <span className="font-mono text-xs text-signal">{a.opaque_code}</span>
                       </div>
-                      <button
-                        onClick={() => setConfirmDelete(a)}
-                        className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
-                      >
-                        Supprimer
-                      </button>
+                      <div className="flex items-center gap-3">
+                        <button
+                          onClick={() => onOpenPrivacy(a.id)}
+                          title="Ouvrir « Gouvernance & confidentialité » sur la surcharge de cette fiche"
+                          className="font-mono text-[10px] tracking-[0.12em] uppercase text-paper-dim hover:text-paper transition-colors"
+                        >
+                          Confidentialité
+                        </button>
+                        <button
+                          onClick={() => setConfirmDelete(a)}
+                          className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                        >
+                          Supprimer
+                        </button>
+                      </div>
                     </div>
 
                     {linked.length === 0 ? (
@@ -368,6 +439,20 @@ export function Athletes() {
                           );
                         })}
                       </div>
+                    )}
+
+                    {/* Garmin : la clé API se saisit DROIT ici (1 clé = 1
+                        compte, lecture seule, révocable) — pas d'écran
+                        Connexions générique. Cachée dès que la fiche a une
+                        liaison garmin. */}
+                    {!linked.some((s) => s.source === "garmin") && (
+                      <button
+                        onClick={() => openGarmin(a)}
+                        title="Créer la connexion Garmin (clé API de l'athlète) et lier le compte unique à cette fiche, en une étape"
+                        className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
+                      >
+                        Garmin · clé API personnelle — ajouter
+                      </button>
                     )}
                   </Panel>
                 );
@@ -451,6 +536,50 @@ export function Athletes() {
             </Btn>
             <Btn kind="danger" onClick={() => void doDelete()}>
               Supprimer la fiche
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale « Clé Garmin » : la connexion se crée sur la fiche (1 clé
+          = 1 compte — le propre de la clé — lecture seule, révocable par
+          l'athlète à tout moment). En brouillon : pré-rempli `mock://garmin`. */}
+      {garmin && (
+        <Modal title={`Clé Garmin — ${garmin.alias}`} onClose={() => setGarmin(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
+            La clé API Garmin (Personal API) est fournie <span className="text-signal">par l'athlète</span> —
+            jamais d'identifiant ni de mot de passe Garmin.
+            <br />
+            1 clé = 1 compte (le propre de la clé) · lecture seule · révocable à tout moment.
+          </p>
+          <div className="space-y-3">
+            <Field label="Clé API" hint="Chiffrée au repos (AES-256-GCM), jamais réaffichée">
+              <input
+                className={inputClass}
+                type="password"
+                value={garminKey}
+                onChange={(e) => setGarminKey(e.target.value)}
+                placeholder="gapi_…"
+              />
+            </Field>
+            <Field
+              label="URL de base"
+              hint={garminMock ? "Brouillon actif : `mock://garmin` (aucun réseau)" : "Vide = URL de référence"}
+            >
+              <input
+                className={inputClass}
+                value={garminBase}
+                onChange={(e) => setGarminBase(e.target.value)}
+                placeholder={garminMock ? "mock://garmin" : "https://personal.connectapi.garmin.com"}
+              />
+            </Field>
+          </div>
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setGarmin(null)} disabled={garminBusy}>
+              Annuler
+            </Btn>
+            <Btn onClick={() => void doAddGarmin()} disabled={garminBusy || garminKey.trim() === ""}>
+              {garminBusy ? "Création + liaison…" : `Créer + lier à ${garmin.opaque_code}`}
             </Btn>
           </div>
         </Modal>

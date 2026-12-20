@@ -10,8 +10,12 @@ import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from ".
  * connexion `mock://` (credentials fictifs). En Réelle : formulaire
  * dynamique issu de l'`authSchema` (credentials chiffrés AES-256-GCM,
  * jamais réaffichés — masquage ••••).
+ *
+ * GARMIN : pas de « Configurer la connexion » ici — 1 clé = 1 compte (le
+ * propre de la clé, lecture seule) : la connexion se crée sur la fiche de
+ * l'athlète (écran 02). La carte n'est qu'un rappel + raccourci.
  */
-export function Connections() {
+export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) {
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [connections, setConnections] = useState<ConnectionRow[]>([]);
   const [selected, setSelected] = useState<string>("");
@@ -134,22 +138,39 @@ export function Connections() {
                       </span>
                     )}
                   </div>
-                  <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
-                    {c.mockActive
-                      ? "Fake API / en mémoire : zéro réseau, état éphémère (perdu au redémarrage). Aucune connexion réelle."
-                      : "Les identifiants ne seront jamais réaffichés."}
-                  </p>
-                  <div className="mt-3">
-                    {c.mockActive ? (
-                      <Btn kind="ghost" disabled={hasConn || busy !== null} onClick={() => void activateMock(c.id)}>
-                        {hasConn ? "Brouillon actif" : "Activer le brouillon"}
-                      </Btn>
-                    ) : (
-                      <Btn kind="ghost" disabled={busy !== null} onClick={() => pickConnector(c.id)}>
-                        {hasConn ? "Ajouter une connexion" : "Configurer la connexion"}
-                      </Btn>
-                    )}
-                  </div>
+                  {c.id === "garmin" ? (
+                    <>
+                      <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
+                        {c.mockActive
+                          ? "Brouillon : la clé se saisit aussi sur la fiche (pré-rempli `mock://garmin` — aucun réseau)."
+                          : "1 clé = 1 compte (le propre de la clé, lecture seule, révocable par l'athlète) : la connexion se crée sur la fiche de l'athlète — pas de connexion générique ici."}
+                      </p>
+                      <div className="mt-3">
+                        <Btn kind="ghost" disabled={busy !== null} onClick={onGoToAthletes}>
+                          Ouvrir les fiches athlètes
+                        </Btn>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
+                        {c.mockActive
+                          ? "Fake API / en mémoire : zéro réseau, état éphémère (perdu au redémarrage). Aucune connexion réelle."
+                          : "Les identifiants ne seront jamais réaffichés."}
+                      </p>
+                      <div className="mt-3">
+                        {c.mockActive ? (
+                          <Btn kind="ghost" disabled={hasConn || busy !== null} onClick={() => void activateMock(c.id)}>
+                            {hasConn ? "Brouillon actif" : "Activer le brouillon"}
+                          </Btn>
+                        ) : (
+                          <Btn kind="ghost" disabled={busy !== null} onClick={() => pickConnector(c.id)}>
+                            {hasConn ? "Ajouter une connexion" : "Configurer la connexion"}
+                          </Btn>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </Panel>
               );
             })}
