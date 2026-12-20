@@ -1,5 +1,11 @@
 # HALex
 
+<div align="center">
+
+<img src="./docs/img/halex_logo.jpeg" alt="HALex Logo" width="150"/>
+
+</div>
+
 **Pour qui ?**
 - Pour vous, que vous soyez coach avec plusieurs athlètes ou simplement athlète !
 
@@ -9,8 +15,9 @@
 - Piloter vos séances avec votre agent : obtenir des retours et des conseils, et même soumettre de nouvelles séances.
 
 **Plateformes compatibles**
-- [Nolio](https://www.nolio.io/) — utilise une clé d'API (voir [ici](./docs/config.md#nolio))
-- [TrainHeroic](https://www.trainheroic.com/) — utilise vos identifiants (nom d'utilisateur / mot de passe)
+- [Nolio (lecture/écriture)](https://www.nolio.io/) — utilise une clé d'API (voir [ici](./docs/config.md#nolio))
+- [TrainHeroic (lecture/écriture)](https://www.trainheroic.com/) — utilise vos identifiants (nom d'utilisateur / mot de passe)
+- [Garmin (lecture)](https://connect.garmin.com/) — clé d'API personnelle (voir [ici](https://developer.garmin.com/gc-developer-program/personal/personal-api))
 
 **MCP / API** : lecture/écriture **ciblée** (planification, passthrough) — chaque réponse passe par le filtre de confidentialité.
 

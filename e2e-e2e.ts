@@ -276,6 +276,28 @@ let garminConnId = "";
   ok(gone.status === 404, "vérif. comptes : route /check retirée (404) — le sync est la passe unique");
 }
 
+// 3h. Délier / relier un compte d'une fiche (par athlète).
+{
+  // `accounts[1]` = le compte nolio lié UNIQUEMENT à ATH-001 (`accounts[0]` est
+  // aussi lié à ATH-002 : un déliement y laisserait le compte hors « non liés »).
+  const targetAcc = accounts[1]!;
+  const rowsU = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const accsU = JSON.parse(rowsU.find((a) => a.opaque_code === "ATH-001")!.linked_accounts) as { source: string; id: string; link_id: string }[];
+  const u = accsU.find((a) => a.id === targetAcc.id)!;
+  const rU = await api.del(`/api/v1/athletes/${ath.id}/links/${u.link_id}`, coachACookie);
+  ok(rU.status === 200, "délier : la liaison ATH-001 ↔ compte nolio est retirée (200)");
+  // NB : `thAccounts[1]` (jamais lié) reste dans la liste « non liés » — on
+  // check la présence/absence du compte ciblé, pas le total.
+  const availU = (await api.get("/api/v1/links/available", coachACookie)).body as { source: string; id: string }[];
+  ok(availU.some((a) => a.source === "nolio" && a.id === targetAcc.id), "délier : le compte réapparaît dans la liste « non liés »");
+  const rowsU2 = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const accsU2 = JSON.parse(rowsU2.find((a) => a.opaque_code === "ATH-001")!.linked_accounts) as { source: string }[];
+  ok(accsU2.length === 2, "délier : ATH-001 garde ses 2 autres comptes (pas de cascade)");
+  await api.post(`/api/v1/athletes/${ath.id}/links`, { source: "nolio", platform_account_id: targetAcc.id }, coachACookie);
+  const availU2 = (await api.get("/api/v1/links/available", coachACookie)).body as { id: string }[];
+  ok(!availU2.some((a) => a.id === targetAcc.id), "relier : le compte est de nouveau lié (plus dans la liste « non liés »)");
+}
+
 // 4. MCP HTTP — Bearer = CLÉ DU COACH A (l'identité du coach).
 {
   const transport = mcpTransport(base, keyA);

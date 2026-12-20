@@ -143,7 +143,7 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                       <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
                         {c.mockActive
                           ? "Brouillon : la clé se saisit aussi sur la fiche (pré-rempli `mock://garmin` — aucun réseau)."
-                          : "1 clé = 1 compte (le propre de la clé, lecture seule, révocable par l'athlète) : la connexion se crée sur la fiche de l'athlète — pas de connexion générique ici."}
+                          : "1 clé = 1 compte (lecture seule, révocable par l'athlète) : la connexion se crée sur la fiche de l'athlète"}
                       </p>
                       <div className="mt-3">
                         <Btn kind="ghost" disabled={busy !== null} onClick={onGoToAthletes}>

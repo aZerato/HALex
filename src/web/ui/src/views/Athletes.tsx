@@ -12,6 +12,7 @@ type LinkedAccount = {
   source: string;
   name: string;
   id: string;
+  link_id: string;
   last_check_at: number | null;
   last_check_ok: number | null;
 };
@@ -112,6 +113,8 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
   // suppression d'une fiche (locale HALex uniquement — aucune écriture plateforme)
   const [confirmDelete, setConfirmDelete] = useState<AthleteRow | null>(null);
+  // délier un compte d'une fiche (local : la source sort du pare-feu pour cet athlète)
+  const [confirmUnlink, setConfirmUnlink] = useState<{ athlete: AthleteRow; acc: LinkedAccount } | null>(null);
 
   async function refresh() {
     const [rows, avail, cat] = await Promise.all([
@@ -240,6 +243,25 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
       // Aucune écriture vers Nolio / TrainHeroic : les données de la plateforme
       // restent intacts.
       await api.del(`/api/v1/athletes/${id}`);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  /**
+   * Délier un compte d'une fiche : retire la LIAISON (local HALex uniquement) —
+   * la source sort immédiatement de l'aperçu « Ce que voit l'IA » et des
+   * lectures MCP de cet athlète. Aucune écriture plateforme ; le compte
+   * réapparaît dans la liste « non liés » et reste rattachable.
+   */
+  async function doUnlink() {
+    if (!confirmUnlink) return;
+    const { athlete, acc } = confirmUnlink;
+    setConfirmUnlink(null);
+    setError("");
+    try {
+      await api.del(`/api/v1/athletes/${athlete.id}/links/${acc.link_id}`);
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -418,26 +440,32 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                       </div>
                     </div>
 
-                    {linked.length === 0 ? (
+                    {linkedAccounts.length === 0 ? (
                       <p className="mt-4 font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint">
                         Aucun compte lié
                       </p>
                     ) : (
                       <div className="mt-4 space-y-2">
-                        {linked.map((s) => {
-                          const acc = linkedAccounts.find((x) => x.source === s.source);
-                          return (
-                            <div key={s.source} className="border hairline px-3 py-2">
-                              <div className="flex items-center justify-between gap-3">
-                                <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
-                                  {s.source}
-                                </span>
-                                {acc && <AccountCheck acc={acc} />}
+                        {linkedAccounts.map((acc) => (
+                          <div key={acc.id} className="border hairline px-3 py-2">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="font-mono text-[10px] tracking-[0.15em] uppercase text-exposed">
+                                {acc.source}
+                              </span>
+                              <div className="flex items-center gap-3">
+                                <AccountCheck acc={acc} />
+                                <button
+                                  onClick={() => setConfirmUnlink({ athlete: a, acc })}
+                                  title={`Délier ce compte de ${a.opaque_code} (action locale : la source sort de l'aperçu et des lectures MCP de cet athlète, aucune écriture plateforme)`}
+                                  className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                                >
+                                  Délier
+                                </button>
                               </div>
-                              <p className="font-mono text-sm text-paper mt-1">{acc?.name ?? "Compte"}</p>
                             </div>
-                          );
-                        })}
+                            <p className="font-mono text-sm text-paper mt-1">{acc.name}</p>
+                          </div>
+                        ))}
                       </div>
                     )}
 
@@ -536,6 +564,29 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
             </Btn>
             <Btn kind="danger" onClick={() => void doDelete()}>
               Supprimer la fiche
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale de confirmation : délier un compte d'une fiche */}
+      {confirmUnlink && (
+        <Modal title="Délier le compte" onClose={() => setConfirmUnlink(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-3">
+            Délier <span className="text-paper">{confirmUnlink.acc.name}</span> ({confirmUnlink.acc.source}) de la
+            fiche <span className="text-paper">{confirmUnlink.athlete.opaque_code}</span> ?
+          </p>
+          <p className="text-signal font-mono text-xs leading-relaxed mb-5">
+            Action <span className="text-paper">locale HALex uniquement</span> : cette source sort immédiatement
+            de l'aperçu « Ce que voit l'IA » et des lectures MCP de cet athlète. Aucune donnée n'est écrite sur la
+            plateforme ; le compte réapparaît dans la liste « non liés » et reste rattachable.
+          </p>
+          <div className="flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setConfirmUnlink(null)}>
+              Annuler
+            </Btn>
+            <Btn kind="danger" onClick={() => void doUnlink()}>
+              Délier le compte
             </Btn>
           </div>
         </Modal>
