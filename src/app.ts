@@ -1,6 +1,6 @@
 import Fastify, { LogController, type FastifyRequest } from "fastify";
 import fastifyStatic from "@fastify/static";
-import { randomUUID } from "node:crypto";
+import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,13 +11,14 @@ import { bootstrapIfFresh } from "./db/migrate.js";
 import { CoachService } from "./coaches.js";
 import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
-import { SyncOrchestrator, loadConnectionCredentials } from "./sync/orchestrator.js";
+import { SyncOrchestrator, loadConnectionCredentials, resolveLiveCredentials, seedLiveTokens } from "./sync/orchestrator.js";
 import { Planner } from "./planner.js";
 import { PassthroughGateway } from "./passthrough.js";
 import { HistoryReader } from "./history.js";
 import { registry } from "./connectors/registry.js";
 import type { SourceId } from "./connectors/contract.js";
 import { encryptCredentials } from "./crypto/vault.js";
+import { DEFAULT_SSO_ENDPOINTS, openSsoSession, type SsoTokens } from "./connectors/garmin/sso.js";
 import { createHalexMcpServer } from "./mcp/server.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { parseCookieHeader, sessionCookieHeader, SESSION_COOKIE } from "./auth/cookies.js";
@@ -158,6 +159,242 @@ async function buildApp(ctx: AppContext) {
     return { ok: true };
   });
 
+  // --- Garmin SSO — LIEN TEMPORAIRE (mode « sans mot de passe ») -----------
+  //   Le coach génère un code à usage unique (`POST /api/v1/athletes/:id/
+  //   garmin-invite`) et l'envoie à l'athlète ; l'athlète ouvre
+  //   `/garmin-link/<code>` (AUCUNE session requise), y saisit SON e-mail +
+  //   mot de passe Garmin ; le serveur fait le flux SSO d'office (login +
+  //   échange DI) puis JETTE l'e-mail + le mot de passe — seule la
+  //   `refresh_token` DI est persistée (chiffrée AES-256-GCM) : la session
+  //   tient du rafraîchissement silencieux, sans re-login (cf.
+  //   `resolveLiveCredentials`). Le code n'est JAMAIS stocké en clair
+  //   (`code_hash` = SHA-256, comme la clé MCP) ; usage unique, TTL 30 min,
+  //   3 tentatives de credentials.
+  const sha256 = (v: string) => createHash("sha256").update(v).digest("hex");
+
+  const inviteSchema = z.object({ username: z.string().min(3), password: z.string().min(4) });
+
+  /**
+   * Page publique du lien temporaire — standalone (pas de React, pas de
+   * session) : le seul identifiant de la fiche montré est le pseudo
+   * `ATH-XXX` (jamais le nom réel).
+   */
+  function garminLinkPage(alias: string | null, status: "active" | "invalid" | "expired" | "consumed" | "locked"): string {
+    const messages: Record<typeof status, string> = {
+      active: "Saisissez votre e-mail et votre mot de passe Garmin ci-dessous. Après la connexion, HALex ne conserve que le jeton de session (chiffré) — ni mot de passe ni e-mail.",
+      invalid: "Ce lien est invalide.",
+      expired: "Ce lien a expiré.",
+      consumed: "Ce lien a déjà été utilisé.",
+      locked: "Ce lien est verrouillé (trop de tentatives).",
+    };
+    const body =
+      status === "active"
+        ? `
+      <p>${messages.active}</p>
+      <form id="f" autocomplete="off">
+        <label>E-mail Garmin
+          <input id="u" type="email" required />
+        </label>
+        <label>Mot de passe Garmin
+          <input id="p" type="password" required />
+        </label>
+        <button id="go" type="submit">Connecter mon compte Garmin</button>
+        <p id="err" hidden></p>
+      </form>
+      <p id="ok" class="ok" hidden></p>`
+        : `<p>${messages[status]} Demandez à votre coach un nouveau lien.</p>`;
+    return `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Connexion Garmin — HALex</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #0b0f14; color: #e9e4d6;
+         font-family: "IBM Plex Sans", system-ui, sans-serif; }
+  main { max-width: 30rem; margin: 10vh auto 0; padding: 0 1.5rem; }
+  h1 { font-family: "Archivo", sans-serif; font-size: 1.4rem; font-weight: 800; letter-spacing: -0.02em; }
+  .sub { color: #b9b4a5; font-size: 0.9rem; margin-bottom: 1.5rem; }
+  .sub strong { color: #ff5a2b; font-family: "IBM Plex Mono", monospace; font-weight: 500; }
+  label { display: block; font-family: "IBM Plex Mono", monospace; font-size: 0.7rem;
+          text-transform: uppercase; letter-spacing: 0.12em; color: #7d7a6e;
+          margin: 0.9rem 0 0.3rem; }
+  input { width: 100%; padding: 0.6rem 0.7rem; background: #171e27; color: #e9e4d6;
+          border: 1px solid #2a3542; border-radius: 0.25rem; font-size: 0.95rem; }
+  input:focus { outline: none; border-color: #ff5a2b; }
+  button { width: 100%; margin-top: 1.2rem; padding: 0.7rem; background: #ff5a2b; color: #0b0f14;
+           border: none; border-radius: 0.25rem; font-weight: 700; font-size: 0.95rem; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  #err { color: #ff5a2b; font-size: 0.85rem; margin-top: 0.8rem; }
+  #ok { color: #57b98a; font-size: 0.95rem; margin-top: 0.8rem; }
+  p { line-height: 1.5; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Connexion Garmin — HALex</h1>
+    <p class="sub">${status === "active" ? `Cette page rattache le compte Garmin à la fiche <strong>${alias}</strong>.` : ""}</p>
+    ${body}
+  </main>
+  ${
+    status === "active"
+      ? `<script>
+document.getElementById("f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const err = document.getElementById("err");
+  const ok = document.getElementById("ok");
+  const btn = document.getElementById("go");
+  btn.disabled = true; btn.textContent = "Connexion en cours…";
+  try {
+    const r = await fetch(location.pathname, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value }),
+    });
+    const b = await r.json().catch(() => ({}));
+    if (r.ok) {
+      document.getElementById("f").hidden = true;
+      ok.hidden = false;
+      ok.textContent = b.message || "Connecté — vous pouvez fermer cette page.";
+    } else {
+      err.hidden = false;
+      err.textContent = b.error || "Échec de la connexion.";
+      btn.disabled = false; btn.textContent = "Réessayer";
+    }
+  } catch {
+    err.hidden = false;
+    err.textContent = "Réseau indisponible — réessayez.";
+    btn.disabled = false; btn.textContent = "Réessayer";
+  }
+});
+</script>`
+      : ""
+  }
+</body>
+</html>`;
+  }
+
+  app.get("/garmin-link/:code", async (req, reply) => {
+    const { code } = req.params as { code: string };
+    const row = db.raw
+      .prepare(
+        `SELECT i.expires_at, i.attempts, i.consumed_at, a.alias
+         FROM garmin_invites i
+         JOIN athletes a ON a.id = i.athlete_id
+         WHERE i.code_hash = ?`,
+      )
+      .get(sha256(code)) as { expires_at: number; attempts: number; consumed_at: number | null; alias: string } | undefined;
+    const now = Date.now();
+    let status: "active" | "invalid" | "expired" | "consumed" | "locked" = "invalid";
+    if (row) {
+      if (row.consumed_at !== null) status = "consumed";
+      else if (row.expires_at < now) status = "expired";
+      else if (row.attempts >= 3) status = "locked";
+      else status = "active";
+    }
+    reply.header("content-type", "text/html; charset=utf-8");
+    return garminLinkPage(status === "active" ? row!.alias : null, status);
+  });
+
+  app.post("/garmin-link/:code", async (req, reply) => {
+    const { code } = req.params as { code: string };
+    let body: z.infer<typeof inviteSchema>;
+    try {
+      body = inviteSchema.parse(req.body);
+    } catch {
+      return reply.code(400).send({ error: "Formulaire incomplet." });
+    }
+    const now = Date.now();
+    const invite = db.raw
+      .prepare("SELECT id, athlete_id, attempts, expires_at, consumed_at FROM garmin_invites WHERE code_hash = ?")
+      .get(sha256(code)) as { id: string; athlete_id: string; attempts: number; expires_at: number; consumed_at: number | null } | undefined;
+    if (!invite || invite.consumed_at !== null) {
+      return reply.code(404).send({ error: "Ce lien est invalide ou a déjà été utilisé." });
+    }
+    if (invite.expires_at < now) {
+      return reply.code(410).send({ error: "Ce lien a expiré — demandez à votre coach un nouveau lien." });
+    }
+    if (invite.attempts >= 3) {
+      return reply.code(423).send({ error: "Trop de tentatives — ce lien est verrouillé. Demandez à votre coach un nouveau lien." });
+    }
+    // XOR : la fiche porte déjà un compte Garmin (clé OU SSO) — rien n'est
+    // créé (le lien n'est pas consommé, pas de tentative incrémentée : ce
+    // n'est pas un échec de credentials).
+    const existing = db.raw
+      .prepare("SELECT id FROM athlete_links WHERE athlete_id = ? AND source = 'garmin'")
+      .get(invite.athlete_id) as { id: string } | undefined;
+    if (existing) {
+      return reply.code(409).send({ error: "Cette fiche a déjà un compte Garmin connecté." });
+    }
+    // Passe de vérification d'office : login SSO + échange DI (la passe
+    // unique — identique au « Créer + lier » du mode e-mail + mot de passe).
+    const mock = config.mock?.garmin === true;
+    let tokens: SsoTokens;
+    if (mock) {
+      // Brouillon : l'échange est FABRIQUÉ (pas de réseau) — credentials de
+      // démo `mock`/`mock` (cohérent avec les connexions `mock://garmin`).
+      if (body.username !== "mock" || body.password !== "mock") {
+        db.raw.prepare("UPDATE garmin_invites SET attempts = attempts + 1 WHERE id = ?").run(invite.id);
+        return reply.code(401).send({ error: "E-mail ou mot de passe Garmin invalide." });
+      }
+      tokens = { accessToken: "mock-access-token", refreshToken: "mock-refresh-token", expiresAt: now + 7_200_000, clientId: "GARMIN_CONNECT_MOBILE_IOS_DI" };
+    } else {
+      try {
+        tokens = await openSsoSession(body.username, body.password, DEFAULT_SSO_ENDPOINTS);
+      } catch (e) {
+        db.raw.prepare("UPDATE garmin_invites SET attempts = attempts + 1 WHERE id = ?").run(invite.id);
+        return reply.code(401).send({ error: e instanceof Error ? e.message : "Connexion Garmin impossible." });
+      }
+    }
+    // Consommation ATOMIQUE (usage unique) : une 2ᵉ POST perd.
+    const consumed = db.raw
+      .prepare("UPDATE garmin_invites SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND expires_at > ?")
+      .run(now, invite.id, now);
+    if (consumed.changes === 0) {
+      return reply.code(404).send({ error: "Ce lien a déjà été utilisé." });
+    }
+    // Création de la connexion : la SEULE credential persistée = la
+    // `refresh_token` DI (chiffrée AES-256-GCM). L'e-mail + le mot de passe
+    // sont JETÉS ici — jamais écrits, jamais loggués.
+    const athleteRow = db.raw
+      .prepare("SELECT alias, coach_id FROM athletes WHERE id = ?")
+      .get(invite.athlete_id) as { alias: string; coach_id: string } | undefined;
+    if (!athleteRow) return reply.code(404).send({ error: "Fiche introuvable." });
+    const connId = randomUUID();
+    const noPassCreds: Record<string, string> = {
+      refresh_token: tokens.refreshToken,
+      client_id: tokens.clientId,
+      base_url: mock ? "mock://garmin" : "",
+    };
+    db.raw
+      .prepare(
+        "INSERT INTO platform_connections (id, coach_id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, 'garmin', ?, ?, ?)",
+      )
+      .run(connId, athleteRow.coach_id, `Garmin — ${athleteRow.alias}`, encryptCredentials(noPassCreds, config.masterKey), now);
+    // Vérification + découverte du compte (le résolveur est déjà GRIGNÉ :
+    // pas de 2ᵉ échange DI).
+    seedLiveTokens(connId, tokens);
+    try {
+      await sync.syncConnection(connId, { ...noPassCreds, access_token: tokens.accessToken });
+    } catch {
+      return reply
+        .code(500)
+        .send({ error: "La connexion a été créée mais la découverte du compte a échoué — vérifiez depuis l'écran Athlètes." });
+    }
+    const acc = db.raw
+      .prepare("SELECT id FROM platform_accounts WHERE connection_id = ?")
+      .get(connId) as { id: string } | undefined;
+    if (!acc) return reply.code(500).send({ error: "Compte introuvable après vérification." });
+    // Liaison automatique + statut « présent » initialisé.
+    db.raw
+      .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, 'garmin', ?, ?)")
+      .run(randomUUID(), invite.athlete_id, acc.id, now);
+    db.raw.prepare("UPDATE platform_accounts SET last_check_at = ?, last_check_ok = 1 WHERE id = ?").run(now, acc.id);
+    return { ok: true, message: `Compte Garmin connecté à la fiche ${athleteRow.alias}.` };
+  });
+
   // Garde d'auth TOUJOURS active : il y a toujours au moins un admin.
   app.addHook("preHandler", async (req, reply) => {
     const u = req.url.split("?")[0] ?? "";
@@ -266,7 +503,8 @@ async function buildApp(ctx: AppContext) {
   function garminOrphanLabel(connectionId: string): string {
     try {
       const creds = loadConnectionCredentials(db, config.masterKey, connectionId);
-      const isSso = !!(creds.username && creds.password) && !creds.api_key;
+      // SSO = e-mail+mdp OU mode sans mot de passe (`refresh_token`) — pas de clé.
+      const isSso = !creds.api_key && !!((creds.username && creds.password) || creds.refresh_token);
       return isSso ? "Garmin — SSO" : "Garmin — clé API";
     } catch {
       return "Garmin — clé API";
@@ -365,7 +603,7 @@ async function buildApp(ctx: AppContext) {
       .get(id) as { coach_id: string } | undefined;
     if (!conn || conn.coach_id !== me.coachId) throw new Error("Connexion introuvable.");
     try {
-      const creds = loadConnectionCredentials(db, config.masterKey, id);
+      const creds = await resolveLiveCredentials(db, config.masterKey, id);
       const result = await sync.syncConnection(id, creds);
       return result;
     } catch (e) {
@@ -603,6 +841,42 @@ async function buildApp(ctx: AppContext) {
       }
     }
     return { ok: true };
+  });
+
+  // Garmin SSO — LIEN TEMPORAIRE (côté coach) : génère un code à usage unique.
+  //   L'athlète ouvre `/garmin-link/<code>` (sans session) et y saisit SON
+  //   e-mail + mot de passe Garmin ; le serveur fait le flux SSO d'office puis
+  //   jette l'e-mail + le mdp (seule la `refresh_token` DI persiste). Le code
+  //   est renvoyé en clair UNE SEULE FOIS (son SHA-256 seul est stocké) — le
+  //   coach le COPIE et l'envoie à l'athlète. XOR : si la fiche a déjà un
+  //   compte Garmin (clé OU SSO), pas de lien.
+  app.post("/api/v1/athletes/:id/garmin-invite", async (req, reply) => {
+    const me = authed(req)!;
+    const { id } = req.params as { id: string };
+    const owned = db.raw
+      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string } | undefined;
+    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
+    const existing = db.raw
+      .prepare("SELECT id FROM athlete_links WHERE athlete_id = ? AND source = 'garmin'")
+      .get(id) as { id: string } | undefined;
+    if (existing) {
+      return reply
+        .code(409)
+        .send({ error: "Cette fiche a déjà un compte Garmin connecté — pas de lien temporaire." });
+    }
+    const code = randomBytes(24).toString("base64url");
+    const now = Date.now();
+    const ttlMs = 30 * 60 * 1000;
+    db.raw
+      .prepare(
+        "INSERT INTO garmin_invites (id, athlete_id, code_hash, attempts, created_at, expires_at) VALUES (?, ?, ?, 0, ?, ?)",
+      )
+      .run(randomUUID(), id, sha256(code), now, now + ttlMs);
+    // URL absolue : le coach la copie (pas de session requise pour l'ouvrir).
+    const host = (req.headers.host as string) ?? "localhost";
+    const proto = ((req.headers["x-forwarded-proto"] as string) ?? req.protocol) || "http";
+    return { code, url: `${proto}://${host}/garmin-link/${code}`, expiresAt: now + ttlMs };
   });
 
   // --- Gouvernance & confidentialité (SCOPÉ au coach de session) -----------

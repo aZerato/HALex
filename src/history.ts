@@ -1,7 +1,7 @@
 import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
 import type { HistoryQuery, SourceId } from "./connectors/contract.js";
-import { loadConnectionCredentials } from "./sync/orchestrator.js";
+import { resolveLiveCredentials } from "./sync/orchestrator.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { scrubRawResponse } from "./privacy/scrub.js";
 import type {
@@ -137,8 +137,9 @@ export class HistoryReader {
       };
     }
 
-    // 3. Credentials (Zone 1, mémoire uniquement).
-    const creds = loadConnectionCredentials(this.db, this.masterKey, link.connection_id);
+    // 3. Credentials (Zone 1, mémoire uniquement) — « live » : le mode SSO
+    //    sans mot de passe porte un `access_token` résolu (refresh silencieux).
+    const creds = await resolveLiveCredentials(this.db, this.masterKey, link.connection_id);
 
     // 4. Lecture LIVE (Zone 1) — la donnée BRUTE de la plateforme.
     let raw: unknown;

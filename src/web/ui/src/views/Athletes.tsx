@@ -113,6 +113,18 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   // pré-rempli `mock://garmin` (aucun réseau, 1 compte `self`).
   const [garminMock, setGarminMock] = useState(false);
 
+  // Garmin SSO — LIEN TEMPORAIRE (mode « sans mot de passe ») : le coach
+  // génère un code à usage unique, l'athlète ouvre /garmin-link/<code> (sans
+  // session) et y saisit SON e-mail + mot de passe Garmin ; HALex ne
+  // conserve que le jeton de session (refresh_token chiffrée) — ni mdp ni
+  // e-mail. Même XOR que les deux boutons Garmin : caché dès que la fiche a
+  // un lien Garmin.
+  const [invite, setInvite] = useState<AthleteRow | null>(null);
+  const [inviteUrl, setInviteUrl] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteNote, setInviteNote] = useState("");
+  const [inviteCopied, setInviteCopied] = useState(false);
+
   // filtres du référentiel
   const [mode, setMode] = useState<FilterMode>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
@@ -399,6 +411,61 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     }
   }
 
+  /**
+   * Génère le lien temporaire Garmin SSO (`POST /athletes/:id/garmin-invite`)
+   * : le code est à usage unique (30 min), l'athlète l'ouvre SANS session
+   * HALex et y saisit SON e-mail + mot de passe Garmin. Le serveur fait le
+   * flux SSO d'office puis JETTE l'e-mail + le mdp (seule la refresh_token
+   * persiste). Le coach COPIE l'URL et l'envoie à l'athlète.
+   */
+  async function openGarminInvite(a: AthleteRow) {
+    setInvite(a);
+    setInviteUrl("");
+    setInviteNote("");
+    setInviteCopied(false);
+    setInviteBusy(true);
+    setError("");
+    try {
+      const r = await api.post<{ code: string; url: string; expiresAt: number }>(`/api/v1/athletes/${a.id}/garmin-invite`, {});
+      setInviteUrl(r.url);
+    } catch (e) {
+      setError((e as Error).message);
+      setInvite(null);
+    } finally {
+      setInviteBusy(false);
+    }
+  }
+
+  /**
+   * « Vérifier » : recharge le référentiel ; si la fiche a maintenant un
+   * lien Garmin, la modale se ferme (connexion aboutie côté athlète).
+   */
+  async function checkInviteConnected() {
+    if (!invite) return;
+    try {
+      const rows = await api.get<AthleteRow[]>("/api/v1/athletes");
+      const a = rows.find((r) => r.id === invite.id);
+      const linked = a ? (JSON.parse(a.linked || "[]") as { source: string }[]) : [];
+      if (linked.some((s) => s.source === "garmin")) {
+        setInvite(null);
+        setInviteUrl("");
+        await refresh();
+      } else {
+        setInviteNote("L'athlète ne s'est pas encore connecté sur le lien.");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  function copyInviteUrl() {
+    if (!inviteUrl) return;
+    navigator.clipboard
+      .writeText(inviteUrl)
+      .then(() => setInviteCopied(true))
+      .catch(() => setInviteNote("Copie impossible — sélectionnez l'URL manuellement."));
+  }
+
   const filtered = athletes.filter((a) => {
     const linked = linkedOf(a);
     const n = linked.length;
@@ -598,6 +665,13 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
                           Garmin · SSO (e-mail + mdp) — ajouter
+                        </button>
+                        <button
+                          onClick={() => void openGarminInvite(a)}
+                          title="Générer un lien temporaire à usage unique (30 min) : l'athlète l'ouvre SANS session et y saisit SON e-mail + mot de passe Garmin. HALex ne conserve que le jeton de session (chiffré) — ni mot de passe ni e-mail."
+                          className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
+                        >
+                          Garmin SSO — lien temporaire
                         </button>
                       </>
                     )}
@@ -888,6 +962,54 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                 `Créer + lier à ${garmin.opaque_code}`
               )}
             </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale : lien temporaire Garmin SSO (mode « sans mot de passe ») —
+          le coach COPIE l'URL et l'envoie à l'athlète. L'athlète l'ouvre SANS
+          session HALex, y saisit SON e-mail + mot de passe Garmin ; le
+          serveur fait le flux SSO d'office puis jette l'e-mail + le mdp
+          (seule la refresh_token persiste, chiffrée). */}
+      {invite && (
+        <Modal title={`Garmin SSO — lien temporaire · ${invite.alias}`} onClose={() => setInvite(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
+            Envoyez ce lien à l'athlète : il l'ouvre (sans session HALex) et
+            y saisit <span className="text-signal">SON</span> e-mail + mot de
+            passe Garmin. Après la connexion, HALex ne conserve que le jeton
+            de session (chiffré) — ni mot de passe ni e-mail.
+          </p>
+          {inviteBusy ? (
+            <div className="mb-4 flex items-center gap-3 border hairline bg-ink-800 px-3 py-2">
+              <Spinner size={14} />
+              <p className="font-mono text-[10px] tracking-[0.15em] uppercase animate-pulse">
+                Génération du lien…
+              </p>
+            </div>
+          ) : inviteUrl ? (
+            <>
+              <Field label="Lien temporaire (usage unique · 30 min)">
+                <input className={inputClass} readOnly value={inviteUrl} onFocus={(e) => e.target.select()} />
+              </Field>
+              <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
+                Le lien est consommé à la 1ʳᵉ connexion et expire au bout de
+                30 min. L'athlète n'a besoin d'aucun compte HALex.
+              </p>
+              {inviteNote && <p className="mt-2 font-mono text-xs text-signal">{inviteNote}</p>}
+            </>
+          ) : null}
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setInvite(null)}>
+              Fermer
+            </Btn>
+            {inviteUrl && (
+              <>
+                <Btn kind="ghost" onClick={() => void checkInviteConnected()}>
+                  Vérifier la connexion
+                </Btn>
+                <Btn onClick={copyInviteUrl}>{inviteCopied ? "Copié" : "Copier le lien"}</Btn>
+              </>
+            )}
           </div>
         </Modal>
       )}

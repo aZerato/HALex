@@ -62,6 +62,15 @@
 * `linked_at` — `INTEGER`
 * `UNIQUE (athlete_id, source, platform_account_id)` — un compte externe ne peut être rattaché qu'à un seul athlète (index `uq_athlete_link_source_account`)
 
+### `garmin_invites` — Liens temporaires Garmin SSO « sans mot de passe » (Zone 1)
+* `id` — `TEXT PK` (UUID)
+* `athlete_id` — `FK` → `athletes.id` (`ON DELETE CASCADE`) — la fiche à rattacher (scopé transitivement au coach)
+* `code_hash` — `TEXT NOT NULL` — **SHA-256** du code à usage unique (le code en clair n'est **jamais** stocké — recherche par hachage, comme la clé MCP)
+* `attempts` — `INTEGER NOT NULL` (défaut `0`) — 3 échecs de credentials = lien **verrouillé**
+* `created_at` / `expires_at` — `INTEGER` — TTL **30 min**
+* `consumed_at` — `INTEGER NULL` — `NULL` = actif ; horodatage de **consommation** (usage unique : une 2ᵉ POST sur un lien consommé est `404`)
+* Un lien valide le flux SSO d'office (e-mail + mot de passe saisis par l'**athlète** dans sa page publique, sans session) ; après la 1ʳᵉ connexion réussie, HALex **jette** l'e-mail + le mot de passe — seule la `refresh_token` DI persiste (chiffrée dans `platform_connections.credentials_ciphertext`, cf. `docs/features/garmin.md` § 1quater).
+
 ### Absence de tables `workouts` / `metrics` (lecture LIVE)
 Les séances et les métriques ne sont **pas persistées** en base : elles sont lues en direct par le pare-feu (`src/privacy/filter.ts`) lors de chaque requête Zone 2 (résolution du compte lié → déchiffrement des identifiants en Zone 1 → `fetchWorkouts` / `fetchMetrics` → application de la politique et épurement).
 

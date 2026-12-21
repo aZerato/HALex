@@ -1,7 +1,7 @@
 import type { Db } from "../db/client.js";
 import { registry } from "../connectors/registry.js";
 import type { RawMetric, RawWorkout, SourceId } from "../connectors/contract.js";
-import { loadConnectionCredentials } from "../sync/orchestrator.js";
+import { resolveLiveCredentials } from "../sync/orchestrator.js";
 import { PolicyService } from "./policy-service.js";
 
 /**
@@ -186,7 +186,7 @@ export class PrivacyFilter {
         // Lecture LIVE (Zone 1) : la donnée BRUTE vient de la plateforme.
         let rows: RawWorkout[];
         try {
-          const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connectionId);
+          const creds = await resolveLiveCredentials(this.db, this.masterKey, acc.connectionId);
           rows = await connector.fetchWorkouts(
             creds,
             { externalId: acc.externalId, externalName: acc.externalName },
@@ -251,7 +251,7 @@ export class PrivacyFilter {
       for (const acc of accounts) {
         let rows: RawMetric[];
         try {
-          const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connectionId);
+          const creds = await resolveLiveCredentials(this.db, this.masterKey, acc.connectionId);
           rows = await connector.fetchMetrics(
             creds,
             { externalId: acc.externalId, externalName: acc.externalName },

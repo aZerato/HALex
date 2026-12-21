@@ -11,7 +11,7 @@ import type {
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
 import { isMockSource } from "../../config-loader.js";
 import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
-import { DEFAULT_SSO_ENDPOINTS, GarminSsoSession, nativeHeaders, type SsoEndpoints } from "./sso.js";
+import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHeaders, type SsoEndpoints } from "./sso.js";
 
 /**
  * Connecteur Garmin — **deux modes d'authentification** sur la même source :
@@ -37,8 +37,20 @@ import { DEFAULT_SSO_ENDPOINTS, GarminSsoSession, nativeHeaders, type SsoEndpoin
  * redémarrage ou sur 401). Les données/écritures vont sur
  * `https://connectapi.garmin.com/…` en `Authorization: Bearer <access_token>`.
  *
+ * **MODE SSO SANS MOT DE PASSE (lien temporaire) — NOUVEAU.** L'athlète saisit
+ * ses credentials dans le lien temporaire (`/garmin-link/<code>`, généré par
+ * le coach) ; HALex fait le login d'office et **jette l'e-mail + le mot de
+ * passe** : seule la `refresh_token` DI est persistée (chiffrée). La session
+ * tient du **rafraîchissement silencieux** du DI (`grant_type=refresh_token`
+ * — `src/connectors/garmin/sso.ts`) : pas de login, pas de re-login, survit
+ * aux redémarrages. Résolu par `resolveLiveCredentials` (le SEUL point par
+ * lequel les credentials atteignent le connecteur) — y compris le
+ * re-chiffrement de la ligne quand le serveur ROTATIONNE le `refresh_token`.
+ * Échec du refresh = fiche inerte jusqu'au prochain lien (pas de repli).
+ *
  * Le **MODE est dérivé de la forme des credentials** : `api_key` présent →
- * lecture seule ; `username`+`password` (sans `api_key`) → SSO.
+ * lecture seule ; `username`+`password` (sans `api_key`) → SSO ;
+ * `refresh_token` (sans `api_key`, sans `username`) → SSO sans mot de passe.
  *
  * **Écriture (mode SSO uniquement)** : `planWorkout` (template
  * `POST /workout-service/workout` + agenda `POST
@@ -102,6 +114,11 @@ interface GarminCreds {
   api_key?: string;
   username?: string;
   password?: string;
+  // MODE SANS MOT DE PASSE (lien temporaire) : seule la `refresh_token` DI est
+  // persistée ; `access_token` est résolu en mémoire (refresh silencieux).
+  refresh_token?: string;
+  client_id?: string;
+  access_token?: string;
   base_url?: string;
 }
 
@@ -115,21 +132,33 @@ const credsSchema = z
     api_key: z.string().min(1).optional(),
     username: z.string().min(1).optional(),
     password: z.string().min(1).optional(),
+    // MODE SANS MOT DE PASSE (lien temporaire) : le `refresh_token` DI est
+    // la SEULE credential persistée (l'e-mail + le mdp sont jetés après le
+    // 1er login). `access_token` : résolu en mémoire par
+    // `resolveLiveCredentials` (refresh silencieux), jamais persisté.
+    refresh_token: z.string().min(1).optional(),
+    client_id: z.string().min(1).optional(),
+    access_token: z.string().min(1).optional(),
     // Le formulaire UI envoie "" pour un champ laissé vide : accepté, puis
     // normalisé vers l'URL de référence du MODE (voir effectiveBase).
     base_url: z.union([z.string().min(1), z.literal("")]).optional(),
   })
   .refine(
-    (c) => (c.api_key ? true : !!(c.username && c.password)),
-    { message: "Garmin : identifiants incomplets (clé API, ou e-mail + mot de passe)." },
+    (c) => (c.api_key ? true : c.refresh_token ? true : !!(c.username && c.password)),
+    { message: "Garmin : identifiants incomplets (clé API, ou e-mail + mot de passe, ou refresh_token)." },
   );
 
 const DEFAULT_BASE = "https://personal.connectapi.garmin.com";
 const PERSONAL_BASE = "https://connectapi.garmin.com";
 
-/** MODE : `username`+`password` (sans clé) = SSO ; sinon clé API. */
+/** MODE SANS MOT DE PASSE : `refresh_token` (sans clé, sans username). */
+function isNoPasswordMode(creds: GarminCreds): boolean {
+  return !creds.api_key && !!creds.refresh_token && !creds.username;
+}
+
+/** MODE COMPTE PERSONNEL : SSO e-mail+mdp OU SSO sans mot de passe. */
 function isPersonalMode(creds: GarminCreds): boolean {
-  return !creds.api_key && !!creds.username && !!creds.password;
+  return (!creds.api_key && !!(creds.username && creds.password)) || isNoPasswordMode(creds);
 }
 
 /** Brouillon : l'autorité UNIQUE est la clé env `HALEX_MOCK_GARMIN`. */
@@ -150,10 +179,7 @@ function effectiveBase(creds: GarminCreds): string {
  * sinon les URLs de référence Garmin (production).
  */
 function ssoEndpointsFor(creds: GarminCreds): SsoEndpoints {
-  const base = (creds.base_url ?? "").trim();
-  if (!base) return DEFAULT_SSO_ENDPOINTS;
-  const root = base.replace(/\/+$/, "");
-  return { ssoBase: root, diTokenUrl: `${root}/di-oauth2-service/oauth/token`, loginDelayMs: 0 };
+  return endpointsForBaseUrl(creds.base_url ?? "");
 }
 
 /**
@@ -439,10 +465,27 @@ async function personalRequest(
         ...(init?.headers as Record<string, string> | undefined),
       },
     });
-  const session = isMockBase() ? undefined : getSession(creds);
-  if (!session) {
+  if (isMockBase()) {
     return run("mock-access-token");
   }
+  if (isNoPasswordMode(creds)) {
+    // MODE SANS MOT DE PASSE : le token est résolu par `resolveLiveCredentials`
+    // (refresh silencieux du DI — JAMAIS de login ici). Un 401 = la session a
+    // expiré/révoquée : message lisible, pas de re-tente (le re-login est
+    // impossible par conception — c'est le « lien temporaire » qui régénère).
+    const token = creds.access_token;
+    if (!token) {
+      throw new Error("Garmin : session expirée — le lien temporaire doit être régénéré.");
+    }
+    const res = await run(token);
+    if (res.status === 401) {
+      throw new Error(
+        "Garmin : le token SSO a été refusé (401) — session expirée ou révoquée ; régénérez le lien temporaire.",
+      );
+    }
+    return res;
+  }
+  const session = getSession(creds);
   let token = await session.getToken();
   let res = await run(token);
   if (res.status === 401) {
@@ -565,6 +608,11 @@ export const garminConnector: PlatformConnector = {
     if (isPersonalMode(creds)) {
       if (isMockBase()) {
         // Fausse API : pas de SSO réel — le compte `self` du login existe.
+        return [{ ...SELF_ACCOUNT }];
+      }
+      if (isNoPasswordMode(creds)) {
+        // MODE SANS MOT DE PASSE : le résolveur a prouvé le token (refresh
+        // silencieux abouti) — le compte unique est le compte du login.
         return [{ ...SELF_ACCOUNT }];
       }
       // La vérification dure = le login SSO aboutit (1 login par processus).

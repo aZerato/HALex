@@ -44,6 +44,8 @@ export interface SsoTokens {
   refreshToken: string;
   /** Échéance du `access_token` (epoch ms). */
   expiresAt: number;
+  /** Le `DI_CLIENT_ID` accepté par le serveur (rotation à l'échange). */
+  clientId: string;
 }
 
 /**
@@ -63,6 +65,17 @@ export const DEFAULT_SSO_ENDPOINTS: SsoEndpoints = {
   ssoBase: "https://sso.garmin.com",
   diTokenUrl: "https://diauth.garmin.com/di-oauth2-service/oauth/token",
 };
+
+/**
+ * Endpoints SSO à partir de la `base_url` d'une connexion : vide = les URLs
+ * de référence Garmin (production) ; sinon (émulation/tests) sous CETTE base
+ * + délai anti-WAF nul.
+ */
+export function endpointsForBaseUrl(base: string): SsoEndpoints {
+  const root = (base ?? "").trim().replace(/\/+$/, "");
+  if (!root) return DEFAULT_SSO_ENDPOINTS;
+  return { ssoBase: root, diTokenUrl: `${root}/di-oauth2-service/oauth/token`, loginDelayMs: 0 };
+}
 
 /** Constantes de l'app mobile iOS (le flux de référence). */
 const IOS_SSO_CLIENT_ID = "GCM_IOS_DARK";
@@ -275,52 +288,115 @@ async function mobileLogin(email: string, password: string, ep: SsoEndpoints): P
 }
 
 /**
+ * `POST {diTokenUrl}` (échange service_ticket OU refresh) — mêmes headers
+ * natifs + `Authorization: Basic`. `null` si ce `client_id` est refusé /
+ * réponse non exploitable (l'appelant tente le suivant ou lève).
+ */
+async function diTokenPost(
+  ep: SsoEndpoints,
+  clientId: string,
+  form: Record<string, string>,
+): Promise<Record<string, unknown> | null> {
+  const params = new URLSearchParams(form);
+  const res = await fetch(ep.diTokenUrl, {
+    method: "POST",
+    headers: {
+      ...nativeHeaders(),
+      Authorization: basicAuth(clientId),
+      Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Cache-Control": "no-cache",
+    },
+    body: params.toString(),
+  });
+  if (res.status === 429 || res.status === 427) {
+    throw new Error(
+      `Garmin : échange DI bloqué (HTTP ${res.status}) — rate-limit / bot-detection. Réessayez plus tard.`,
+    );
+  }
+  if (!res.ok) return null;
+  try {
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return null; // non-JSON.
+  }
+}
+
+/**
  * Échange DI : `serviceTicketId` → `access_token`/`refresh_token`.
  * Chaque `DI_CLIENT_ID` est essayé à tour (le 1er peut être refusé).
  */
 async function exchangeTicket(ticket: string, ep: SsoEndpoints): Promise<SsoTokens> {
   let lastStatus = 0;
   for (const clientId of DI_CLIENT_IDS) {
-    const form = new URLSearchParams({
+    const data = await diTokenPost(ep, clientId, {
       client_id: clientId,
       service_ticket: ticket,
       grant_type: DI_GRANT_TYPE,
       service_url: IOS_SERVICE_URL,
     });
-    const res = await fetch(ep.diTokenUrl, {
-      method: "POST",
-      headers: {
-        ...nativeHeaders(),
-        Authorization: basicAuth(clientId),
-        Accept: "application/json,text/html;q=0.9,*/*;q=0.8",
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Cache-Control": "no-cache",
-      },
-      body: form.toString(),
-    });
-    if (res.status === 429 || res.status === 427) {
-      throw new Error(
-        `Garmin : échange DI bloqué (HTTP ${res.status}) — rate-limit / bot-detection. Réessayez plus tard.`,
-      );
-    }
-    if (!res.ok) {
-      lastStatus = res.status;
+    if (!data) {
+      lastStatus = 400;
       continue; // ce client id est refusé → on tente le suivant.
-    }
-    let data: Record<string, unknown>;
-    try {
-      data = (await res.json()) as Record<string, unknown>;
-    } catch {
-      continue; // non-JSON → client id suivant.
     }
     const accessToken = data.access_token;
     if (typeof accessToken !== "string" || !accessToken) continue;
     const refreshToken = typeof data.refresh_token === "string" ? data.refresh_token : "";
-    return { accessToken, refreshToken, expiresAt: jwtExp(accessToken) ?? Date.now() + 7200_000 };
+    return { accessToken, refreshToken, expiresAt: jwtExp(accessToken) ?? Date.now() + 7200_000, clientId };
   }
   throw new Error(
     `Garmin : échange DI sans access_token (HTTP ${lastStatus}) — le ticket n'a pas pu être échangé (flux non officiel, sans SLA).`,
   );
+}
+
+/**
+ * RAFRAÎCHISSEMENT SILENCIEUX du DI (`grant_type=refresh_token`) — le chemin
+ * de la référence : le `refresh_token` obtenu à l'échange est rejoué sur le
+ * MÊME endpoint DI (mêmes headers + Basic) **sans login, sans username, sans
+ * mot de passe**. C'est ce qui rend tenable le mode « sans mot de passe » :
+ * après le 1er login (le lien temporaire), plus aucune credential de compte
+ * n'est nécessaire — expiration du `access_token`, 401, redémarrage HALex.
+ *
+ * ROTATION : le serveur peut renvoyer un NOUVEAU `refresh_token` (l'ancien est
+ * alors MORT — cf. la référence : `data.get("refresh_token", old)`).
+ * L'appelant DOIT persister la nouvelle valeur (re-chiffrement de la ligne).
+ */
+export async function refreshDiToken(ep: SsoEndpoints, clientId: string, refreshToken: string): Promise<SsoTokens> {
+  const data = await diTokenPost(ep, clientId, {
+    grant_type: "refresh_token",
+    client_id: clientId,
+    refresh_token: refreshToken,
+  });
+  if (!data) {
+    throw new Error(
+      "Garmin : rafraîchissement silencieux refusé — la session a expiré ou a été révoquée ; le lien temporaire doit être régénéré.",
+    );
+  }
+  const accessToken = data.access_token;
+  if (typeof accessToken !== "string" || !accessToken) {
+    throw new Error(
+      "Garmin : rafraîchissement silencieux sans access_token — session expirée/révoquée ; régénérez le lien temporaire.",
+    );
+  }
+  const rotated = typeof data.refresh_token === "string" && data.refresh_token ? data.refresh_token : refreshToken;
+  return { accessToken, refreshToken: rotated, expiresAt: jwtExp(accessToken) ?? Date.now() + 7200_000, clientId };
+}
+
+/**
+ * Ouverture de session SSO d'office (le « lien temporaire ») : login mobile +
+ * échange DI — la passe UNIQUE de vérification, identique à celle du mode
+ * e-mail + mot de passe. Retourne les tokens : l'`access_token` prouve le
+ * login, le `refresh_token` est la SEULE credential conservée ensuite —
+ * le mdp et l'e-mail sont jetés par l'appelant (ne sont JAMAIS persistés).
+ */
+export async function openSsoSession(email: string, password: string, ep: SsoEndpoints): Promise<SsoTokens> {
+  const r = await mobileLogin(email, password, ep);
+  if (r.mfaRequired) {
+    throw new Error(
+      `Garmin : 2FA (${r.mfaMethod ?? "code"}) requise pour ce compte — le flux de code 2FA n'est pas supporté (désactivez la 2FA du compte pour HALex).`,
+    );
+  }
+  return exchangeTicket(r.ticket!, ep);
 }
 
 /**

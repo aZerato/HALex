@@ -3,7 +3,7 @@ import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { scrubRawResponse } from "./privacy/scrub.js";
-import { loadConnectionCredentials } from "./sync/orchestrator.js";
+import { resolveLiveCredentials } from "./sync/orchestrator.js";
 import type { PassthroughRequest, SourceId } from "./connectors/contract.js";
 
 /**
@@ -121,8 +121,9 @@ export class PassthroughGateway {
       connectionId = link.connection_id;
     }
 
-    // 2. Credentials (Zone 1, mémoire uniquement).
-    const creds = loadConnectionCredentials(this.db, this.masterKey, connectionId);
+    // 2. Credentials (Zone 1, mémoire uniquement) — « live » : le mode SSO
+    //    sans mot de passe porte un `access_token` résolu (refresh silencieux).
+    const creds = await resolveLiveCredentials(this.db, this.masterKey, connectionId);
 
     // 3. Imposition de la cible — l'agent ne nomme jamais un compte.
     const isSelf = externalId === "self";

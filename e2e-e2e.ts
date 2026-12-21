@@ -20,6 +20,7 @@ const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
 const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
 const { createApp } = await import("./src/app.js");
 const { totpCode } = await import("./src/auth/totp.js");
+const { decryptCredentials } = await import("./src/crypto/vault.js");
 
 let pass = 0;
 let fail = 0;
@@ -824,6 +825,84 @@ let garminConnId = "";
   ok(ath3After !== undefined && JSON.parse(ath3After.linked).length === 0, "Garmin SSO : plus de lien Garmin sur ATH-003 (cascade)");
   const delAth3 = await api.del(`/api/v1/athletes/${ath3.id}`, coachACookie);
   ok(delAth3.status === 200, "Garmin SSO : fiche ATH-003 supprimée (nettoyage)");
+}
+
+// 4k. GARMIN SSO — LIEN TEMPORAIRE (mode « sans mot de passe ») : le coach
+//     génère un code à usage unique, l'athlète l'ouvre SANS session et y
+//     saisit SON e-mail + mot de passe Garmin ; HALex fait le flux SSO
+//     d'office puis JETTE l'e-mail + le mdp (seule la refresh_token
+//     persiste, chiffrée AES-256-GCM). Le code n'est JAMAIS stocké en clair
+//     (SHA-256) ; usage unique, TTL 30 min, 3 tentatives.
+{
+  // 1. Fiche ATH-004 (sans lien Garmin).
+  const ath4 = (await api.post("/api/v1/athletes", { real_name: "Quatrième Personne", alias: "Lapin" }, coachACookie)).body as { id: string; opaqueCode: string };
+  ok(ath4.opaqueCode.startsWith("ATH-"), `lien temp. : fiche ${ath4.opaqueCode} générée`);
+
+  // 2. Coach génère le lien temporaire (code + URL absolue).
+  const inv = (await api.post(`/api/v1/athletes/${ath4.id}/garmin-invite`, {}, coachACookie)).body as { code: string; url: string };
+  ok(typeof inv.code === "string" && inv.code.length > 10, "lien temp. : code à usage unique généré");
+  ok(inv.url.includes("/garmin-link/") && inv.url.includes(inv.code), "lien temp. : URL absolue porte le code");
+
+  // 3. L'athlète OUVRE le lien SANS session : la page montre le pseudo
+  //    ATH-XXX (jamais le nom réel).
+  const page = await fetch(base + "/garmin-link/" + inv.code);
+  const html = await page.text();
+  ok(page.status === 200 && /Lapin/.test(html) && /E-mail Garmin/.test(html), "lien temp. : page publique (sans session) — le pseudo, jamais le nom réel");
+  ok(!/Quatrième Personne/.test(html), "lien temp. : le nom réel n'apparaît PAS sur la page publique");
+
+  // 4. L'athlète saisit SON e-mail + mdp (brouillon : mock/mock).
+  const connect = await api.post("/garmin-link/" + inv.code, { username: "mock", password: "mock" });
+  ok(connect.status === 200 && connect.body.ok === true, "lien temp. : connexion d'office aboutie (SSO + DI)");
+
+  // 5. RETENTION « sans mot de passe » : seule la refresh_token persiste —
+  //    l'e-mail + le mdp sont JETÉS (jamais écrits).
+  const connRow = ctx.db.raw
+    .prepare(
+      `SELECT pc.credentials_ciphertext, pc.id AS conn_id
+       FROM platform_connections pc
+       JOIN platform_accounts pa ON pa.connection_id = pc.id
+       JOIN athlete_links l ON l.platform_account_id = pa.id
+       WHERE l.athlete_id = ? AND l.source = 'garmin'`,
+    )
+    .get(ath4.id) as { credentials_ciphertext: string; conn_id: string } | undefined;
+  ok(!!connRow, "lien temp. : connexion créée + liée à la fiche");
+  const dec = decryptCredentials(connRow!.credentials_ciphertext, "a".repeat(64));
+  ok(!!dec.refresh_token && !!dec.client_id, "lien temp. : refresh_token + client_id persistés (chiffrés)");
+  ok(dec.username === undefined && dec.password === undefined, "lien temp. : e-mail + mot de passe JETÉS (non persistés)");
+
+  // 6. La fiche est liée (le compte SSO rattaché à ATH-004).
+  const ath4Rows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
+  const ath4After = ath4Rows.find((a) => a.opaque_code === ath4.opaqueCode);
+  ok(ath4After !== undefined && (JSON.parse(ath4After.linked) as { source: string }[]).some((s) => s.source === "garmin"), "lien temp. : la fiche a un compte Garmin lié");
+
+  // 7. USAGE UNIQUE : une 2ᵉ POST sur le lien consommé → 404.
+  const replay = await api.post("/garmin-link/" + inv.code, { username: "mock", password: "mock" });
+  ok(replay.status === 404, "lien temp. : usage unique — 2ᵉ POST refusée (consommé)");
+  const page2 = await fetch(base + "/garmin-link/" + inv.code);
+  ok(/déjà été utilisé/.test(await page2.text()), "lien temp. : page « consommé » après usage");
+
+  // 8. ÉCHECS de credentials : 3 échecs = lien VERROUILLÉ (nouveau lien).
+  const ath5 = (await api.post("/api/v1/athletes", { real_name: "Cinquième Personne", alias: "Renard" }, coachACookie)).body as { id: string; opaqueCode: string };
+  const inv2 = (await api.post(`/api/v1/athletes/${ath5.id}/garmin-invite`, {}, coachACookie)).body as { code: string };
+  const bad1 = await api.post("/garmin-link/" + inv2.code, { username: "x@y.z", password: "pw123" });
+  const bad2 = await api.post("/garmin-link/" + inv2.code, { username: "x@y.z", password: "pw123" });
+  const bad3 = await api.post("/garmin-link/" + inv2.code, { username: "x@y.z", password: "pw123" });
+  ok(bad1.status === 401 && bad2.status === 401 && bad3.status === 401, "lien temp. : credentials invalides → 401 (3×)");
+  const bad4 = await api.post("/garmin-link/" + inv2.code, { username: "x@y.z", password: "pw123" });
+  ok(bad4.status === 423, "lien temp. : 3 échecs = lien VERROUILLÉ (423)");
+  const pageLock = await fetch(base + "/garmin-link/" + inv2.code);
+  ok(/verrouillé/.test(await pageLock.text()), "lien temp. : page « verrouillé » après 3 échecs");
+
+  // 9. XOR à la génération : une fiche avec lien Garmin → pas de 2ᵉ lien.
+  const invDup = await api.post(`/api/v1/athletes/${ath4.id}/garmin-invite`, {}, coachACookie);
+  ok(invDup.status === 409, "lien temp. : XOR — pas de lien si la fiche a déjà un compte Garmin");
+
+  // 10. Nettoyage : la connexion (cascade compte + lien) + les fiches.
+  const delConn = await api.del(`/api/v1/connections/${connRow!.conn_id}`, coachACookie);
+  ok(delConn.status === 200, "lien temp. : connexion supprimée (cascade compte + lien)");
+  const delAth4 = await api.del(`/api/v1/athletes/${ath4.id}`, coachACookie);
+  const delAth5 = await api.del(`/api/v1/athletes/${ath5.id}`, coachACookie);
+  ok(delAth4.status === 200 && delAth5.status === 200, "lien temp. : fiches supprimées (nettoyage)");
 }
 
 // ============================================================================
