@@ -318,6 +318,18 @@ let garminConnId = "";
   ok(!availG2.some((a) => a.connection_id === garminConnId), "garmin relier : l'orphelin n'est plus dans « non liés »");
 }
 
+// 3j. NOUVELLE FICHE VIDE : `POST /api/v1/athletes` (pseudo, sans compte lié) —
+//   le bouton « Nouvelle fiche vide » de l'écran Athlètes.
+{
+  const blank = await api.post("/api/v1/athletes", { real_name: "Fiche Vide", alias: "fv_test" }, coachACookie);
+  ok(blank.status === 200, "fiche vide : créée (POST /athletes, pseudo sans compte lié)");
+  const blankRows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
+  const blankRow = blankRows.find((a) => a.opaque_code === blank.body.opaqueCode);
+  ok(blankRow !== undefined && JSON.parse(blankRow.linked).length === 0, "fiche vide : sans aucun compte lié (rattachement plus tard)");
+  const delBlank = await api.del(`/api/v1/athletes/${blank.body.id}`, coachACookie);
+  ok(delBlank.status === 200, "fiche vide : supprimée (nettoyage)");
+}
+
 // 4. MCP HTTP — Bearer = CLÉ DU COACH A (l'identité du coach).
 {
   const transport = mcpTransport(base, keyA);
@@ -802,10 +814,16 @@ let garminConnId = "";
   await clientS.close();
 
   // 7. Nettoyage (les compteurs §5d/§5f restent intacts) : fiche + connexion.
+  //    La connexion SSO est LIÉE à ATH-003 : sa suppression cascade sur le
+  //    compte + la liaison (plus de Garmin sur la fiche) — le « Supprimer »
+  //    de la fiche (pas de « Délier » pour Garmin).
+  const delSsoConn = await api.del(`/api/v1/connections/${ssoConn.id}`, coachACookie);
+  ok(delSsoConn.status === 200, "Garmin SSO : connexion supprimée (cascade sur le compte + la liaison)");
+  const ath3Rows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
+  const ath3After = ath3Rows.find((a) => a.opaque_code === "ATH-003");
+  ok(ath3After !== undefined && JSON.parse(ath3After.linked).length === 0, "Garmin SSO : plus de lien Garmin sur ATH-003 (cascade)");
   const delAth3 = await api.del(`/api/v1/athletes/${ath3.id}`, coachACookie);
   ok(delAth3.status === 200, "Garmin SSO : fiche ATH-003 supprimée (nettoyage)");
-  const delSso = await api.del(`/api/v1/connections/${ssoConn.id}`, coachACookie);
-  ok(delSso.status === 200, "Garmin SSO : connexion supprimée (nettoyage)");
 }
 
 // ============================================================================

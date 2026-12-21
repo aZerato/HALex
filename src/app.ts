@@ -432,6 +432,7 @@ async function buildApp(ctx: AppContext) {
                 COALESCE((SELECT json_group_array(json_object('source', l.source)) FROM athlete_links l WHERE l.athlete_id = a.id), '[]') AS linked,
                 COALESCE((SELECT json_group_array(json_object('source', l.source, 'name', pa.external_name,
                                                         'id', pa.id, 'link_id', l.id,
+                                                        'connection_id', pa.connection_id,
                                                         'last_check_at', pa.last_check_at,
                                                         'last_check_ok', pa.last_check_ok))
                           FROM athlete_links l JOIN platform_accounts pa ON pa.id = l.platform_account_id
