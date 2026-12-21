@@ -1,43 +1,55 @@
 import { z } from "zod";
 import type {
   FieldManifestEntry,
-  PlatformAccountRef,
-  PlatformConnector,
+  PassthroughRequest,
+  PassthroughResponse,
+  PlanInput,
+  PlanResult,
   RawMetric,
   RawWorkout,
 } from "../contract.js";
+import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
 import { isMockSource } from "../../config-loader.js";
-import { readMetrics, readWorkouts } from "../mock-state.js";
+import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
+import { DEFAULT_SSO_ENDPOINTS, GarminSsoSession, type SsoEndpoints } from "./sso.js";
 
 /**
- * Connecteur Garmin — **Personal API** (`https://personal.connectapi.garmin.com`).
+ * Connecteur Garmin — **deux modes d'authentification** sur la même source :
  *
- * **Mode « suivi » (implémenté) — CLÉ API par athlète, LECTURE SEULE.**
- * Chaque athlète client fournit SA clé API (partage de suivi) ; HALex ne
- * stocke JAMAIS le e-mail/mot de passe Garmin, uniquement la clé (révocable),
- * chiffrée au repos par le vault. **1 clé = 1 compte** : pas d'énumération de
- * comptes (contrairement à Nolio), le compte unique et
- * lié automatiquement à un `ATH-XXX`.
+ * **MODE CLÉ API (lecture seule) — inchangé.** Personal API
+ * (`https://personal.connectapi.garmin.com`) : 1 clé API = 1 compte,
+ * l'athlète fournit SA clé (révocable), HALex ne stocke jamais de mot de
+ * passe. Échange de token `POST /personalapitoken-service/.../token`
+ * (en-tête `ApiKey <clé>`) → **JWT nu** ; données en `Authorization: Bearer`
+ * + `Accept` wildcard ; quota ~100 req/min ; 429 porte `retryInSeconds`.
+ * **Lecture SEULE** : pas de `planWorkout`/`passthroughCall`/`history`
+ * (refus explicites).
  *
- * Contrat d'auth (vérifié) :
- *  - échange de token : `POST /personalapitoken-service/personal-api/personal-
- *    api-key/token` avec en-tête `Authorization: ApiKey <clé>` → le corps est
- *    un **JWT nu** (texte, pas du JSON), valide ~24 h, **pas de refresh token**.
- *  - appels de données : `Authorization: Bearer <token>` + en-tête `Accept`
- *    wildcard (le `application/json` → HTTP 406).
- *  - quota ~100 req/min ; `429` porte `retryInSeconds` (honorer + retent).
- *  - jour vide → 204 / `null` / `[]`.
+ * **MODE SSO (lecture + écriture) — NOUVEAU.** L'athlète fournit SON e-mail +
+ * mot de passe Garmin (chiffrés au repos AES-256-GCM), rattachés à la fiche
+ * `ATH-XXX` (1 mode par athlète : clé API OU SSO, pas les deux). Le flux
+ * d'auth est le
+ * **SSO mobile Garmin** (non-officiel, `src/connectors/garmin/sso.ts`) :
+ * login mobile (cookies + anti-WAF) → `serviceTicketId` → échange DI
+ * (`diauth.garmin.com/di-oauth2-service/oauth/token`, chaque `DI_CLIENT_ID` à
+ * tour) → `access_token`/`refresh_token`.
+ * La session est **en mémoire** (aucun token persisté ; re-login au
+ * redémarrage ou sur 401). Les données/écritures vont sur
+ * `https://connectapi.garmin.com/…` en `Authorization: Bearer <access_token>`.
  *
- * **Plafonds de plage** (catégorie officielle) : `steps`/`stress` ≤ 28 j,
- * `hydration`/`sleep`/`bodyBattery` ≤ 31 j, `weight` ≤ 180 j,
- * `dailysummaries` ≤ 1 an (366 j), recherche d'activités `limit` ≤ 200
- * (≥ 250 → 500). On plafonne les fenêtres par endpoint.
+ * Le **MODE est dérivé de la forme des credentials** : `api_key` présent →
+ * lecture seule ; `username`+`password` (sans `api_key`) → SSO.
  *
- * **Lecture SEULE** : l'API Personal est 100 % GET — le connecteur n'implémente
- * ni `planWorkout` ni `passthroughCall` ni `history` (refus explicites en
- * Zone 2). **GPS/PII** : les DTO d'activité portent `startLatitude`/
- * `startLongitude` — ils sont structurellement exclus du `summary`
- * (`hard_blocked`), jamais exposés.
+ * **Écriture (mode SSO uniquement)** : `planWorkout` (template
+ * `POST /workout-service/workout` + agenda `POST
+ * /workout-service/schedule/{id}`) et `passthroughCall` (requête native Bearer).
+ * La cible est le **compte rattaché à l'ATH-XXX** (le compte du login, 1 compte
+ * par connexion) — résolu par le chemin opaque standard
+ * (`halex_plan_workout` → ATH-XXX → Garmin). Le mode CLÉ API reste
+ * **LECTURE SEULE** (refus explicites de `planWorkout`/`passthroughCall`).
+ *
+ * **GPS/PII** : les DTO d'activité portent `startLatitude`/`startLongitude`
+ * — structurellement exclus du `summary` (`hard_blocked`), jamais exposés.
  *
  * En brouillon (clé `HALEX_MOCK_GARMIN` — autorité UNIQUE) : fausse API en
  * mémoire — état gérable, éphémère, zéro réseau.
@@ -87,28 +99,61 @@ const garminManifest: FieldManifestEntry[] = [
 ];
 
 interface GarminCreds {
-  api_key: string;
+  api_key?: string;
+  username?: string;
+  password?: string;
   base_url?: string;
 }
 
-const credsSchema = z.object({
-  api_key: z.string().min(1),
-  // Le formulaire UI envoie "" pour un champ laissé vide : accepté, puis
-  // normalisé vers l'URL de référence (voir effectiveBase).
-  base_url: z.union([z.string().min(1), z.literal("")]).optional(),
-});
+/**
+ * Schéma d'auth : les deux modes sont acceptés, mais EXCLUSIFS. Le formulaire
+ * UI envoie "" pour un champ vide → `z.string().min(1)` sur chaque champ, et
+ * le `.refine` exige soit une clé API, soit username+password.
+ */
+const credsSchema = z
+  .object({
+    api_key: z.string().min(1).optional(),
+    username: z.string().min(1).optional(),
+    password: z.string().min(1).optional(),
+    // Le formulaire UI envoie "" pour un champ laissé vide : accepté, puis
+    // normalisé vers l'URL de référence du MODE (voir effectiveBase).
+    base_url: z.union([z.string().min(1), z.literal("")]).optional(),
+  })
+  .refine(
+    (c) => (c.api_key ? true : !!(c.username && c.password)),
+    { message: "Garmin : identifiants incomplets (clé API, ou e-mail + mot de passe)." },
+  );
 
 const DEFAULT_BASE = "https://personal.connectapi.garmin.com";
+const PERSONAL_BASE = "https://connectapi.garmin.com";
 
-/** `base_url` effective : celle saisie (non vide), sinon l'URL de référence. */
-function effectiveBase(creds: GarminCreds): string {
-  const b = (creds.base_url ?? "").replace(/\/+$/, "");
-  return b.length > 0 ? b : DEFAULT_BASE;
+/** MODE : `username`+`password` (sans clé) = SSO ; sinon clé API. */
+function isPersonalMode(creds: GarminCreds): boolean {
+  return !creds.api_key && !!creds.username && !!creds.password;
 }
 
 /** Brouillon : l'autorité UNIQUE est la clé env `HALEX_MOCK_GARMIN`. */
 function isMockBase(): boolean {
   return isMockSource("garmin");
+}
+
+/** `base_url` effective : celle saisie (non vide), sinon l'URL du MODE. */
+function effectiveBase(creds: GarminCreds): string {
+  const b = (creds.base_url ?? "").replace(/\/+$/, "");
+  if (b.length > 0) return b;
+  return isPersonalMode(creds) ? PERSONAL_BASE : DEFAULT_BASE;
+}
+
+/**
+ * Endpoints SSO : si `base_url` est saisie (émulation/tests), les endpoints
+ * (page sign-in, login, échange DI) sont sous CETTE base + délai anti-WAF nul ;
+ * sinon les URLs de référence Garmin (production).
+ */
+function ssoEndpointsFor(creds: GarminCreds): SsoEndpoints {
+  const base = (creds.base_url ?? "").trim();
+  if (!base) return DEFAULT_SSO_ENDPOINTS;
+  const root = base.replace(/\/+$/, "");
+  return { ssoBase: root, diTokenUrl: `${root}/di-oauth2-service/oauth/token`, loginDelayMs: 0 };
 }
 
 /**
@@ -141,10 +186,10 @@ async function getToken(base: string, apiKey: string): Promise<string> {
 }
 
 /**
- * Requête de DONNÉES : `Authorization: Bearer <token>` + en-tête `Accept`
- * wildcard (obligatoire — `application/json` → HTTP 406). Quota : un `429`
- * est retenté en honorant `retryInSeconds` (2 retents max, attente plafonnée
- * à 30 s).
+ * Requête de DONNÉES (mode CLÉ API) : `Authorization: Bearer <token>` +
+ * en-tête `Accept` wildcard (obligatoire — `application/json` → HTTP 406).
+ * Quota : un `429` est retenté en honorant `retryInSeconds` (2 retents max,
+ * attente plafonnée à 30 s).
  */
 async function garminFetch(base: string, token: string, path: string): Promise<Response> {
   let res: Response;
@@ -222,10 +267,6 @@ interface ActivityRow {
 }
 
 function toRawWorkout(a: ActivityRow): RawWorkout {
-  // Le DTO réel porte `startTimeLocal` (string « YYYY-MM-DD HH:MM:SS », temps
-  // local encodé comme s'il était UTC) et `activityType` = OBJET `{ typeKey }`
-  // (pas une chaîne). `startLocal` n'existe que comme nom de *paramètre* de
-  // tri (le défaut Garmin) — pas comme champ de réponse.
   const date = (str(a.startTimeLocal) ?? "").slice(0, 10);
   const distanceKm = a.distance != null ? Math.round(a.distance / 100) / 10 : null;
   const durationMin = a.duration != null ? Math.round(a.duration / 60) : null;
@@ -272,10 +313,14 @@ async function searchActivities(base: string, token: string, start: string, end:
  * Fusion des métriques quotidiennes (par date) : `dailysummaries` (pas /
  * calories / stress / Body Battery / FC repos), HRV, sommeil, poids. Chaque
  * endpoint est best-effort (un 404/jour vide ne casse pas le lot).
+ *
+ * La fonction de requête (`fetchFn`) est injectée : le MODE CLÉ API passe
+ * `garminFetch` (JWT + en-tête Accept wildcard + retry 429), le MODE SSO
+ * passe `personalRequest` (Bearer `access_token`, re-login sur 401). Même
+ * contrat de services (`connectapi`), seul le transport d'auth diffère.
  */
 async function fetchDailyMetrics(
-  base: string,
-  token: string,
+  fetchFn: (path: string) => Promise<Response>,
   window: { startDate: string; endDate: string },
 ): Promise<Record<string, Record<string, number | string | null>>> {
   const byDate: Record<string, Record<string, number | string | null>> = {};
@@ -289,7 +334,7 @@ async function fetchDailyMetrics(
   {
     const w = clampWindow(window.startDate, window.endDate, 366);
     try {
-      const res = await garminFetch(base, token, `/usersummary-service/v2/dailysummaries?startDate=${w.start}&endDate=${w.end}`);
+      const res = await fetchFn(`/usersummary-service/v2/dailysummaries?startDate=${w.start}&endDate=${w.end}`);
       for (const row of await readList<Record<string, unknown>>(res)) {
         const date = str(row.calendarDate) ?? str(row.date) ?? str(row.calendarDay);
         put(date, "steps", num(row.steps));
@@ -308,7 +353,7 @@ async function fetchDailyMetrics(
   {
     const w = clampWindow(window.startDate, window.endDate, 366);
     try {
-      const res = await garminFetch(base, token, `/hrv-service/hrv/daily/${w.start}/${w.end}`);
+      const res = await fetchFn(`/hrv-service/hrv/daily/${w.start}/${w.end}`);
       for (const row of await readList<Record<string, unknown>>(res)) {
         const date = str(row.calendarDate) ?? str(row.date);
         put(date, "hrv_rmssd", num(row.lastNightAvg) ?? num(row.hrv) ?? num(row.value));
@@ -322,7 +367,7 @@ async function fetchDailyMetrics(
   {
     const w = clampWindow(window.startDate, window.endDate, 31);
     try {
-      const res = await garminFetch(base, token, `/sleep-service/sleep/dailySleepSummariesByDate?startDate=${w.start}&endDate=${w.end}`);
+      const res = await fetchFn(`/sleep-service/sleep/dailySleepSummariesByDate?startDate=${w.start}&endDate=${w.end}`);
       for (const row of await readList<Record<string, unknown>>(res)) {
         const date = str(row.calendarDate) ?? str(row.date);
         const scores = (row.sleepScores ?? {}) as Record<string, { value?: number }>;
@@ -337,7 +382,7 @@ async function fetchDailyMetrics(
   {
     const w = clampWindow(window.startDate, window.endDate, 180);
     try {
-      const res = await garminFetch(base, token, `/weight-service/weight/all/${w.start}/${w.end}`);
+      const res = await fetchFn(`/weight-service/weight/all/${w.start}/${w.end}`);
       for (const row of await readList<Record<string, unknown>>(res)) {
         const date = str(row.calendarDate) ?? str(row.date);
         const g = num(row.weight) ?? num(row.weightInGrams);
@@ -351,15 +396,139 @@ async function fetchDailyMetrics(
   return byDate;
 }
 
+// ---------------------------------------------------------------------------
+// MODE COMPTE PERSONNEL — session SSO en mémoire + données/écritures Bearer.
+// ---------------------------------------------------------------------------
+
+/** Sessions SSO en mémoire (1 par e-mail) : les tokens ne sont JAMAIS persistés. */
+const ssoSessions = new Map<string, GarminSsoSession>();
+
+function getSession(creds: GarminCreds): GarminSsoSession {
+  const email = creds.username!;
+  let s = ssoSessions.get(email);
+  if (!s) {
+    s = new GarminSsoSession(email, creds.password!, ssoEndpointsFor(creds));
+    ssoSessions.set(email, s);
+  }
+  return s;
+}
+
+/**
+ * Requête de données du MODE PERSONNEL : `Authorization: Bearer <access_token>`
+ * (session SSO en mémoire). Sur un `401` métier : re-login (re-login) puis
+ * une seule re-tente. Brouillon : pas de réseau (token factice).
+ */
+async function personalRequest(
+  creds: GarminCreds,
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  const base = effectiveBase(creds);
+  const run = (token: string): Promise<Response> =>
+    fetch(`${base}${path}`, {
+      ...init,
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        ...(init?.headers as Record<string, string> | undefined),
+      },
+    });
+  const session = isMockBase() ? undefined : getSession(creds);
+  if (!session) {
+    return run("mock-access-token");
+  }
+  let token = await session.getToken();
+  let res = await run(token);
+  if (res.status === 401) {
+    session.invalidate();
+    token = await session.getToken();
+    res = await run(token);
+  }
+  return res;
+}
+
+/**
+ * Sport du `PlanInput` → `{ sportTypeId, sportTypeKey, displayOrder }` Garmin
+ * (catalogue `GET /workout-service/workout/types`). Les clés sont celles des
+ * libs de référence ; un refus Garmin (id/ clé invalide) remonte en message.
+ */
+function resolveSportType(name: string | undefined): Record<string, unknown> {
+  const pick = (id: number, key: string, order: number): Record<string, unknown> => ({
+    sportTypeId: id,
+    sportTypeKey: key,
+    displayOrder: order,
+  });
+  const n = (name ?? "").trim().toLowerCase();
+  if (!name) return pick(6, "cardio_training", 6);
+  if (/course|running|run|foot/.test(n)) return pick(1, "running", 1);
+  if (/cycl|cycling|vélo|bike|route/.test(n)) return pick(2, "cycling", 2);
+  if (/nata|swim|natation/.test(n)) return pick(4, "swimming", 3);
+  if (/muscu|force|strength|poids|salle/.test(n)) return pick(5, "strength_training", 5);
+  if (/cardio/.test(n)) return pick(6, "cardio_training", 6);
+  if (/yoga/.test(n)) return pick(7, "yoga", 7);
+  if (/pilates/.test(n)) return pick(8, "pilates", 8);
+  if (/hiit|hi-it|tabata/.test(n)) return pick(9, "hiit", 9);
+  if (/multi/.test(n)) return pick(10, "multi_sport", 10);
+  if (/mobility|mobil|étiret|etirement/.test(n)) return pick(11, "mobility", 11);
+  return pick(3, "other", 3);
+}
+
+/**
+ * `PlanInput` → JSON de template Garmin (`POST /workout-service/workout`).
+ * Un segment unique, un pas « main » à durée fixée (le minimum valide) ;
+ * la `stepOrder` est GLOBALE (1 pour l'unique pas).
+ */
+function buildWorkoutInput(plan: PlanInput): Record<string, unknown> {
+  const sport = resolveSportType(plan.sportName);
+  const durationSec = Math.max(60, (plan.durationMin ?? 30) * 60);
+  const step = {
+    stepOrder: 1,
+    stepType: { stepTypeId: 8, stepTypeKey: "main", displayOrder: 1 },
+    endCondition: { conditionTypeId: 2, conditionTypeKey: "time", displayOrder: 1 },
+    endConditionValue: durationSec,
+  };
+  return {
+    workoutName: plan.name,
+    sportType: sport,
+    estimatedDurationInSecs: durationSec,
+    ...(plan.description?.trim() ? { description: plan.description.trim() } : {}),
+    workoutSegments: [{ segmentOrder: 1, sportType: sport, workoutSteps: [step] }],
+  };
+}
+
+/**
+ * Le `externalId` du mode SSO est TOUJOURS `self` : l'API n'a pas de notion
+ * coach/athlète — le compte unique est celui du login, rattaché à l'ATH-XXX
+ * de la fiche (1 mode par athlète : clé API OU SSO, pas les deux).
+ */
+const SELF_ACCOUNT: PlatformAccountRef = { externalId: "self", externalName: "Compte Garmin (SSO)" };
+
 export const garminConnector: PlatformConnector = {
   id: "garmin",
-  label: "Garmin (Personal API)",
+  label: "Garmin",
   fieldManifest: garminManifest,
   authSchema: [
-    { name: "api_key", label: "Clé API Garmin Personal (par athlète, lecture seule)", type: "apiKey", required: true },
+    {
+      name: "api_key",
+      label: "Clé API Garmin (mode lecture seule — 1 clé = 1 compte, fourni par l'athlète)",
+      type: "apiKey",
+      required: false,
+    },
+    {
+      name: "username",
+      label: "E-mail Garmin (mode SSO — lecture + écriture, le compte rattaché à l'athlète)",
+      type: "text",
+      required: false,
+    },
+    {
+      name: "password",
+      label: "Mot de passe Garmin (mode SSO — chiffré au repos AES-256-GCM, jamais réaffiché)",
+      type: "password",
+      required: false,
+    },
     {
       name: "base_url",
-      label: "URL de l'API (défaut : https://personal.connectapi.garmin.com/)",
+      label: "URL de base (vide = l'URL de référence du mode choisi)",
       type: "text",
       required: false,
     },
@@ -367,22 +536,30 @@ export const garminConnector: PlatformConnector = {
   isMockConnection: () => isMockBase(),
 
   /**
-   * **1 clé = 1 compte** (pas d'énumération) :
-   * Le clé d'API permet l'échange de token (la clé
-   * est valide si elle échange un token JWT). Le nom d'affichage est le guid garmin de l'utilisateur
-   * (profil, jamais de PII persistée au-delà du nom, Zone 1).
+   * Découverte de compte :
+   *  - CLÉ API : 1 clé = 1 compte (lecture seule), nom = profil (jamais de PII
+   *    au-delà du nom d'affichage).
+   *  - SSO : le compte unique est le compte du login (`self`) — rattaché à
+   *    l'ATH-XXX de la fiche ; la « vérification » = le login SSO aboutit.
    */
   async listAccounts(credsRaw: Record<string, string>): Promise<PlatformAccountRef[]> {
     const creds = credsSchema.parse(credsRaw);
+    if (isPersonalMode(creds)) {
+      if (isMockBase()) {
+        // Fausse API : pas de SSO réel — le compte `self` du login existe.
+        return [{ ...SELF_ACCOUNT }];
+      }
+      // La vérification dure = le login SSO aboutit (1 login par processus).
+      await getSession(creds).getToken();
+      return [{ ...SELF_ACCOUNT }];
+    }
+    // --- MODE CLÉ API (inchangé) ---
     if (isMockBase()) {
-      // Fausse API : 1 clé = 1 compte — le `self` est dérivé de la CLÉ, pour
-      // que chaque clé de démo porte SES données (pas d'état mock partagé
-      // entre plusieurs clés d'athlètes différentes).
-      return [{ externalId: mockSelfId(creds.api_key), externalName: "Athlète Garmin (démo)" }];
+      return [{ externalId: mockSelfId(creds.api_key!), externalName: "Athlète Garmin (démo)" }];
     }
     const base = effectiveBase(creds);
     // Vérification dure : la clé échange un JWT (sinon 401/403).
-    const token = await getToken(base, creds.api_key);
+    const token = await getToken(base, creds.api_key!);
     let name = "Compte personnel (Garmin)";
     try {
       const res = await garminFetch(base, token, "/userprofile-service/userprofile/settings");
@@ -405,16 +582,50 @@ export const garminConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawWorkout[]> {
     const creds = credsSchema.parse(credsRaw);
+    if (isPersonalMode(creds)) {
+      if (isMockBase()) {
+        // Fausse API : les templates planifiés du compte `self` (rattaché).
+        return readWorkouts("garmin", "self", "garmin", window);
+      }
+      // Réel : les templates de workout planifiés (workout-service).
+      const res = await personalRequest(creds, "/workout-service/workouts?start=0&limit=100");
+      if (!res.ok) throw new Error(`Garmin : HTTP ${res.status} sur /workout-service/workouts.`);
+      const text = await res.text();
+      let list: Record<string, unknown>[] = [];
+      if (text) {
+        try {
+          const data: unknown = JSON.parse(text);
+          list = Array.isArray(data)
+            ? (data as Record<string, unknown>[])
+            : data && typeof data === "object"
+              ? ((Object.values(data as Record<string, unknown>).find(Array.isArray) as Record<string, unknown>[] | undefined) ?? [])
+              : [];
+        } catch {
+          list = [];
+        }
+      }
+      return list.map((r) => {
+        const sportType = (r.sportType ?? {}) as Record<string, unknown>;
+        const dur = num(r.estimatedDurationInSecs);
+        return {
+          externalWorkoutId: num(r.workoutId) != null ? String(num(r.workoutId)) : `gm-${str(r.workoutUuid) ?? "x"}`,
+          date: str(r.scheduleDate) ?? str(r.date) ?? "",
+          title: str(r.workoutName) ?? "Séance",
+          summary: { type: str(sportType.sportTypeKey) ?? "planned", duration_min: dur != null ? Math.round(dur / 60) : null },
+          detail: null,
+          durationMin: dur != null ? Math.round(dur / 60) : null,
+        };
+      });
+    }
+    // --- MODE CLÉ API (inchangé) ---
     if (isMockBase()) {
-      // Fausse API : état brouillon partagé (les lectures y figurent).
       return readWorkouts("garmin", account.externalId, "garmin", window);
     }
     const base = effectiveBase(creds);
-    const token = await getToken(base, creds.api_key);
+    const token = await getToken(base, creds.api_key!);
     const rows = await searchActivities(base, token, window.startDate, window.endDate);
     // Défense : filtre côté client si l'API ignore les bornes. Le champ est
-    // `startTimeLocal` (voir `toRawWorkout`) — un `startLocal` fantôme
-    // renverrait des dates vides et filtrerait TOUT (aucune séance remontée).
+    // `startTimeLocal` (voir `toRawWorkout`).
     return rows
       .filter((a) => {
         const d = (str(a.startTimeLocal) ?? "").slice(0, 10);
@@ -429,14 +640,205 @@ export const garminConnector: PlatformConnector = {
     window: { startDate: string; endDate: string },
   ): Promise<RawMetric[]> {
     const creds = credsSchema.parse(credsRaw);
+    if (isPersonalMode(creds)) {
+      if (isMockBase()) {
+        // Brouillon : les métriques du compte `self` sur l'état partagé.
+        return readMetrics("garmin", "self", "garmin", window);
+      }
+      // Réel SSO : lecture des métriques quotidiennes sur les MÊMES services
+      // que le mode clé (Bearer SSO sur `connectapi`, pas `personal.`).
+      // La gouvernance de champs (manifeste + hard-block GPS/PII) s'applique
+      // automatiquement en aval (Zone 2) — aucun écart de confidentialité.
+      const byDate = await fetchDailyMetrics((path) => personalRequest(creds, path), window);
+      return Object.keys(byDate)
+        .sort()
+        .map((date) => ({ date, values: byDate[date]! }));
+    }
+    // --- MODE CLÉ API (inchangé) ---
     if (isMockBase()) {
       return readMetrics("garmin", account.externalId, "garmin", window);
     }
     const base = effectiveBase(creds);
-    const token = await getToken(base, creds.api_key);
-    const byDate = await fetchDailyMetrics(base, token, window);
+    const token = await getToken(base, creds.api_key!);
+    const byDate = await fetchDailyMetrics((path) => garminFetch(base, token, path), window);
     return Object.keys(byDate)
       .sort()
       .map((date) => ({ date, values: byDate[date]! }));
+  },
+
+  /**
+   * ÉCRITURE — planifier une séance. **MODE SSO UNIQUEMENT** : la cible est le
+   * compte rattaché à l'ATH-XXX (résolu par le chemin opaque standard — jamais
+   * un `ATH-XXX` inconnu). Le mode CLÉ API est LECTURE SEULE : refus explicite.
+   */
+  async planWorkout(
+    credsRaw: Record<string, string>,
+    _account: PlatformAccountRef,
+    plan: PlanInput,
+  ): Promise<PlanResult> {
+    const creds = credsSchema.parse(credsRaw);
+    if (!isPersonalMode(creds)) {
+      return {
+        ok: false,
+        date: plan.date,
+        name: plan.name,
+        message:
+          "Garmin : la planification n'est disponible que pour le mode SSO (e-mail + mot de passe) — " +
+          "la clé API est en lecture seule. Ajoutez un mode SSO sur la fiche pour planifier.",
+      };
+    }
+    if ((plan.exercises ?? []).length > 0) {
+      return {
+        ok: false,
+        date: plan.date,
+        name: plan.name,
+        message:
+          "Garmin : la planification STRUCTURÉE (bibliothèque d'exercices) n'est pas implémentée — " +
+          "passez une planification TEXTE (nom + sport + durée/distance).",
+      };
+    }
+    if (plan.dryRun) {
+      // DRY-RUN : valide SANS rien écrire (pas de template, pas d'agenda).
+      // L'API Garmin n'a pas de `dry_run` natif : la preview est construite
+      // côté HALex (jamais côté plateforme).
+      const sport = str(resolveSportType(plan.sportName).sportTypeKey) ?? "other";
+      return {
+        ok: true,
+        dryRun: true,
+        date: plan.date,
+        name: plan.name,
+        message: `Dry-run Garmin (SSO) : validation OK, rien d'écrit.`,
+        preview: `Template « ${plan.name} » (${sport}) ~${plan.durationMin ?? 30} min, publié le ${plan.date} + ajouté à l'agenda.`,
+      };
+    }
+    if (isMockBase()) {
+      // Brouillon : la séance entre dans l'état partagé (visible à la lecture
+      // LIVE suivante, façon « la fausse API est modifiée »).
+      const id = `gmown-${plan.date}-${plan.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40)}`;
+      addWorkout("garmin", "self", "garmin", {
+        externalWorkoutId: id,
+        date: plan.date,
+        title: plan.name,
+        summary: { type: str(resolveSportType(plan.sportName).sportTypeKey) ?? "planned", duration_min: plan.durationMin ?? null },
+        detail: null,
+        durationMin: plan.durationMin ?? null,
+      });
+      return {
+        ok: true,
+        externalEventId: id,
+        date: plan.date,
+        name: plan.name,
+        message: `Séance « ${plan.name} » planifiée sur le compte Garmin (SSO) pour le ${plan.date} (brouillon).`,
+      };
+    }
+    // Réel : construit le template, le publie, puis l'ajoute à l'agenda.
+    const body = buildWorkoutInput(plan);
+    const res = await personalRequest(creds, "/workout-service/workout", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const err = (await res.json()) as { message?: string };
+        detail = err.message ? ` — ${err.message}` : "";
+      } catch {
+        /* corps non JSON */
+      }
+      throw new Error(`Garmin : création du workout refusée (HTTP ${res.status})${detail}.`);
+    }
+    const data = (await res.json()) as { workoutId?: number };
+    const workoutId = data.workoutId != null ? String(data.workoutId) : undefined;
+    // Agenda (best-effort) : le template est créé même si l'agenda échoue.
+    if (workoutId) {
+      try {
+        await personalRequest(creds, `/workout-service/schedule/${workoutId}`, {
+          method: "POST",
+          body: JSON.stringify({ date: plan.date }),
+        });
+      } catch {
+        /* agenda best-effort */
+      }
+    }
+    return {
+      ok: true,
+      externalEventId: workoutId,
+      date: plan.date,
+      name: plan.name,
+      message: `Séance « ${plan.name} » planifiée sur le compte Garmin (SSO) pour le ${plan.date}.`,
+    };
+  },
+
+  /**
+   * PASSTHROUGH NATIF — **MODE SSO UNIQUEMENT** (requête Bearer, le compte
+   * rattaché à l'ATH-XXX). Le mode CLÉ API est LECTURE SEULE : refus explicite.
+   * La cible est déjà imposée par le gateway (`src/passthrough.ts`) ; la
+   * réponse est épurée AVANT Zone 2.
+   */
+  async passthroughCall(
+    credsRaw: Record<string, string>,
+    _account: PlatformAccountRef,
+    req: PassthroughRequest,
+  ): Promise<PassthroughResponse> {
+    const creds = credsSchema.parse(credsRaw);
+    if (!isPersonalMode(creds)) {
+      throw new Error(
+        "Garmin : le passthrough natif n'est disponible que pour le mode SSO (e-mail + mot de passe) — " +
+          "la clé API est en lecture seule.",
+      );
+    }
+    if (isMockBase()) {
+      // Brouillon : les lectures/écritures du compte `self` sur l'état partagé.
+      const p = req.path.replace(/\/+$/, "");
+      if (req.method === "GET" && p.startsWith("/workout-service/workouts")) {
+        const rows = readWorkouts("garmin", "self", "garmin");
+        return {
+          status: 200,
+          data: rows.map((r) => ({
+            workoutId: r.externalWorkoutId,
+            workoutName: r.title,
+            estimatedDurationInSecs: r.durationMin ? r.durationMin * 60 : null,
+          })),
+        };
+      }
+      if (req.method === "POST" && p === "/workout-service/workout") {
+        const b = (req.body ?? {}) as Record<string, unknown>;
+        const name = String(b.workoutName ?? "Séance");
+        const id = `gmpas-${new Date().toISOString().slice(0, 10)}-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40)}`;
+        addWorkout("garmin", "self", "garmin", {
+          externalWorkoutId: id,
+          date: new Date().toISOString().slice(0, 10),
+          title: name,
+          summary: { type: "planned" },
+          detail: null,
+          durationMin: null,
+        });
+        return { status: 200, data: { workoutId: id, workoutName: name } };
+      }
+      return { status: 200, data: { ok: true, mock: true } };
+    }
+    // Réel : la requête traverse l'API connect en Bearer (toutes les
+    // fonctionnalités du compte rattaché sont atteignables).
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(req.params ?? {})) params.set(k, v);
+    const qs = params.toString();
+    const path = `${req.path}${qs ? `?${qs}` : ""}`;
+    const init: RequestInit =
+      req.body !== undefined
+        ? { method: req.method, body: JSON.stringify(req.body) }
+        : req.method === "GET"
+          ? {}
+          : { method: req.method };
+    const res = await personalRequest(creds, path, init);
+    const text = await res.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text; // corps non JSON : renvoyé en l'état (épuré ensuite).
+      }
+    }
+    return { status: res.status, data };
   },
 };

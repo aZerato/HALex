@@ -253,27 +253,45 @@ async function buildApp(ctx: AppContext) {
 
   // --- Connexions plateformes (Zone 1 — SCOPÉES au coach de session) -----
   /**
-   * Garmin (1 clé = 1 compte) : une clé qui n'est plus liée à personne ne
-   * doit plus référencer de personne — le libellé est neutralisé
-   * (`Garmin — clé API`). Normalisation à la LECTURE : couvre aussi les
-   * orphelins créés AVANT cette règle (le re-liage remet l'alias de la
-   * fiche courante ; voir POST /athletes/:id/links).
+   * Garmin : une connexion ORPHELINÉE (aucun compte lié) ne doit plus
+   * référencer de personne — le libellé est normalisé selon le MODE
+   * (dérivé de la forme des credentials, Zone 1) : SSO → `Garmin — SSO`,
+   * clé API → `Garmin — clé API`.
+   * Normalisation à la LECTURE : couvre aussi les orphelins créés AVANT
+   * cette règle (le re-liage remet l'alias de la fiche courante ; voir
+   * POST /athletes/:id/links).
+   *
+   * Libellé NEUTRE d'une connexion ORPHELINÉE : dérivé du MODE.
    */
+  function garminOrphanLabel(connectionId: string): string {
+    try {
+      const creds = loadConnectionCredentials(db, config.masterKey, connectionId);
+      const isSso = !!(creds.username && creds.password) && !creds.api_key;
+      return isSso ? "Garmin — SSO" : "Garmin — clé API";
+    } catch {
+      return "Garmin — clé API";
+    }
+  }
+
   function neutralizeOrphanGarminLabels(): void {
-    db.raw
+    const rows = db.raw
       .prepare(
-        `UPDATE platform_connections
-         SET label = 'Garmin — clé API'
-         WHERE source = 'garmin'
-           AND label <> 'Garmin — clé API'
+        `SELECT pc.id, pc.label
+         FROM platform_connections pc
+         WHERE pc.source = 'garmin'
            AND NOT EXISTS (
              SELECT 1
              FROM platform_accounts pa
-             JOIN athlete_links l ON l.platform_account_id = pa.id
-             WHERE pa.connection_id = platform_connections.id
+             WHERE pa.connection_id = pc.id
            )`,
       )
-      .run();
+      .all() as { id: string; label: string }[];
+    for (const row of rows) {
+      const target = garminOrphanLabel(row.id);
+      if (row.label !== target) {
+        db.raw.prepare("UPDATE platform_connections SET label = ? WHERE id = ?").run(target, row.id);
+      }
+    }
   }
 
   app.get("/api/v1/connections", async (req) => {
@@ -510,6 +528,21 @@ async function buildApp(ctx: AppContext) {
       )
       .get(body.platform_account_id, me.coachId) as { id: string } | undefined;
     if (!conn) return reply.code(404).send({ error: "Compte de plateforme introuvable." });
+    // Garmin : 1 mode par athlète (clé API OU SSO — pas les deux). Le compte
+    // est unique par connexion (clé = 1 compte ; SSO = le compte du login) :
+    // si l'athlète a DÉJÀ un lien Garmin, la 2ᵉ liaison (de l'autre mode) est
+    // refusée — le coach doit d'abord délier l'existant.
+    if (body.source === "garmin") {
+      const existing = db.raw
+        .prepare("SELECT id FROM athlete_links WHERE athlete_id = ? AND source = 'garmin'")
+        .get(id) as { id: string } | undefined;
+      if (existing) {
+        return reply.code(409).send({
+          error:
+            "Cet athlète a déjà un compte Garmin lié (clé API ou SSO) — un seul mode par athlète. Déliez d'abord l'existant.",
+        });
+      }
+    }
     const idLink = randomUUID();
     db.raw
       .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, ?, ?, ?)")
@@ -521,8 +554,8 @@ async function buildApp(ctx: AppContext) {
     db.raw
       .prepare("UPDATE platform_accounts SET last_check_at = ?, last_check_ok = 1 WHERE id = ?")
       .run(Date.now(), body.platform_account_id);
-    // Garmin (1 clé = 1 compte) : le libellé de la connexion suit le
-    // PROPRIÉTAIRE COURANT — la fiche à qui la clé est rattachée.
+    // Garmin (1 mode par athlète) : le libellé de la connexion suit le
+    // PROPRIÉTAIRE COURANT — la fiche à qui le compte est rattaché.
     if (body.source === "garmin") {
       const aliasRow = db.raw
         .prepare("SELECT alias FROM athletes WHERE id = ?")
@@ -547,8 +580,8 @@ async function buildApp(ctx: AppContext) {
       .get(id, me.coachId) as { id: string } | undefined;
     if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
     // La liaison avant retrait : pour Garmin, le libellé de la connexion doit
-    // perdre l'alias de l'athlète dès que le compte devient orphelin — la clé
-    // n'est plus à personne.
+    // perdre l'alias de l'athlète dès que le compte devient orphelin (clé API
+    // ou SSO) — il n'est plus à personne.
     const link = db.raw
       .prepare("SELECT source, platform_account_id FROM athlete_links WHERE id = ? AND athlete_id = ?")
       .get(linkId, id) as { source: string; platform_account_id: string } | undefined;
@@ -563,8 +596,8 @@ async function buildApp(ctx: AppContext) {
           .get(link.platform_account_id) as { connection_id: string } | undefined;
         if (connRow) {
           db.raw
-            .prepare("UPDATE platform_connections SET label = 'Garmin — clé API' WHERE id = ? AND source = 'garmin'")
-            .run(connRow.connection_id);
+            .prepare("UPDATE platform_connections SET label = ? WHERE id = ? AND source = 'garmin'")
+            .run(garminOrphanLabel(connRow.connection_id), connRow.connection_id);
         }
       }
     }

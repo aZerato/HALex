@@ -11,16 +11,20 @@ import { json, err } from "../format.js";
  * dehors. Le résultat ne contient que l'opaque + le récapitulatif.
  *
  * Deux formes :
- *   - TEXTE (pas d'`exercises`) : sport/distance/RPE/durée — Nolio, ou bloc
- *     texte TrainHeroic. `sportName` requis pour Nolio.
+ *   - TEXTE (pas d'`exercises`) : sport/distance/RPE/durée — Nolio, bloc
+ *     texte TrainHeroic, ou Garmin (mode SSO de la fiche : template publié
+ *     puis ajouté à l'agenda du compte rattaché). `sportName` requis pour
+ *     Nolio.
  *   - STRUCTURÉE (`exercises`) : TrainHeroic uniquement — exercices de la
  *     BIBLIOTHÈQUE (`halex_search_exercises`) avec séries/reps/poids/RPE/
- *     supersets, publiée dans le calendrier de l'athlète.
+ *     supersets, publiée dans le calendrier de l'athlète. Refusée sur
+ *     Nolio et Garmin.
  *
  * Dry-run (`dryRun: true`) : valide la demande et renvoie la preview de ce
- * qui serait créé, SANS rien écrire — symétrique des deux sources (Nolio :
+ * qui serait créé, SANS rien écrire — symétrique des sources (Nolio :
  * `dry_run` de l'API ; TrainHeroic : validation des unités contre la
- * bibliothèque, sans publication).
+ * bibliothèque, sans publication ; Garmin : preview construite côté HALex,
+ * l'API n'a pas de `dry_run` natif).
  */
 export function registerPlanTools(server: McpServer, planner: Planner): void {
   server.registerTool(
@@ -30,14 +34,19 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
       description:
         "Traduit une demande d'entraînement vers les plateformes de l'athlète " +
         "(Nolio : POST /planned/trainings/ ; TrainHeroic : publication dans le " +
-        "calendrier de l'athlète, visible dans son app). " +
+        "calendrier de l'athlète, visible dans son app ; Garmin SSO : template " +
+        "d'entraînement publié puis ajouté à l'agenda du compte rattaché). " +
         "Deux formes : (1) TEXTE — `sportName` (+ distance/durée/RPE/description) : " +
         "« ajoute une sortie de 10 km pour Faucon » ; (2) STRUCTURÉE — `exercises` " +
         "(TrainHeroic uniquement) : exercices de la BIBLIOTHÈQUE avec séries/reps/" +
-        "poids par série/RPE/supersets. Workflow attendu : `halex_search_exercises` " +
+        "poids par série/RPE/supersets (refusée sur Garmin et Nolio). Garmin : " +
+        "portée par le mode SSO de la fiche (clé API = lecture seule → refus " +
+        "explicite dans `results[]`). " +
+        "Workflow attendu : `halex_search_exercises` " +
         "pour « faire le lien » nom → exerciseId, proposer au coach, soumettre après " +
         "validation. `dryRun: true` valide la demande SANS rien écrire (chaque `results[]` " +
-        "porte `dryRun: true`, `preview` et, pour le structuré TrainHeroic, `advisories`). " +
+        "porte `dryRun: true`, `preview` et, pour le structuré TrainHeroic, `advisories` — " +
+        "Garmin : preview construite côté HALex, l'API n'a pas de `dry_run` natif). " +
         "Renvoie uniquement le code opaque, le pseudo et le récapitulatif — jamais " +
         "d'identifiant externe.",
       inputSchema: {

@@ -96,7 +96,7 @@ halex/
 │   ├── connectors/
 │   │   ├── contract.ts / registry.ts # Interface PlatformConnector + FieldManifest
 │   │   ├── mock.ts / mock-state.ts   # Fixtures déterministes et état brouillon en mémoire
-│   │   ├── garmin/                   # Connecteur Garmin (Personal API, lecture seule)
+│   │   ├── garmin/                   # Connecteur Garmin (clé API lecture seule + mode SSO lecture/écriture, sso.ts)
 │   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
 │   │   └── trainheroic/              # Connecteur TrainHeroic (@trainheroic-unofficial)
 │   ├── sync/orchestrator.ts          # Vérification des comptes (lecture LIVE, sans copie)

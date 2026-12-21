@@ -81,7 +81,17 @@ export class PassthroughGateway {
     let externalId: string;
     let connectionId: string;
     if (input.athleteId == null) {
-      // Compte propre du coach (`/me/` scope, jamais nommé par `athletes`).
+      // Compte propre du coach (jamais nommé par `athletes`). Pour Garmin, il
+      // n'existe PAS de « compte propre » : le compte y est rattaché par
+      // athlète (clé API ou SSO) — il faut nommer l'ATH-XXX.
+      if (source === "garmin") {
+        return {
+          ok: false,
+          note:
+            "Garmin : le compte est rattaché par athlète (clé API ou SSO) — nommez l'ATH-XXX cible. " +
+            "Il n'y a pas de « compte propre » Garmin.",
+        };
+      }
       externalId = "self";
       const conn = this.db.raw
         .prepare("SELECT id FROM platform_connections WHERE source = ? AND coach_id = ? ORDER BY created_at LIMIT 1")

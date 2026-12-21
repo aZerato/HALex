@@ -697,7 +697,8 @@ let garminConnId = "";
       ![...gKeys].some((k) => ["hrv_rmssd", "resting_hr", "sleep", "body_battery", "body_weight"].includes(k)),
     "Garmin : métriques standard exposées (pas/calories/stress), sensibles masquées par défaut",
   );
-  // Écriture REFUSÉE : l'API Personal est 100 % GET (pas de planWorkout).
+  // Écriture REFUSÉE : le MODE CLÉ API est lecture seule (pas d'écriture).
+  // (Le mode SSO — e-mail + mot de passe — porte l'écriture : voir §4j.)
   const pRes = (await clientG.callTool({
     name: "halex_plan_workout",
     arguments: { athleteId: "ATH-002", source: "garmin", name: "X", date: gToday, sportName: "Course" },
@@ -706,15 +707,16 @@ let garminConnId = "";
   ok(
     !pRes.isError && pJson.results.length === 1 &&
       pJson.results.every((r) => r.source === "garmin" && r.ok === false) &&
-      /non implémentée/i.test(JSON.stringify(pJson.results)),
-    "Garmin : planification REFUSÉE (source sans écriture — refus explicite)",
+      /lecture seule/i.test(JSON.stringify(pJson.results)),
+    "Garmin (clé API) : planification REFUSÉE (mode clé = lecture seule — refus explicite)",
   );
-  // Passthrough REFUSÉ (pas de passthroughCall sur la source).
+  // Passthrough `self` REFUSÉ : le compte Garmin est rattaché par athlète
+  // (jamais de « compte propre ») — il faut nommer l'ATH-XXX.
   const ptRes = (await clientG.callTool({
     name: "halex_platform_call",
     arguments: { source: "garmin", method: "GET", path: "/me/" },
   })) as { content: { text: string }[]; isError: boolean };
-  ok(ptRes.isError && /non implémenté/i.test(ptRes.content[0]!.text), "Garmin : passthrough REFUSÉ (API 100 % GET)");
+  ok(ptRes.isError && /rattaché par athlète/i.test(ptRes.content[0]!.text), "Garmin : passthrough `self` REFUSÉ (compte rattaché par athlète — nommez l'ATH-XXX)");
   // Historique REFUSÉ (pas de history sur la source).
   const hRes = (await clientG.callTool({
     name: "halex_get_training_history",
@@ -723,6 +725,87 @@ let garminConnId = "";
   const hJson = JSON.parse(hRes.content[0]!.text) as { note?: string };
   ok(/sans historique/i.test(hJson.note ?? ""), "Garmin : historique REFUSÉ (pas de lecture d'historique)");
   await clientG.close();
+}
+
+// 4j. GARMIN SSO (clé A) : mode par ATHLÈTE (e-mail + mot de passe, lecture +
+//     écriture) — le compte tenu est CELUI du login, rattaché à la fiche.
+{
+  const clientS = new Client({ name: "e2e-sso", version: "0" });
+  await clientS.connect(mcpTransport(base, keyA));
+  const sso30 = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const ssoToday = new Date().toISOString().slice(0, 10);
+
+  // 1. Connexion SSO (brouillon) : la « vérif. » = le login aboutit (pas de
+  //    SSO réel) — 1 compte = le compte du login.
+  const ssoConn = (await api.post("/api/v1/connections", {
+    source: "garmin",
+    label: "Garmin SSO E2E",
+    credentials: { username: "mock@garmin.com", password: "pw-ss0", base_url: "mock://garmin" },
+  }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number } };
+  ok(ssoConn.check?.ok === true && ssoConn.check.accounts === 1, "Garmin SSO : connexion créée, vérif. auto (1 compte = le compte du login)");
+  const ssoAccounts = (await api.get(`/api/v1/connections/${ssoConn.id}/accounts`, coachACookie)).body as { id: string; label: string }[];
+  ok(ssoAccounts.length === 1 && /SSO/i.test(ssoAccounts[0]!.label), "Garmin SSO : 1 compte découvert (libellé « SSO »)");
+
+  // 2. 1 mode par athlète : ATH-002 a DÉJÀ un lien Garmin (clé API) → 409.
+  const dup = await api.post(`/api/v1/athletes/${ath2.id}/links`, { source: "garmin", platform_account_id: ssoAccounts[0]!.id }, coachACookie);
+  ok(dup.status === 409 && /un seul mode par athlète/i.test(JSON.stringify(dup.body)), "Garmin SSO : 2ᵉ liaison Garmin sur la même fiche REFUSÉE (409 — 1 mode par athlète)");
+
+  // 3. Fiche ATH-003 + liaison du compte SSO.
+  const ath3 = (await api.post("/api/v1/athletes", { real_name: "Troisième Personne", alias: "Chouette" }, coachACookie)).body as { id: string; opaqueCode: string };
+  ok(ath3.opaqueCode === "ATH-003", "Garmin SSO : fiche ATH-003 générée");
+  await api.post(`/api/v1/athletes/${ath3.id}/links`, { source: "garmin", platform_account_id: ssoAccounts[0]!.id }, coachACookie);
+
+  // 4. ÉCRITURE par le chemin opaque standard : ATH-XXX → connexion SSO.
+  const planRes = (await clientS.callTool({
+    name: "halex_plan_workout",
+    arguments: { athleteId: "ATH-003", source: "garmin", name: "Sortie 10 km SSO", date: ssoToday, sportName: "Course", distanceKm: 10 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const planJson = JSON.parse(planRes.content[0]!.text) as { alias: string; results: { source: string; ok: boolean; message: string }[] };
+  ok(!planRes.isError && planJson.alias === "Chouette" && planJson.results.length === 1 && planJson.results.every((r) => r.source === "garmin" && r.ok === true), "Garmin SSO : séance planifiée via ATH-003 (chemin opaque standard)");
+  ok(/planifiée sur le compte Garmin \(SSO\)/.test(planJson.results[0]!.message), "Garmin SSO : confirmation du compte rattaché (pas de « compte propre »)");
+  ok(!/mock@garmin|pw-ss0|Troisième Personne/.test(planRes.content[0]!.text), "Garmin SSO : aucune PII ni credential dans le résultat");
+
+  // 5. La séance se lit LIVE (état partagé du brouillon).
+  const wRes = (await clientS.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: "ATH-003", source: "garmin", startDate: sso30, endDate: ssoToday },
+  })) as { content: { text: string }[] };
+  const wJson = JSON.parse(wRes.content[0]!.text) as { workouts: { source: string; title: string; planned: boolean }[] };
+  ok(wJson.workouts.some((w) => w.source === "garmin" && w.title === "Sortie 10 km SSO"), "Garmin SSO : la séance planifiée est lue LIVE sur la fiche");
+  ok(wJson.workouts.some((w) => w.title === "Sortie 10 km SSO" && w.planned === true), "Garmin SSO : la séance porte `planned` (date ≥ aujourd'hui)");
+
+  // 5bis. MÉTRIQUES SSO : parité LECTURE avec le mode clé — le Bearer SSO lit
+  //   les mêmes services ; les champs standard (pas/calories/stress) remontent,
+  //   les sensibles (HRV/FC repos/sommeil/Body Battery/poids) restent MASQUÉS
+  //   par défaut (gouvernance Loi 25 inchangée).
+  const ssoMRes = (await clientS.callTool({
+    name: "halex_get_metrics",
+    arguments: { athleteId: "ATH-003", source: "garmin", days: 14 },
+  })) as { content: { text: string }[] };
+  const ssoMJson = JSON.parse(ssoMRes.content[0]!.text) as { metrics: { values: Record<string, unknown> }[] };
+  const ssoKeys = new Set(ssoMJson.metrics.flatMap((m) => Object.keys(m.values)));
+  ok(
+    ssoMJson.metrics.length > 0 &&
+      ssoKeys.has("steps") && ssoKeys.has("calories") && ssoKeys.has("stress") &&
+      ![...ssoKeys].some((k) => ["hrv_rmssd", "resting_hr", "sleep", "body_battery", "body_weight"].includes(k)),
+    "Garmin SSO : métriques lues (parité lecture) — standard exposées, sensibles masquées par défaut",
+  );
+
+  // 6. PASSTHROUGH par ATH-XXX (le compte rattaché) — jamais `self`.
+  const ptRes = (await clientS.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "garmin", athleteId: "ATH-003", method: "GET", path: "/workout-service/workouts?start=0&limit=100" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const ptJson = JSON.parse(ptRes.content[0]!.text) as { target: string; status: number; data: unknown };
+  ok(!ptRes.isError && ptJson.target === "ATH-003" && ptJson.status === 200 && Array.isArray(ptJson.data), "Garmin SSO : passthrough via ATH-003 (200, liste de workouts)");
+
+  await clientS.close();
+
+  // 7. Nettoyage (les compteurs §5d/§5f restent intacts) : fiche + connexion.
+  const delAth3 = await api.del(`/api/v1/athletes/${ath3.id}`, coachACookie);
+  ok(delAth3.status === 200, "Garmin SSO : fiche ATH-003 supprimée (nettoyage)");
+  const delSso = await api.del(`/api/v1/connections/${ssoConn.id}`, coachACookie);
+  ok(delSso.status === 200, "Garmin SSO : connexion supprimée (nettoyage)");
 }
 
 // ============================================================================
