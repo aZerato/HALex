@@ -106,6 +106,7 @@ const TICKET = "TICKET_123";
 
 // --- Journal des requêtes (assertions de contrat) ----------------------------
 const requests: { path: string; query: URLSearchParams; auth: string | undefined; accept: string | undefined }[] = [];
+let lastUpload: Record<string, unknown> | undefined; // dernier corps `POST /workout-service/workout`.
 let flakyNext = 0; // > 0 : la prochaine requête de données → 429 (honorée).
 let tokenCalls = 0; // nombre d'échanges de token (hors du journal).
 
@@ -239,6 +240,16 @@ beforeAll(async () => {
         res.end(JSON.stringify({ message: "unauthorized" }));
         return;
       }
+      // Le corps est journalisé : les assertions de test pin le MIROIR EXACT
+      // du template de référence (`type` discriminateur, pas `ExecutableStepDTO`).
+      const raw = await new Promise<string>((resolve, reject) => {
+        let data = "";
+        req.setEncoding("utf8");
+        req.on("data", (c: string) => (data += c));
+        req.on("end", () => resolve(data));
+        req.on("error", reject);
+      });
+      lastUpload = JSON.parse(raw) as Record<string, unknown>;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ workoutId: 55555 }));
       return;
@@ -441,6 +452,25 @@ describe("connecteur Garmin — Personal API (émulation locale)", () => {
     // Le login SSO a abouti (serviceTicketId émulé) — pas d'échange de clé API.
     const ssoLogins = requests.filter((r) => r.path.startsWith("/mobile/api/login"));
     expect(ssoLogins.length).toBeGreaterThan(0);
+    // Corps du template = MIROIR EXACT de la référence : le serveur desérialise
+    // `workoutSteps` sur le discriminateur `type` — un pas sans `targetType`/
+    // `displayable` est REFUSÉ par l'API réelle (le bug « publication SSO qui ne
+    // fonctionne pas »).
+    const step = ((lastUpload as { workoutSegments: { workoutSteps: Record<string, unknown>[] }[] }) ?? {})
+      .workoutSegments?.[0]?.workoutSteps?.[0] as Record<string, unknown> | undefined;
+    expect(lastUpload).toMatchObject({
+      workoutName: "Sortie 10 km",
+      sportType: { sportTypeId: 1, sportTypeKey: "running", displayOrder: 1 },
+      estimatedDurationInSecs: 1800,
+      author: {},
+    });
+    expect(step).toMatchObject({
+      type: "ExecutableStepDTO",
+      stepType: { stepTypeId: 1, stepTypeKey: "warmup" },
+      endCondition: { conditionTypeId: 2, conditionTypeKey: "time", displayable: true },
+      endConditionValue: 1800,
+      targetType: { workoutTargetTypeId: 1, workoutTargetTypeKey: "no.target" },
+    });
   });
 
   it("SSO : passthroughCall (requête Bearer, compte rattaché)", async () => {

@@ -11,7 +11,7 @@ import type {
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
 import { isMockSource } from "../../config-loader.js";
 import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
-import { DEFAULT_SSO_ENDPOINTS, GarminSsoSession, type SsoEndpoints } from "./sso.js";
+import { DEFAULT_SSO_ENDPOINTS, GarminSsoSession, nativeHeaders, type SsoEndpoints } from "./sso.js";
 
 /**
  * Connecteur Garmin — **deux modes d'authentification** sur la même source :
@@ -428,7 +428,13 @@ async function personalRequest(
     fetch(`${base}${path}`, {
       ...init,
       headers: {
+        // Identité native (User-Agent `GCM-Android-5.23`, `X-Garmin-User-Agent`,
+        // `X-Garmin-Paired-App-Version`, `X-App-Ver`, …) — la référence l'envoie
+        // sur CHAQUE requête connectapi (`api=True`), lectures et écritures.
+        ...nativeHeaders(),
         authorization: `Bearer ${token}`,
+        // PAS d'`Accept` : le contrat de données (comme l'API réelle) rejette
+        // `application/json` (406) — le mode SSO part sans en-tête d'accept.
         "content-type": "application/json",
         ...(init?.headers as Record<string, string> | undefined),
       },
@@ -475,23 +481,35 @@ function resolveSportType(name: string | undefined): Record<string, unknown> {
 
 /**
  * `PlanInput` → JSON de template Garmin (`POST /workout-service/workout`).
- * Un segment unique, un pas « main » à durée fixée (le minimum valide) ;
- * la `stepOrder` est GLOBALE (1 pour l'unique pas).
+ * Miroir EXACT du corps de la référence (pas d'échauffement à durée fixée —
+ * `create_warmup_step`) : le serveur desérialise `workoutSteps` sur le
+ * discriminateur `type`, et un pas sans `targetType`/`displayable` est refusé.
+ * `author: {}` fait partie du modèle canonique.
  */
 function buildWorkoutInput(plan: PlanInput): Record<string, unknown> {
   const sport = resolveSportType(plan.sportName);
   const durationSec = Math.max(60, (plan.durationMin ?? 30) * 60);
   const step = {
+    type: "ExecutableStepDTO",
     stepOrder: 1,
-    stepType: { stepTypeId: 8, stepTypeKey: "main", displayOrder: 1 },
-    endCondition: { conditionTypeId: 2, conditionTypeKey: "time", displayOrder: 1 },
+    stepType: { stepTypeId: 1, stepTypeKey: "warmup", displayOrder: 1 },
+    endCondition: {
+      conditionTypeId: 2,
+      conditionTypeKey: "time",
+      displayOrder: 2,
+      displayable: true,
+    },
     endConditionValue: durationSec,
+    targetType: { workoutTargetTypeId: 1, workoutTargetTypeKey: "no.target", displayOrder: 1 },
+    strokeType: { strokeTypeId: 0, displayOrder: 0 },
+    equipmentType: { equipmentTypeId: 0, displayOrder: 0 },
   };
   return {
     workoutName: plan.name,
     sportType: sport,
     estimatedDurationInSecs: durationSec,
     ...(plan.description?.trim() ? { description: plan.description.trim() } : {}),
+    author: {},
     workoutSegments: [{ segmentOrder: 1, sportType: sport, workoutSteps: [step] }],
   };
 }
@@ -740,8 +758,10 @@ export const garminConnector: PlatformConnector = {
     if (!res.ok) {
       let detail = "";
       try {
-        const err = (await res.json()) as { message?: string };
-        detail = err.message ? ` — ${err.message}` : "";
+        const err = (await res.json()) as { message?: string; content?: string };
+        // Les échecs d'upload remontent le texte dans `content` (pas `message`).
+        const msg = err.message ?? err.content;
+        detail = msg ? ` — ${msg}` : "";
       } catch {
         /* corps non JSON */
       }
@@ -749,15 +769,25 @@ export const garminConnector: PlatformConnector = {
     }
     const data = (await res.json()) as { workoutId?: number };
     const workoutId = data.workoutId != null ? String(data.workoutId) : undefined;
-    // Agenda (best-effort) : le template est créé même si l'agenda échoue.
+    // Agenda : l'échec est VISIBLE (la séance doit atterrir sur l'agenda de la
+    // date ; un template sans entrée de calendrier ne serait pas « planifié »).
     if (workoutId) {
-      try {
-        await personalRequest(creds, `/workout-service/schedule/${workoutId}`, {
-          method: "POST",
-          body: JSON.stringify({ date: plan.date }),
-        });
-      } catch {
-        /* agenda best-effort */
+      const sched = await personalRequest(creds, `/workout-service/schedule/${workoutId}`, {
+        method: "POST",
+        body: JSON.stringify({ date: plan.date }),
+      });
+      if (!sched.ok) {
+        let detail = "";
+        try {
+          const err = (await sched.json()) as { message?: string; content?: string };
+          const msg = err.message ?? err.content;
+          detail = msg ? ` — ${msg}` : "";
+        } catch {
+          /* corps non JSON */
+        }
+        throw new Error(
+          `Garmin : le template a été créé mais l'AGENDA a refusé la date ${plan.date} (HTTP ${sched.status})${detail}.`,
+        );
       }
     }
     return {

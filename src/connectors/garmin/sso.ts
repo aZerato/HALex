@@ -133,8 +133,12 @@ async function parseJson<T>(res: Response, what: string): Promise<T> {
   }
 }
 
-/** Headers de l'API native (échange DI). */
-function nativeHeaders(): Record<string, string> {
+/**
+ * Headers de l'API native (échange DI + TOUTES les requêtes connectapi —
+ * lectures ET écritures : la référence envoie cette identité sur le tier
+ * `api=True`, pas seulement sur l'échange de token).
+ */
+export function nativeHeaders(): Record<string, string> {
   return {
     "User-Agent": NATIVE_API_UA,
     "X-Garmin-User-Agent": NATIVE_X_GARMIN_UA,
