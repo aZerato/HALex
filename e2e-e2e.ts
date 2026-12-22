@@ -464,11 +464,15 @@ let garminConnId = "";
     name: "halex_search_exercises",
     arguments: { athleteId: "ATH-001", query: "squat", limit: 5 },
   })) as { content: { text: string }[]; isError: boolean };
-  const searchJson = JSON.parse(searchRes.content[0]!.text) as { alias: string; matches: { exerciseId: number; title: string; units: (string | null)[] }[] };
+  const searchJson = JSON.parse(searchRes.content[0]!.text) as { alias: string; matches: { exerciseId: number; title: string; units: (string | null)[]; hasVideo?: boolean }[] };
   ok(
     !searchRes.isError && searchJson.alias === "Faucon" && searchJson.matches.length > 0 && searchJson.matches.every((m) => typeof m.exerciseId === "number" && m.units.length === 2),
     "bibliothèque : recherche « squat » → id + titre + unités (ATH-001)",
   );
+  ok(searchJson.matches.every((m) => typeof m.hasVideo === "boolean"), "bibliothèque : chaque résultat porte `hasVideo` (vidéo de démo)");
+  // La 1ʳᵉ version (avec vidéo) précède les versions sans : le squat brouillon
+  // est marqué `video: true`.
+  ok(searchJson.matches[0]!.hasVideo === true, "bibliothèque : la version avec vidéo est classée en premier");
   const sq = searchJson.matches.find((m) => /squat/i.test(m.title))!;
   const d2 = new Date(Date.now() - 4 * 86400000).toISOString().slice(0, 10);
   const liveCountTh = () =>

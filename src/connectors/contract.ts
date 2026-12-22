@@ -172,6 +172,13 @@ export interface ExerciseMatch {
    * Non sémantique : param2 n'est pas toujours la charge.
    */
   units: (string | null)[];
+  /**
+   * `true` si l'exercice porte une vidéo de démonstration (la « version avec
+   * vidéo »). Les résultats de `searchLibrary` sont classés version-avec-vidéo
+   * d'abord : à titre égal (ex. un même exercice en standard ET en custom),
+   * c'est la version avec vidéo qui est proposée en premier.
+   */
+  hasVideo?: boolean;
 }
 
 /**

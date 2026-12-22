@@ -24,7 +24,10 @@ export function registerLibraryTools(server: McpServer, planner: Planner): void 
         "au coach, qui valide, puis l'agent soumet. " +
         "Renvoie `exerciseId` + `title` + `units` (unités suivies, POSITIONNELLES " +
         "[slot primaire, slot secondaire] — ex. [\"reps\", \"lb\"], [\"sec\", null] — " +
-        "à indiquer via `primaryUnit` (slot 1) et `weightUnit` (slot 2) de la planification). " +
+        "à indiquer via `primaryUnit` (slot 1) et `weightUnit` (slot 2) de la planification) " +
+        "+ `hasVideo` (true si l'exercice porte une vidéo de démonstration). Les résultats " +
+        "sont classés « version avec vidéo d'abord » : un même exercice présent en standard " +
+        "(vidéo) ET en custom (pas de vidéo) est proposé dans sa version avec vidéo en premier. " +
         "Jamais d'identifiant externe ni de nom réel.",
       inputSchema: {
         athleteId: z.string().min(1).describe("Identifiant opaque, ex. ATH-042"),

@@ -120,22 +120,38 @@ function isMockBase(): boolean {
  * Brouillon : petite bibliothèque d'exercices DÉTERMINISTE (zéro réseau) —
  * miroir de la bibliothèque réelle pour la recherche (`searchLibrary`).
  */
-const MOCK_LIBRARY: { id: number; title: string; units: (string | null)[] }[] = [
-  { id: 1, title: "Barbell Back Squat", units: ["reps", "lb"] },
-  { id: 2, title: "Trap Bar Deadlift", units: ["reps", "lb"] },
-  { id: 3, title: "Overhead Press", units: ["reps", "lb"] },
-  { id: 4, title: "Lat Pulldown", units: ["reps", "lb"] },
+const MOCK_LIBRARY: { id: number; title: string; units: (string | null)[]; video?: boolean }[] = [
+  { id: 1, title: "Barbell Back Squat", units: ["reps", "lb"], video: true },
+  { id: 2, title: "Trap Bar Deadlift", units: ["reps", "lb"], video: true },
+  { id: 3, title: "Overhead Press", units: ["reps", "lb"], video: true },
+  { id: 4, title: "Lat Pulldown", units: ["reps", "lb"], video: true },
   { id: 5, title: "Dumbbell Curl", units: ["reps", "lb"] },
   { id: 6, title: "Plank", units: ["sec", null] },
   { id: 7, title: "Running", units: ["min", null] },
 ];
 
+/**
+ * Classe « version avec vidéo d'abord » : les exercices qui portent une vidéo
+ * de démonstration (`hasVideo`) précèdent ceux qui n'en ont pas, en conservant
+ * l'ordre de pertinence (celui que renvoie le SDK) à l'intérieur de chaque
+ * groupe — tri STABLE. Sert `searchLibrary` : un même exercice présent en
+ * standard (vidéo) ET en custom (pas de vidéo) est proposé dans sa version avec
+ * vidéo en premier.
+ */
+export function rankVideoFirst<T extends { hasVideo?: boolean }>(matches: T[]): T[] {
+  const withVideo: T[] = [];
+  const without: T[] = [];
+  for (const m of matches) (m.hasVideo ? withVideo : without).push(m);
+  return [...withVideo, ...without];
+}
+
 /** Recherche brouillon : TOUTES les tokens doivent être dans le titre. */
 function mockSearchLibrary(query: string, limit: number): ExerciseMatch[] {
   const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
-  return MOCK_LIBRARY.filter((e) => tokens.every((t) => e.title.toLowerCase().includes(t)))
+  const rows = MOCK_LIBRARY.filter((e) => tokens.every((t) => e.title.toLowerCase().includes(t)))
     .slice(0, limit)
-    .map((e) => ({ exerciseId: e.id, title: e.title, units: e.units }));
+    .map((e) => ({ exerciseId: e.id, title: e.title, units: e.units, hasVideo: e.video === true }));
+  return rankVideoFirst(rows);
 }
 
 /**
@@ -449,7 +465,22 @@ export const trainHeroicConnector: PlatformConnector = {
     const client = clientFor(creds);
     const library = new ExerciseLibrary(client);
     const matches = await library.search(query, limit);
-    return matches.map((m) => ({ exerciseId: m.id, title: m.title, units: m.units }));
+    // `search()` ne projette pas `video_url` : on la reprend ligne à ligne via
+    // `get(id)` (cache mémoire, aucun réseau — la bibliothèque est déjà chargée
+    // par `search`) pour poser `hasVideo`, puis on classe « version avec vidéo
+    // d'abord » (tri stable : à titre égal, la version avec vidéo précède).
+    const enriched: ExerciseMatch[] = [];
+    for (const m of matches) {
+      const full = await library.get(m.id);
+      const videoUrl = full?.["video_url"];
+      enriched.push({
+        exerciseId: m.id,
+        title: m.title,
+        units: m.units,
+        hasVideo: typeof videoUrl === "string" ? videoUrl.length > 0 : Boolean(videoUrl),
+      });
+    }
+    return rankVideoFirst(enriched);
   },
 
   async planWorkout(

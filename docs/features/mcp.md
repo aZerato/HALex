@@ -90,7 +90,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
 ### `halex_search_exercises`
 * **Description :** recherche floue dans la bibliothèque d'exercices du compte TrainHeroic lié (incluant les exercices ajoutés par le coach) pour associer un nom à un `exerciseId` avant une planification structurée.
 * **Entrées :** `athleteId` (`string`), `query` (`string`), `limit` (`number`, défaut `10`, max `25`).
-* **Sortie :** `{ athleteId, alias, matches: [{ exerciseId, title, units }] }` (`units` positionnelles, ex. `["reps", "lb"]`).
+* **Sortie :** `{ athleteId, alias, matches: [{ exerciseId, title, units, hasVideo }] }` (`units` positionnelles, ex. `["reps", "lb"]`). `hasVideo` (`boolean`) est `true` si l'exercice porte une vidéo de démonstration (champ `video_url` de la ligne de bibliothèque TrainHeroic). Les résultats sont classés **« version avec vidéo d'abord »** (tri stable) : un même exercice présent en standard (vidéo) ET en custom (sans vidéo) est proposé dans sa version avec vidéo en premier — c'est celle qu'il faut retenir comme `exerciseId`.
 * **Refus explicite :** code opaque inconnu ou absence de compte TrainHeroic lié.
 
 ### `halex_plan_workout` (écriture documentée)

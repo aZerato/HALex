@@ -10,7 +10,7 @@
  * fait en aval (`resolveExerciseUnits`/`buildSession`).
  */
 import { describe, it, expect } from "vitest";
-import { toExerciseSpec } from "../src/connectors/trainheroic/connector.js";
+import { rankVideoFirst, toExerciseSpec } from "../src/connectors/trainheroic/connector.js";
 
 describe("toExerciseSpec (slots primaire/secondaire)", () => {
   it("reps (formule sucre) → slot primaire « reps » + charge « lb » par défaut (comportement historique)", () => {
@@ -51,5 +51,46 @@ describe("toExerciseSpec (slots primaire/secondaire)", () => {
   it("poids + temps : weight (slot 2) + primary « sec » (slot 1) coexistent (ex. Farmer's Carry)", () => {
     const s = toExerciseSpec({ exerciseId: 5, sets: 3, primary: 60, primaryUnit: "sec", weight: 45 });
     expect(s).toMatchObject({ id: 5, sets: 3, reps: 60, primaryUnit: "sec", weight: 45, secondaryUnit: "lb" });
+  });
+});
+
+/**
+ * Classement « version avec vidéo d'abord » de `searchLibrary` : un même
+ * exercice présent en standard (vidéo) ET en custom (pas de vidéo) doit être
+ * proposé dans sa version avec vidéo en premier, sans casser l'ordre de
+ * pertinence du SDK à l'intérieur de chaque groupe (tri stable).
+ */
+describe("rankVideoFirst (priorisation « version avec vidéo »)", () => {
+  it("les versions avec vidéo précèdent celles sans ; stable dans chaque groupe", () => {
+    const r = rankVideoFirst([
+      { title: "Bench Press", hasVideo: false },
+      { title: "Bench Press", hasVideo: true },
+      { title: "Squat", hasVideo: false },
+      { title: "Deadlift", hasVideo: true },
+    ]);
+    // « Bench Press » avec vidéo déplaçé en 1ʳᵉ (devant sa version sans) ;
+    // « Deadlift » (vidéo) conserve son rang relatif ; les sans-vidéo restent
+    // dans leur ordre SDK (Bench Press, Squat).
+    expect(r.map((x) => x.title + (x.hasVideo ? "·V" : "·-"))).toEqual([
+      "Bench Press·V",
+      "Deadlift·V",
+      "Bench Press·-",
+      "Squat·-",
+    ]);
+  });
+
+  it("aucune vidéo : l'ordre de pertinence (SDK) est conservé", () => {
+    const r = rankVideoFirst([{ title: "A", hasVideo: false }, { title: "B", hasVideo: false }]);
+    expect(r.map((x) => x.title)).toEqual(["A", "B"]);
+  });
+
+  it("toutes avec vidéo : l'ordre de pertinence (SDK) est conservé", () => {
+    const r = rankVideoFirst([{ title: "A", hasVideo: true }, { title: "B", hasVideo: true }]);
+    expect(r.map((x) => x.title)).toEqual(["A", "B"]);
+  });
+
+  it("`hasVideo` absent (indéterminé) est traité comme « sans vidéo »", () => {
+    const r = rankVideoFirst([{ title: "A" }, { title: "B", hasVideo: true }]);
+    expect(r.map((x) => x.title)).toEqual(["B", "A"]);
   });
 });
