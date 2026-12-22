@@ -662,14 +662,14 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                           title="Créer la connexion Garmin (clé API de l'athlète, lecture seule) et lier le compte unique à cette fiche, en une étape"
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
-                          Garmin · clé API — ajouter
+                          Garmin · clé API
                         </button>
                         <button
                           onClick={() => openGarmin(a, "sso")}
                           title="Créer la connexion Garmin (e-mail + mot de passe de l'athlète, lecture + écriture) et lier le compte à cette fiche, en une étape"
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
-                          Garmin · SSO (e-mail + mdp) — ajouter
+                          Garmin · SSO (e-mail + mdp)
                         </button>
                         <button
                           onClick={() => void openGarminInvite(a)}
