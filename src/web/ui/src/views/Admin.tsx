@@ -6,7 +6,7 @@ import { Btn, Modal, Panel, Section, Status, inputClass } from "../ui.js";
  * « Administration » — visible UNIQUEMENT par une session admin (route 403
  * sinon, et l'écran n'est pas dans la nav d'un coach simple).
  *
- * L'admin est PUR : il gère les COMPTES (création, clé MCP, TOTP, mot de
+ * L'admin : il gère les COMPTES (création, clé MCP, TOTP, mot de
  * passe, activer/supprimer) et voit les COMPTEURS (charge athlètes /
  * connexions) — jamais de donnée athlète. Les secrets (clé MCP, secret
  * TOTP) sont affichés UNE SEULE FOIS à la génération.
@@ -117,7 +117,7 @@ export function Admin() {
   }
 
   return (
-    <Section index="05" title="Administration" subtitle="comptes coach — jamais leurs données">
+    <Section index="02" title="Administration" subtitle="comptes coach — jamais leurs données">
       <div className="space-y-6">
         <Panel>
           <div>
