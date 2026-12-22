@@ -6,8 +6,6 @@
 
 ---
 
-<h1 align="center" style="display: none;">HALex</h1>
-
 [![English](https://img.shields.io/badge/Language-English-red)](README.md)
 [![Français](https://img.shields.io/badge/Language-French-blue)](README.fr-FR.md)
 
@@ -26,6 +24,9 @@
 
 **MCP / API**: **targeted** read/write (planning, passthrough) — every response goes through the privacy filter.
 
+---
+---
+
 ## Demo
 
 ### In your agent
@@ -39,6 +40,8 @@ The app exposes the MCP server at `https://yourdomain/HALex/mcp`:
 ![claude](./docs/img/claude-mcp.png)
 
 ![claude](./docs/img/claude-mcp-2.png)
+
+---
 
 ### The UI
 
@@ -56,17 +59,26 @@ Coach account management page:
 
 ![halex management](./docs/img/halex-admin-management.png)
 
+---
+
 #### Coach
 
 Platform connections page:
 
 ![halex add a platform](./docs/img/halex-plateform.png)
 
-Nolio:
+---
+
+##### Nolio
 
 ![halex add a platform](./docs/img/halex-add-plateform-nolio.png)
 
-TrainHeroic:
+
+(How to get your API key [here](./docs/config.md#nolio))
+
+---
+
+##### TrainHeroic
 
 ![halex add a platform](./docs/img/halex-add-plateform-th.png)
 
@@ -86,11 +98,27 @@ Next, link their TrainHeroic account to that same alias:
 
 ![halex link TrainHeroic account to the same alias](./docs/img/halex-th-alias-athlete-account.png)
 
-Garmin:
+---
+
+##### Garmin
 
 ![halex link Garmin API key to an alias](./docs/img/halex-add-plateform-garmin.png)
 
-![halex link Garmin API key to an alias](./docs/img/halex-add-plateform-garmin-2.png)
+API Key:
+
+![halex link Garmin API key to an alias](./docs/img/halex-add-plateform-garmin-apikey.png)
+
+(How to get your API key [here](https://developer.garmin.com/gc-developer-program/personal/personal-api))
+
+SSO (username / password) = ideal for your account:
+
+![halex link Garmin username / password to an alias](./docs/img/halex-add-plateform-garmin-sso.png)
+
+OR generate a link to an athlète for an SSO connexion (refresh_token):
+
+![halex link Garmin username / password to an alias](./docs/img/halex-add-plateform-garmin-ssolink.png)
+
+![halex link Garmin username / password to an alias](./docs/img/halex-add-plateform-garmin-ssolink-2.png)
 
 Finally, you can view the full list of your athletes / aliases:
 
