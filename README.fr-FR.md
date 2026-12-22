@@ -6,8 +6,6 @@
 
 ---
 
-<h1 align="center" style="display: none;">HALex</h1>
-
 [![English](https://img.shields.io/badge/Language-English-red)](README.md)
 [![Français](https://img.shields.io/badge/Language-French-blue)](README.fr-FR.md)
 
@@ -22,9 +20,12 @@
 **Plateformes compatibles**
 - [Nolio](https://www.nolio.io/) — utilise une clé d'API (voir [ici](./docs/config.md#nolio)) = (lecture/écriture)
 - [TrainHeroic](https://www.trainheroic.com/) — utilise vos identifiants (nom d'utilisateur / mot de passe) = (lecture/écriture)
-- [Garmin](https://connect.garmin.com/) — clé d'API personnelle pour vos athlètes (voir [ici](https://developer.garmin.com/gc-developer-program/personal/personal-api)) = (lecture) et un mode utilisant vos identifiants (nom d'utilisateur / mot de passe) pour votre **PROPRE** compte = (lecture/écriture)
+- [Garmin](https://connect.garmin.com/) — clé d'API personnelle pour vos athlètes (voir [ici](https://developer.garmin.com/gc-developer-program/personal/personal-api)) = (lecture) // un mode utilisant vos identifiants (nom d'utilisateur / mot de passe) pour votre **PROPRE** compte = (lecture/écriture) // lien temporaire qui invite votre athlète à se connecter avec son compte (nom d'utilisateur / mot de passe) mais seulement le refresh_token est conservé.
 
 **MCP / API** : lecture/écriture **ciblée** (planification, passthrough) — chaque réponse passe par le filtre de confidentialité.
+
+---
+---
 
 ## Démo
 
@@ -39,6 +40,8 @@ L'application expose le serveur MCP à l'adresse `https://votredomaine/HALex/mcp
 ![claude](./docs/img/claude-mcp.png)
 
 ![claude](./docs/img/claude-mcp-2.png)
+
+---
 
 ### L'interface
 
@@ -56,17 +59,25 @@ Page de gestion des comptes coachs :
 
 ![halex management](./docs/img/halex-admin-management.png)
 
+---
+
 #### Coach
 
 Page de connexion à vos plateformes :
 
 ![halex ajouter une plateforme](./docs/img/halex-plateform.png)
 
-Nolio :
+---
+
+##### Nolio
 
 ![halex ajouter une plateforme](./docs/img/halex-add-plateform-nolio.png)
 
-TrainHeroic :
+(Comment obtenir sa clé d'API [ici](./docs/config.md#nolio))
+
+---
+
+##### TrainHeroic
 
 ![halex ajouter une plateforme](./docs/img/halex-add-plateform-th.png)
 
@@ -86,11 +97,23 @@ On associe ensuite son compte TrainHeroic à ce même alias :
 
 ![halex lier un compte TrainHeroic à ce même alias](./docs/img/halex-th-alias-athlete-account.png)
 
-Garmin :
+---
+
+##### Garmin
 
 ![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin.png)
 
+Via clé d'API (lecture seulement) :
+
 ![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin-2.png)
+
+SSO (username / password) = idéal pour votre compte :
+
+![halex lier Garmin username / password à un alias](./docs/img/halex-add-plateform-garmin-sso.png)
+
+OU generer un lien temporaire pour un athlète pour une connexion SSO (refresh_token) :
+
+![halex lier Garmin username / password à un alias](./docs/img/halex-add-plateform-garmin-ssolink.png)
 
 Enfin, vous retrouvez la liste complète de vos athlètes / alias :
 
