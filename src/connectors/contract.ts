@@ -197,6 +197,14 @@ export type HistoryQuery =
 /**
  * Un exercice d'une planification STRUCTURÉE (bibliothèque de la plateforme).
  * L'`exerciseId` vient de la bibliothèque (résolu par `halex_search_exercises`).
+ *
+ * Les SLOTS d'une série sont POSITIONNELS (param 1 = primaire, param 2 =
+ * secondaire — cf. `units` de `halex_search_exercises`) : le slot primaire
+ * porte les répétitions (`reps`, unité « reps ») **OU** une autre valeur du
+ * slot (`primary` + `primaryUnit` : **temps** « sec », **distance** « m »/
+ * « mi »/… — `reps` et `primary` sont mutuellement exclusifs) ; le slot
+ * secondaire porte la charge (`weight`, `weightUnit` — défaut « lb »).
+ *
  * `reps`/`weight` : un scalaire (toutes les séries) ou un tableau par série.
  * `superset` : les exercices qui partagent le même libellé forment UN bloc
  * (superset) ; à l'absence, chacun a son propre bloc.
@@ -206,9 +214,25 @@ export interface PlannedExercise {
   exerciseId: number;
   /** Nombre de séries (1-10). */
   sets?: number;
-  /** Répétitions : scalaire ou par série. */
+  /**
+   * Répétitions (slot primaire) : scalaire (toutes les séries) ou tableau
+   * par série. Forme sucre de `primary` avec `primaryUnit: "reps"` —
+   * mutuellement exclusif avec `primary` (un seul slot primaire).
+   */
   reps?: number | number[];
-  /** Charge : scalaire ou par série. */
+  /**
+   * Valeur du slot primaire hors répétitions (temps, distance, …) : scalaire
+   * ou par série. **Requis** avec `primaryUnit` ; mutuellement exclusif
+   * avec `reps`.
+   */
+  primary?: number | number[];
+  /**
+   * Unité du slot primaire (« sec » / « m » / « mi » / « yd » / « ft » /
+   * « in » / « bpm » / « %max » / « RPE ») — cf. `units[0]` de
+   * `halex_search_exercises`. **Requis** avec `primary`.
+   */
+  primaryUnit?: string;
+  /** Charge (slot secondaire) : scalaire ou par série. */
   weight?: number | number[];
   /** Unité de la charge (« lb » / « kg »). */
   weightUnit?: string;

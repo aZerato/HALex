@@ -22,8 +22,9 @@ export function registerLibraryTools(server: McpServer, planner: Planner): void 
         "(la liste reflète l'état actuel). À utiliser AVANT `halex_plan_workout` avec " +
         "`exercises` : « fait le lien » nom → exerciseId ; l'agent fait sa proposition " +
         "au coach, qui valide, puis l'agent soumet. " +
-        "Renvoie `exerciseId` + `title` + `units` (unités suivies, ex. [\"reps\", \"lb\"] — " +
-        "à indiquer via `weightUnit` de la planification). " +
+        "Renvoie `exerciseId` + `title` + `units` (unités suivies, POSITIONNELLES " +
+        "[slot primaire, slot secondaire] — ex. [\"reps\", \"lb\"], [\"sec\", null] — " +
+        "à indiquer via `primaryUnit` (slot 1) et `weightUnit` (slot 2) de la planification). " +
         "Jamais d'identifiant externe ni de nom réel.",
       inputSchema: {
         athleteId: z.string().min(1).describe("Identifiant opaque, ex. ATH-042"),

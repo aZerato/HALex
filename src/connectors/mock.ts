@@ -321,7 +321,7 @@ export function mockPlannedWorkout(opts: MockPlanWindow): RawWorkout {
   // date mais d'exercices différents doivent produire des ids distincts
   // (idempotence à la re-vérification).
   const exSig = (plan.exercises ?? [])
-    .map((e) => [e.exerciseId, e.sets, e.reps, e.weight, e.rpe, e.superset].join("/"))
+    .map((e) => [e.exerciseId, e.sets, e.reps, e.primary, e.primaryUnit, e.weight, e.rpe, e.superset].join("/"))
     .join("|");
   const seed = hashSeed("plan:" + source + ":" + account + ":" + plan.date + ":" + plan.name + ":" + (plan.sportName ?? exSig));
   const rand = mulberry32(seed);

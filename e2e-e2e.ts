@@ -485,6 +485,8 @@ let garminConnId = "";
       exercises: [
         { exerciseId: sq.exerciseId, sets: 5, reps: 5, weight: [100, 102.5, 105], weightUnit: "lb" },
         { exerciseId: sq.exerciseId, sets: 3, reps: 8, rpe: 8, superset: "Accessoires" },
+        // Slot primaire TEMPS : `primary` + `primaryUnit` (exclusif avec `reps`).
+        { exerciseId: sq.exerciseId, sets: 3, primary: 45, primaryUnit: "sec" },
       ],
       description: "Charge progressive sur les 3 premières séries.",
     },

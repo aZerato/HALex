@@ -192,15 +192,34 @@ async function exerciseTitle(library: ExerciseLibrary, id: number): Promise<stri
 /**
  * `PlannedExercise` (contrat HALex) → `ExerciseSpec` (SDK) : on n'envoie que
  * ce qui est posé — le SDK diffuse un scalaire sur toutes les séries.
- * `reps` → `primaryUnit` « reps » ; `weight` → `secondaryUnit` (défaut
- * « lb » — charge, temps, distance : l'unité est celle de la bibliothèque).
+ *
+ * Les slots sont POSITIONNELS (comme dans la bibliothèque, cf. `units`) :
+ *  - slot PRIMAIRE (`param 1`) : `reps` (formule sucre, unité « reps ») OU
+ *   `primary` + `primaryUnit` (temps « sec », distance « m »/« mi »/… —
+ *   l'unité est celle de la bibliothèque) — MUTUELLEMENT EXCLUSIFS ;
+ *  - slot SECONDAIRE (`param 2`) : `weight` → `secondaryUnit` (défaut « lb »).
+ * Le SDK écrit le slot primaire dans `spec.reps` (nom de champ SDK) avec
+ * l'unité posée : la validation contre la bibliothèque se fait en aval
+ * (`resolveExerciseUnits` / `buildSession` — les unités inconnues ou les
+ * ambiguïtés lèvent AVANT écriture).
  */
-function toExerciseSpec(e: PlannedExercise): ExerciseSpec {
+export function toExerciseSpec(e: PlannedExercise): ExerciseSpec {
   const spec: ExerciseSpec = { id: e.exerciseId };
   if (e.sets != null) spec.sets = e.sets;
+  // Slot primaire : `reps` (répétitions) OU `primary` (temps/distance/…) —
+  // pas les deux (un seul slot primaire par série).
+  if (e.reps != null && e.primary != null) {
+    throw new Error("reps et primary sont mutuellement exclusifs (un seul slot primaire) — pour du temps/distance, n'envoyez que primary + primaryUnit.");
+  }
   if (e.reps != null) {
     spec.reps = e.reps;
     spec.primaryUnit = "reps";
+  } else if (e.primary != null) {
+    if (!e.primaryUnit || e.primaryUnit.trim() === "") {
+      throw new Error("primary est posé sans primaryUnit — l'unité du slot primaire est requise (ex. « sec », cf. `units` de halex_search_exercises).");
+    }
+    spec.reps = e.primary;
+    spec.primaryUnit = e.primaryUnit;
   }
   if (e.weight != null) {
     spec.weight = e.weight;
@@ -526,6 +545,9 @@ export const trainHeroicConnector: PlatformConnector = {
     } catch (e) {
       // Échec (écriture OU dry-run) : le SDK a déjà abandonné le brouillon
       // partiel (discardFailedDraft) — motif lisible, jamais d'identifiant.
+      // Le suffixe « compte coach / roster » ne s'applique qu'aux échecs HTTP
+      // (résolution de calendrier) : les échecs de VALIDATION (unités, reps/
+      // primary) sont portés par le message lui-même.
       const status = e instanceof TrainHeroicHttpError ? e.status : 0;
       const detail = e instanceof Error ? e.message : "Erreur inattendue.";
       return {
@@ -535,8 +557,10 @@ export const trainHeroicConnector: PlatformConnector = {
         name: plan.name,
         message:
           (plan.dryRun ? "Dry-run TrainHeroic refusé" : "Écriture TrainHeroic réelle refusée") +
-          `${status > 0 ? ` (HTTP ${status})` : ""} : ${detail} — ` +
-          "le compte lié doit être un compte coach dont l'athlète est dans le roster.",
+          `${status > 0 ? ` (HTTP ${status})` : ""} : ${detail}` +
+          (status > 0
+            ? " — le compte lié doit être un compte coach dont l'athlète est dans le roster."
+            : ""),
       };
     }
   },
