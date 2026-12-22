@@ -873,10 +873,13 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
         "INSERT INTO garmin_invites (id, athlete_id, code_hash, attempts, created_at, expires_at) VALUES (?, ?, ?, 0, ?, ?)",
       )
       .run(randomUUID(), id, sha256(code), now, now + ttlMs);
-    // URL absolue : le coach la copie (pas de session requise pour l'ouvrir).
-    const host = (req.headers.host as string) ?? "localhost";
-    const proto = ((req.headers["x-forwarded-proto"] as string) ?? req.protocol) || "http";
-    return { code, url: `${proto}://${host}/garmin-link/${code}`, expiresAt: now + ttlMs };
+    // CHEMIN de la page publique : le coach le COPIE après résolution UI.
+    // L'app est « à la racine » derrière Caddy, qui RETIRE le préfixe
+    // /halex : le serveur ne voit PAS le préfixe — c'est l'UI qui résout
+    // le chemin contre l'URL de la page (`new URL(path, location.href)`),
+    // ce qui donne `…/halex/garmin-link/<code>` (Caddy) ou `…/garmin-link/<code>`
+    // (LAN direct à la racine) — comme les appels API relatifs (cf. api.ts).
+    return { code, url: `/garmin-link/${code}`, expiresAt: now + ttlMs };
   });
 
   // --- Gouvernance & confidentialité (SCOPÉ au coach de session) -----------

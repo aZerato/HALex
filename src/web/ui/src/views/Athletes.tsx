@@ -427,7 +427,12 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     setError("");
     try {
       const r = await api.post<{ code: string; url: string; expiresAt: number }>(`/api/v1/athletes/${a.id}/garmin-invite`, {});
-      setInviteUrl(r.url);
+      // Le serveur renvoie le CHEMIN `/garmin-link/<code>` : on le résout
+      // contre l'URL de la PAGE (même règle que les appels API relatifs —
+      // l'app est « à la racine » derrière Caddy, qui retire /halex sans
+      // que le serveur le voie) : `…/halex/garmin-link/<code>` en déployé
+      // derrière Caddy, `…/garmin-link/<code>` en LAN direct à la racine.
+      setInviteUrl(new URL(r.url, window.location.href).href);
     } catch (e) {
       setError((e as Error).message);
       setInvite(null);

@@ -314,9 +314,17 @@ function toRawWorkout(a: ActivityRow): RawWorkout {
 
 /**
  * Recherche d'activités par plage (offset `start` + `limit` ≤ 200).
- * `sortBy=startLocal` pour un tri stable.
+ * `sortBy=startLocal` pour un tri stable. La fonction de requête est
+ * injectée : le MODE CLÉ API passe `garminFetch` (JWT + Accept wildcard +
+ * retry 429), le MODE SSO passe `personalRequest` (Bearer `access_token`,
+ * re-login sur 401) — MÊME service `connectapi`, seul le transport d'auth
+ * diffère (parité lecture, comme pour les métriques).
  */
-async function searchActivities(base: string, token: string, start: string, end: string): Promise<ActivityRow[]> {
+async function searchActivities(
+  fetchFn: (path: string) => Promise<Response>,
+  start: string,
+  end: string,
+): Promise<ActivityRow[]> {
   const out: ActivityRow[] = [];
   const limit = 100; // sous le plafond 200 (≥ 250 → 500)
   for (let offset = 0; offset < 5000; offset += limit) {
@@ -327,12 +335,43 @@ async function searchActivities(base: string, token: string, start: string, end:
     params.set("sortOrder", "asc");
     params.set("start", String(offset));
     params.set("limit", String(limit));
-    const res = await garminFetch(base, token, `/activitylist-service/activities/search/activities?${params.toString()}`);
+    const res = await fetchFn(`/activitylist-service/activities/search/activities?${params.toString()}`);
     const batch = await readList<ActivityRow>(res);
     out.push(...batch);
     if (batch.length < limit) break;
   }
   return out;
+}
+
+/**
+ * Séances PLANIFIÉES (mode SSO) : l'agenda du compte, lu sur
+ * `GET /workout-service/schedule/workoutScheduleByPeriod?startDate&endDate`
+ * — l'appel derrière la vue « upcoming workouts » de la référence
+ * (`python-garminconnect` — `get_scheduled_workouts_by_period`). C'est la
+ * lecture des séances **courantes/futurs** (celles créées par `planWorkout`
+ * : template + `POST /workout-service/schedule/{id}` `{date}`). Le DTO est
+ * parsé DÉFENSIVEMENT : la date est `calendarDate`/`date`/`scheduleDate`,
+ * le nom/durée sont portés par l'entrée elle-même OU par le template
+ * emboîté `workout` (`reschedule_workout` de la référence : l'entrée porte
+ * `calendarDate` + `workout: { workoutId }`, et `workout` peut être `null`).
+ *
+ * La bibliothèque de TEMPLATES (`/workout-service/workouts`) n'est PAS lue
+ * par `fetchWorkouts` : un template n'a PAS de date — c'est le bug « on
+ * voit des types d'entraînement, pas les séances » ; seules les ACTIVITÉS
+ * (réalisées) et les SCHEDULES (datés) sont des séances.
+ */
+async function fetchScheduledWorkouts(
+  fetchFn: (path: string) => Promise<Response>,
+  start: string,
+  end: string,
+): Promise<Record<string, unknown>[]> {
+  const res = await fetchFn(
+    `/workout-service/schedule/workoutScheduleByPeriod?startDate=${start}&endDate=${end}`,
+  );
+  if (!res.ok) {
+    throw new Error(`Garmin : HTTP ${res.status} sur /workout-service/schedule/workoutScheduleByPeriod.`);
+  }
+  return readList<Record<string, unknown>>(res);
 }
 
 /**
@@ -650,38 +689,41 @@ export const garminConnector: PlatformConnector = {
     const creds = credsSchema.parse(credsRaw);
     if (isPersonalMode(creds)) {
       if (isMockBase()) {
-        // Fausse API : les templates planifiés du compte `self` (rattaché).
+        // Fausse API : les séances du compte `self` (rattaché).
         return readWorkouts("garmin", "self", "garmin", window);
       }
-      // Réel : les templates de workout planifiés (workout-service).
-      const res = await personalRequest(creds, "/workout-service/workouts?start=0&limit=100");
-      if (!res.ok) throw new Error(`Garmin : HTTP ${res.status} sur /workout-service/workouts.`);
-      const text = await res.text();
-      let list: Record<string, unknown>[] = [];
-      if (text) {
-        try {
-          const data: unknown = JSON.parse(text);
-          list = Array.isArray(data)
-            ? (data as Record<string, unknown>[])
-            : data && typeof data === "object"
-              ? ((Object.values(data as Record<string, unknown>).find(Array.isArray) as Record<string, unknown>[] | undefined) ?? [])
-              : [];
-        } catch {
-          list = [];
-        }
-      }
-      return list.map((r) => {
-        const sportType = (r.sportType ?? {}) as Record<string, unknown>;
-        const dur = num(r.estimatedDurationInSecs);
-        return {
-          externalWorkoutId: num(r.workoutId) != null ? String(num(r.workoutId)) : `gm-${str(r.workoutUuid) ?? "x"}`,
-          date: str(r.scheduleDate) ?? str(r.date) ?? "",
-          title: str(r.workoutName) ?? "Séance",
+      // Réel : PLEINE parité de lecture avec le mode clé —
+      // (1) les ACTIVITÉS réalisées (passées/présentes) — le MÊME service
+      //     que le mode clé (Bearer SSO sur `connectapi`) ;
+      // (2) les SÉANCES PLANIFIÉES (courantes/futurs) — l'agenda du compte
+      //     (le « upcoming-workouts » de la référence), AVEC leurs dates.
+      const fetchFn = (path: string): Promise<Response> => personalRequest(creds, path);
+      const [activityRows, scheduleRows] = await Promise.all([
+        searchActivities(fetchFn, window.startDate, window.endDate),
+        fetchScheduledWorkouts(fetchFn, window.startDate, window.endDate),
+      ]);
+      const workouts: RawWorkout[] = activityRows.map(toRawWorkout);
+      for (const s of scheduleRows) {
+        // DTO d'agenda parsé DÉFENSIVEMENT : le nom/durée sont portés par
+        // l'entrée elle-même OU par le template emboîté (`workout: null`
+        // est possible — cf. `reschedule_workout` de la référence).
+        const nested = (s.workout ?? {}) as Record<string, unknown>;
+        const sportType = ((s.sportType ?? nested.sportType) ?? {}) as Record<string, unknown>;
+        const dur = num(s.estimatedDurationInSecs) ?? num(nested.estimatedDurationInSecs);
+        const date = str(s.calendarDate) ?? str(s.date) ?? str(s.scheduleDate);
+        if (!date) continue; // pas de date = pas une séance datée (défense).
+        const id = num(s.scheduledWorkoutId) ?? num(s.scheduleId) ?? num(s.workoutId) ?? num(nested.workoutId);
+        workouts.push({
+          externalWorkoutId: id != null ? `gmsched-${id}` : `gmsched-${date}`,
+          date,
+          title: str(s.workoutName) ?? str(nested.workoutName) ?? "Séance planifiée",
           summary: { type: str(sportType.sportTypeKey) ?? "planned", duration_min: dur != null ? Math.round(dur / 60) : null },
           detail: null,
           durationMin: dur != null ? Math.round(dur / 60) : null,
-        };
-      });
+        });
+      }
+      // Défense : filtre par fenêtre côté client (comme le mode clé).
+      return workouts.filter((w) => w.date >= window.startDate && w.date <= window.endDate);
     }
     // --- MODE CLÉ API (inchangé) ---
     if (isMockBase()) {
@@ -689,7 +731,9 @@ export const garminConnector: PlatformConnector = {
     }
     const base = effectiveBase(creds);
     const token = await getToken(base, creds.api_key!);
-    const rows = await searchActivities(base, token, window.startDate, window.endDate);
+    // Le MÊME service d'activités, transport clé API (JWT + Accept wildcard +
+    // retry 429) — la fonction de requête est injectée (comme le mode SSO).
+    const rows = await searchActivities((path) => garminFetch(base, token, path), window.startDate, window.endDate);
     // Défense : filtre côté client si l'API ignore les bornes. Le champ est
     // `startTimeLocal` (voir `toRawWorkout`).
     return rows

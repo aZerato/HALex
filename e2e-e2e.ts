@@ -838,10 +838,12 @@ let garminConnId = "";
   const ath4 = (await api.post("/api/v1/athletes", { real_name: "Quatrième Personne", alias: "Lapin" }, coachACookie)).body as { id: string; opaqueCode: string };
   ok(ath4.opaqueCode.startsWith("ATH-"), `lien temp. : fiche ${ath4.opaqueCode} générée`);
 
-  // 2. Coach génère le lien temporaire (code + URL absolue).
+  // 2. Coach génère le lien temporaire (code + CHEMIN de la page publique —
+  //    l'UI le résout contre l'URL de la page, préfixe /halex inclus si
+  //    derrière Caddy, cf. src/web/ui/src/api.ts).
   const inv = (await api.post(`/api/v1/athletes/${ath4.id}/garmin-invite`, {}, coachACookie)).body as { code: string; url: string };
   ok(typeof inv.code === "string" && inv.code.length > 10, "lien temp. : code à usage unique généré");
-  ok(inv.url.includes("/garmin-link/") && inv.url.includes(inv.code), "lien temp. : URL absolue porte le code");
+  ok(inv.url.startsWith("/garmin-link/") && inv.url.includes(inv.code), "lien temp. : chemin /garmin-link/<code> renvoyé (résolu par l'UI)");
 
   // 3. L'athlète OUVRE le lien SANS session : la page montre le pseudo
   //    ATH-XXX (jamais le nom réel).

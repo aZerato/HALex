@@ -85,6 +85,21 @@ const WEIGHT = [
   { calendarDate: "2026-11-21", weight: 70100 },
 ];
 
+// SCHEDULES (mode SSO) : l'agenda du compte — la vue « upcoming workouts »
+// (`GET /workout-service/schedule/workoutScheduleByPeriod`). La forme du
+// DTO est celle de la référence (`reschedule_workout` : l'entrée porte
+// `calendarDate` + `workout: { workoutId }` — `workout` peut être `null`).
+const SCHEDULED = [
+  {
+    scheduledWorkoutId: 7001,
+    calendarDate: "2026-11-25",
+    workoutName: "Intervalle 12 km",
+    sportType: { sportTypeKey: "running" },
+    estimatedDurationInSecs: 3600,
+    workout: { workoutId: 88888 },
+  },
+];
+
 // --- Constantes du flux SSO (doivent coller à `src/connectors/garmin/sso.ts`) //
 // Le serveur émulé VÉRIFIE le contrat comme le serveur réel :
 //  - la page sign-in pose un cookie ; le login POST DOIT le renvoyer
@@ -344,6 +359,12 @@ beforeAll(async () => {
       if (!inRange(weight[1] ?? null) || !inRange(weight[2] ?? null)) return empty();
       return send(WEIGHT);
     }
+    if (req.method === "GET" && p === "/workout-service/schedule/workoutScheduleByPeriod") {
+      // Agenda (mode SSO) : la vue « upcoming workouts » de la référence —
+      // les séances PLANIFIÉES, AVEC leurs dates (`calendarDate`).
+      if (!inRange(u.searchParams.get("startDate")) || !inRange(u.searchParams.get("endDate"))) return empty();
+      return send(SCHEDULED);
+    }
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ message: "not found" }));
   });
@@ -476,6 +497,38 @@ describe("connecteur Garmin — Personal API (émulation locale)", () => {
   it("SSO : passthroughCall (requête Bearer, compte rattaché)", async () => {
     const out = await connector.passthroughCall!(SSO_CREDS(), SELF, { method: "GET", path: "/workout-service/workouts?start=0&limit=100" });
     expect(out.status).toBe(200);
+  });
+
+  it("SSO : fetchWorkouts (parité lecture — activités réalisées + planifiées AVEC dates, Bearer access_token)", async () => {
+    // La PLEINE parité de lecture avec le mode clé (le bug « on voit des
+    // types d'entraînement, pas les séances ») : `fetchWorkouts` lit
+    // (1) les ACTIVITÉS réalisées (passées) — le MÊME service que le mode
+    //     clé (Bearer SSO sur `connectapi`), et
+    // (2) les SÉANCES PLANIFIÉES (courantes/futurs) — l'agenda du compte
+    //     (`workoutScheduleByPeriod` — la vue « upcoming » de la
+    //     référence), AVEC leurs dates.
+    // La bibliothèque de TEMPLATES (`/workout-service/workouts`) n'est PLUS
+    // lue (pas de date — c'est ce que l'IA ne devait pas voir).
+    const rows = await connector.fetchWorkouts!(SSO_CREDS(), SELF, WINDOW);
+    // (1) Les activités réalisées — les MÊMES lignes que le mode clé
+    //     (2 activités) + (2) la séance planifiée (1) = 3 séances datées.
+    expect(rows.length).toBe(3);
+    const act = rows.find((r) => r.externalWorkoutId === "9001");
+    expect(act).toMatchObject({ date: "2026-11-20", title: "Sortie 10 km", durationMin: 55 });
+    expect(act?.summary).toMatchObject({ type: "running", distance_km: 10 });
+    // (2) La séance planifiée — AVEC sa date + son nom (pas un « type » nu).
+    const sched = rows.find((r) => r.title === "Intervalle 12 km");
+    expect(sched).toMatchObject({ date: "2026-11-25", durationMin: 60 });
+    expect(sched?.summary).toMatchObject({ type: "running" });
+    // Contrat : les deux lectures portent le Bearer SSO (pas le JWT clé).
+    const ssoActivityReqs = requests.filter(
+      (r) => r.path.startsWith("/activitylist-service") && r.auth === `Bearer ${SSO_TOKEN}`,
+    );
+    const ssoScheduleReqs = requests.filter(
+      (r) => r.path.startsWith("/workout-service/schedule/workoutScheduleByPeriod") && r.auth === `Bearer ${SSO_TOKEN}`,
+    );
+    expect(ssoActivityReqs.length).toBeGreaterThan(0);
+    expect(ssoScheduleReqs.length).toBeGreaterThan(0);
   });
 
   it("SSO : fetchMetrics (pas/HRV/sommeil/poids — MÊMES services, Bearer access_token)", async () => {
