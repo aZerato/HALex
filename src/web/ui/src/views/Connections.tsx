@@ -11,9 +11,9 @@ import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from ".
  * dynamique issu de l'`authSchema` (credentials chiffrés AES-256-GCM,
  * jamais réaffichés — masquage ••••).
  *
- * GARMIN : pas de « Configurer la connexion » ici — 1 clé = 1 compte (le
- * propre de la clé, lecture seule) : la connexion se crée sur la fiche de
- * l'athlète (écran 02). La carte n'est qu'un rappel + raccourci.
+ * GARMIN : pas de « Configurer la connexion » ici — la connexion se crée
+ * sur la fiche de l'athlète (écran 02), 1 mode par athlète (clé API ou
+ * SSO, pas les deux). La carte n'est qu'un rappel + raccourci.
  */
 export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) {
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
@@ -44,6 +44,10 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
   }, []);
 
   const current = connectors.find((c) => c.id === selected);
+  // Garmin : la connexion se crée et se gère sur la fiche de l'athlète
+  // (écran 02, 1 mode par athlète) — pas affichée ici : pas de clé/identifiant
+  // à exposer sur la page 01. La suppression reste possible sur la fiche.
+  const visibleConnections = connections.filter((c) => c.source !== "garmin");
 
   function pickConnector(id: string) {
     setSelected(id);
@@ -142,8 +146,8 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                     <>
                       <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
                         {c.mockActive
-                          ? "Brouillon : la clé se saisit aussi sur la fiche (pré-rempli `mock://garmin` — aucun réseau)."
-                          : "1 clé = 1 compte (lecture seule, révocable par l'athlète) : la connexion se crée sur la fiche de l'athlète"}
+                          ? "Brouillon : la connexion se saisit aussi sur la fiche (pré-rempli `mock://garmin` — aucun réseau)."
+                          : "La connexion Garmin se crée sur la fiche de l'athlète — 1 mode par athlète (clé API ou SSO)."}
                       </p>
                       <div className="mt-3">
                         <Btn kind="ghost" disabled={busy !== null} onClick={onGoToAthletes}>
@@ -217,7 +221,7 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
           </div>
 
           <div className="space-y-3">
-            {connections.map((c) => {
+            {visibleConnections.map((c) => {
               const connector = connectors.find((x) => x.id === c.source);
               return (
                 <Panel key={c.id} className="rise rise-2">
@@ -234,7 +238,10 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                       )}
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="font-mono text-xs" title="Credentials masqués (AES-256-GCM)">
+                      {/* Les connexions Garmin ne sont pas affichées ici (elles se
+                          gèrent sur la fiche athlète) : les lignes restantes sont
+                          donc toutes non-Garmin → indicateur masqué systématique. */}
+                      <span className="font-mono text-xs" title="Credentials masquées (AES-256-GCM)">
                         <Masked value="encrypted" length={12} />
                       </span>
                       {result[c.id] !== undefined && (
@@ -256,7 +263,7 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                 </Panel>
               );
             })}
-            {connections.length === 0 && (
+            {visibleConnections.length === 0 && (
               <Panel className="rise rise-2 text-center">
                 <p className="font-mono text-xs text-paper-faint py-6">
                   Aucune connexion enregistrée.

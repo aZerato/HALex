@@ -141,6 +141,22 @@ function applySchema(raw: Database.Database): void {
       created_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_passthrough_audit_created ON passthrough_audit(created_at);
+
+    /* Liens temporaires Garmin SSO (mode « sans mot de passe ») : le coach
+       génère un code à usage unique, l'athlète l'ouvre et saisit ses
+       credentials Garmin. code_hash = SHA-256 du code — le PLAINTEXT est
+       JAMAIS stocké (recherche par hachage, comme la clé MCP). Scopé
+       TRANSITIVEMENT : athlete_id → athletes (scopé au coach). */
+    CREATE TABLE IF NOT EXISTS garmin_invites (
+      id TEXT PRIMARY KEY,
+      athlete_id TEXT NOT NULL REFERENCES athletes(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL DEFAULT 0,
+      consumed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_garmin_invites_athlete ON garmin_invites(athlete_id);
   `);
 
   // Indexes MULTI-COACH — posées UNIQUEMENT si `coach_id` existe déjà

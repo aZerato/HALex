@@ -27,6 +27,9 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
   const [athleteId, setAthleteId] = useState("");
   const [states, setStates] = useState<FieldState[]>([]);
   const [pendingModal, setPendingModal] = useState<FieldState | null>(null);
+  // Écritures de politique EN COURS (par scope|source|champ) : la bascule
+  // se met en « chargement » (désactivée) pendant la POST + le rafraîchissement.
+  const [pending, setPending] = useState<Record<string, true>>({});
   const [preview, setPreview] = useState<string>("");
   const [previewView, setPreviewView] = useState<"workouts" | "metrics" | "athletes" | "manifest">("workouts");
   const [error, setError] = useState("");
@@ -97,7 +100,18 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
     await apply({ scope, athlete_id: scope === "athlete" ? athleteId : undefined, source: f.source, field_key: f.fieldKey, is_exposed: on ? 1 : 0 });
   }
 
-  async function apply(body: Record<string, unknown>) {
+  type ApplyBody = {
+    scope: "global" | "athlete";
+    source: string;
+    field_key: string;
+    is_exposed: number;
+    acknowledged?: boolean;
+    athlete_id?: string;
+  };
+
+  async function apply(body: ApplyBody) {
+    const key = `${body.scope}|${body.source}|${body.field_key}`;
+    setPending((p) => ({ ...p, [key]: true }));
     try {
       const r = await api.post<{ ok: boolean; error?: string }>("/api/v1/privacy", body);
       if (!r.ok) setError(r.error ?? "Refus du pare-feu.");
@@ -108,6 +122,12 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
       }
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setPending((p) => {
+        const n = { ...p };
+        delete n[key];
+        return n;
+      });
     }
   }
 
@@ -212,7 +232,10 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                           {cat.label}
                         </p>
                         <ul>
-                          {list.map((f) => (
+                          {list.map((f) => {
+                            const key = `${scope}|${f.source}|${f.fieldKey}`;
+                            const isPending = pending[key] === true;
+                            return (
                             <li
                               key={f.fieldKey}
                               className="flex items-center justify-between gap-3 py-2 border-b hairline last:border-0"
@@ -237,15 +260,18 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                               <div className="flex items-center gap-3">
                                 {f.classification !== "hard_blocked" && (
                                   <button
-                                    className="toggle"
+                                    className={"toggle" + (isPending ? " opacity-60 animate-pulse" : "")}
                                     role="switch"
                                     aria-checked={f.isExposed === 1}
                                     aria-label={`Exposer ${f.fieldKey} (${src})`}
+                                    disabled={isPending}
                                     onClick={() => void toggle(f, f.isExposed !== 1)}
                                   />
                                 )}
                                 <span className="font-mono text-[10px] w-12 text-right">
-                                  {f.isExposed ? (
+                                  {isPending ? (
+                                    <span className="text-warn animate-pulse">…</span>
+                                  ) : f.isExposed ? (
                                     <span className="text-exposed">EXPOSÉ</span>
                                   ) : (
                                     <span className="text-paper-faint">MASQUÉ</span>
@@ -253,7 +279,8 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                                 </span>
                               </div>
                             </li>
-                          ))}
+                            );
+                          })}
                         </ul>
                       </div>
                     );

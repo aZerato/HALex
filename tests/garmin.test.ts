@@ -26,6 +26,8 @@ const connector = registry.get("garmin");
 
 const API_KEY = "gapi_key_teste_1234";
 const JWT = "eyJhbGciOi0ganN0LXRlc3QifQ.cign.ature";
+// Mode SSO : l'`access_token` retourné par l'échange DI émulé.
+const SSO_TOKEN = "SsoAccessToken-1";
 
 // --- Données émulées (plage 2026-11-01..2026-12-01) --------------------------
 const MIN = "2026-11-01";
@@ -83,8 +85,43 @@ const WEIGHT = [
   { calendarDate: "2026-11-21", weight: 70100 },
 ];
 
+// SCHEDULES (mode SSO) : l'agenda du compte — la vue « upcoming workouts »
+// (`GET /workout-service/schedule/workoutScheduleByPeriod`). La forme du
+// DTO est celle de la référence (`reschedule_workout` : l'entrée porte
+// `calendarDate` + `workout: { workoutId }` — `workout` peut être `null`).
+const SCHEDULED = [
+  {
+    scheduledWorkoutId: 7001,
+    calendarDate: "2026-11-25",
+    workoutName: "Intervalle 12 km",
+    sportType: { sportTypeKey: "running" },
+    estimatedDurationInSecs: 3600,
+    workout: { workoutId: 88888 },
+  },
+];
+
+// --- Constantes du flux SSO (doivent coller à `src/connectors/garmin/sso.ts`) //
+// Le serveur émulé VÉRIFIE le contrat comme le serveur réel :
+//  - la page sign-in pose un cookie ; le login POST DOIT le renvoyer
+//    (sinon 429 — « POST sans cookie = bloqué ») ;
+//  - l'échange DI exige `Authorization: Basic base64("<client_id>:")` + le
+//    corps form `{client_id, service_ticket, grant_type, service_url}` ;
+//    le 1er client id DI est refusé (prouve la rotation vers le suivant).
+const IOS_SERVICE_URL = "https://mobile.integration.garmin.com/gcm/ios";
+const DI_GRANT_TYPE = "https://connectapi.garmin.com/di-oauth2-service/oauth/grant/service_ticket";
+const FIRST_DI_CLIENT_ID = "GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2";
+const KNOWN_DI_CLIENT_IDS = new Set([
+  "GARMIN_CONNECT_MOBILE_ANDROID_DI_2025Q2",
+  "GARMIN_CONNECT_MOBILE_ANDROID_DI_2024Q4",
+  "GARMIN_CONNECT_MOBILE_ANDROID_DI",
+  "GARMIN_CONNECT_MOBILE_IOS_DI",
+]);
+const SESSION_COOKIE = "SESSION=abc123";
+const TICKET = "TICKET_123";
+
 // --- Journal des requêtes (assertions de contrat) ----------------------------
 const requests: { path: string; query: URLSearchParams; auth: string | undefined; accept: string | undefined }[] = [];
+let lastUpload: Record<string, unknown> | undefined; // dernier corps `POST /workout-service/workout`.
 let flakyNext = 0; // > 0 : la prochaine requête de données → 429 (honorée).
 let tokenCalls = 0; // nombre d'échanges de token (hors du journal).
 
@@ -96,7 +133,7 @@ let server: http.Server;
 let port: number;
 
 beforeAll(async () => {
-  server = http.createServer((req, res) => {
+  server = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? "/", "http://127.0.0.1");
     const p = u.pathname;
     const accept = req.headers.accept;
@@ -118,8 +155,150 @@ beforeAll(async () => {
       return;
     }
 
-    // 2) Contrat de données : Bearer + `Accept: */*` (sinon 406).
-    if (auth !== `Bearer ${JWT}`) {
+    // SSO mobile (mode SSO) — endpoints injectés via `base_url`. Le Bearer est
+    // l'`access_token` SSO (pas le JWT de la Personal API).
+    if (req.method === "GET" && p === "/mobile/sso/en_US/sign-in") {
+      // Page sign-in : pose le cookie de session (le login POST DOIT le
+      // renvoyer — sinon 429, comme le serveur réel).
+      res.writeHead(200, {
+        "content-type": "text/html",
+        "set-cookie": `${SESSION_COOKIE}; Path=/; HttpOnly`,
+      });
+      res.end("<html><title>Sign in</title></html>");
+      return;
+    }
+    if (req.method === "POST" && p === "/mobile/api/login") {
+      // STRICT : le login DOIT porter (1) le cookie posé par la page sign-in,
+      // (2) `Referer`/`Origin` — sinon le serveur réel répond 429 (bloqué).
+      const cookie = req.headers.cookie;
+      const referer = req.headers.referer;
+      const hasCookie = typeof cookie === "string" && cookie.includes("SESSION=abc123");
+      const hasReferer = typeof referer === "string" && referer.includes("/mobile/sso/en_US/sign-in");
+      const hasOrigin = typeof req.headers.origin === "string" && req.headers.origin.length > 0;
+      if (!hasCookie || !hasReferer || !hasOrigin) {
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { "status-code": "429" } }));
+        return;
+      }
+      // Corps JSON : `username`/`password`/`rememberMe`/`captchaToken`.
+      const rawLogin = await new Promise<string>((resolve, reject) => {
+        let data = "";
+        req.setEncoding("utf8");
+        req.on("data", (c: string) => (data += c));
+        req.on("end", () => resolve(data));
+        req.on("error", reject);
+      });
+      let creds: Record<string, unknown> = {};
+      try {
+        creds = JSON.parse(rawLogin) as Record<string, unknown>;
+      } catch {
+        /* corps non JSON */
+      }
+      if (
+        typeof creds.username !== "string" ||
+        creds.username.length === 0 ||
+        typeof creds.password !== "string" ||
+        creds.password.length === 0 ||
+        creds.rememberMe !== true
+      ) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { "status-code": "400" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ responseStatus: { type: "SUCCESSFUL" }, serviceTicketId: TICKET }));
+      return;
+    }
+    if (req.method === "POST" && p === "/di-oauth2-service/oauth/token") {
+      // STRICT : `Authorization: Basic base64("<client_id>:")` + corps form
+      // `{client_id, service_ticket, grant_type, service_url}`. Le 1er client
+      // id DI est refusé (prouve la rotation vers le suivant).
+      const rawDi = await new Promise<string>((resolve, reject) => {
+        let data = "";
+        req.setEncoding("utf8");
+        req.on("data", (c: string) => (data += c));
+        req.on("end", () => resolve(data));
+        req.on("error", reject);
+      });
+      const body = Object.fromEntries(new URLSearchParams(rawDi).entries()) as Record<string, string>;
+      const clientId = body.client_id ?? "";
+      if (
+        !KNOWN_DI_CLIENT_IDS.has(clientId) ||
+        body.service_ticket !== TICKET ||
+        body.grant_type !== DI_GRANT_TYPE ||
+        !(body.service_url ?? "").startsWith("https://mobile.integration.garmin.com")
+      ) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid DI exchange" }));
+        return;
+      }
+      const expectedAuth = "Basic " + Buffer.from(clientId + ":").toString("base64");
+      if (auth !== expectedAuth) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid basic auth" }));
+        return;
+      }
+      // Rotation : le 1er client id est refusé par Garmin (les suivants aboutissent).
+      if (clientId === FIRST_DI_CLIENT_ID) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "client id rejected" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ access_token: SSO_TOKEN, refresh_token: "REFRESH" }));
+      return;
+    }
+    // Écritures/lectures SSO : Bearer access_token.
+    if (req.method === "POST" && p === "/workout-service/workout") {
+      if (auth !== `Bearer ${SSO_TOKEN}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: "unauthorized" }));
+        return;
+      }
+      // Le corps est journalisé : les assertions de test pin le MIROIR EXACT
+      // du template de référence (`type` discriminateur, pas `ExecutableStepDTO`).
+      const raw = await new Promise<string>((resolve, reject) => {
+        let data = "";
+        req.setEncoding("utf8");
+        req.on("data", (c: string) => (data += c));
+        req.on("end", () => resolve(data));
+        req.on("error", reject);
+      });
+      lastUpload = JSON.parse(raw) as Record<string, unknown>;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ workoutId: 55555 }));
+      return;
+    }
+    if (req.method === "POST" && p.startsWith("/workout-service/schedule/")) {
+      if (auth !== `Bearer ${SSO_TOKEN}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: "unauthorized" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === "GET" && p === "/workout-service/workouts") {
+      if (auth !== `Bearer ${SSO_TOKEN}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: "unauthorized" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify([
+          { workoutId: 55555, workoutName: "Sortie 10 km", sportType: { sportTypeKey: "running" }, estimatedDurationInSecs: 1800 },
+        ]),
+      );
+      return;
+    }
+
+    // 2) Contrat de données : les MÊMES services sont servis au JWT (mode clé)
+    //    ET au `access_token` SSO (mode SSO) — les deux Bearer sont valables
+    //    sur `connectapi`. Le mode SSO n'envoie PAS `Accept: */*` (il n'est
+    //    pas rejeté : seul `application/json` l'est → 406).
+    if (auth !== `Bearer ${JWT}` && auth !== `Bearer ${SSO_TOKEN}`) {
       res.writeHead(401, { "content-type": "application/json" });
       res.end(JSON.stringify({ message: "unauthorized" }));
       return;
@@ -179,6 +358,12 @@ beforeAll(async () => {
     if (req.method === "GET" && weight) {
       if (!inRange(weight[1] ?? null) || !inRange(weight[2] ?? null)) return empty();
       return send(WEIGHT);
+    }
+    if (req.method === "GET" && p === "/workout-service/schedule/workoutScheduleByPeriod") {
+      // Agenda (mode SSO) : la vue « upcoming workouts » de la référence —
+      // les séances PLANIFIÉES, AVEC leurs dates (`calendarDate`).
+      if (!inRange(u.searchParams.get("startDate")) || !inRange(u.searchParams.get("endDate"))) return empty();
+      return send(SCHEDULED);
     }
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ message: "not found" }));
@@ -251,10 +436,119 @@ describe("connecteur Garmin — Personal API (émulation locale)", () => {
     await expect(connector.listAccounts(bad)).rejects.toThrow(/Garmin/);
   });
 
-  it("lecture seule : pas de planWorkout / passthrough / history / bibliothèque", () => {
-    expect(connector.planWorkout).toBeUndefined();
-    expect(connector.passthroughCall).toBeUndefined();
+  it("mode CLÉ API : lecture seule — refus explicites (pas de history ni de bibliothèque)", async () => {
+    // `history` / `searchLibrary` restent inimplémentés (aucun mode ne les porte).
     expect(connector.history).toBeUndefined();
     expect(connector.searchLibrary).toBeUndefined();
+    // En mode CLÉ API, l'écriture est REFUSÉE (pas supprimée) : un refus lisible.
+    const res = await connector.planWorkout!(creds(), SELF, { name: "X", date: "2026-11-20" });
+    expect(res.ok).toBe(false);
+    expect(res.message).toMatch(/lecture seule/);
+    await expect(
+      connector.passthroughCall!(creds(), SELF, { method: "GET", path: "/planned/trainings/" }),
+    ).rejects.toThrow(/lecture seule/);
+  });
+
+  // --- MODE SSO (lecture + écriture) — flux SSO mobile émulé sur 127.0.0.1 ---
+  // Le connecteur dérive le MODE de la forme des credentials : `username`+
+  // `password` (sans `api_key`) → SSO. Les endpoints SSO/DI/workout sont
+  // injectables via `base_url` (ici le serveur local) : page sign-in (pose un
+  // cookie) → login mobile (DOIT renvoyer le cookie + Referer/Origin) → ticket
+  // → échange DI (Basic auth + form, 1er client id refusé) → `access_token`,
+  // puis `POST /workout-service/workout` en `Authorization: Bearer
+  // <access_token>`.
+  const SSO_CREDS = () => ({ username: "coach@garmin.com", password: "pw-ss0", base_url: `http://127.0.0.1:${port}` });
+
+  it("SSO : planWorkout (login émulé → template → agenda, Bearer access_token)", async () => {
+    const res = await connector.planWorkout!(SSO_CREDS(), SELF, {
+      name: "Sortie 10 km",
+      date: "2026-11-20",
+      sportName: "Course",
+      durationMin: 30,
+    });
+    expect(res.ok).toBe(true);
+    // Le template est publié puis ajouté à l'agenda (2 écritures Bearer).
+    const posts = requests.filter((r) => r.path.startsWith("/workout-service/") && r.path !== "/workout-service/workouts");
+    expect(posts.length).toBeGreaterThanOrEqual(1);
+    // Le login SSO a abouti (serviceTicketId émulé) — pas d'échange de clé API.
+    const ssoLogins = requests.filter((r) => r.path.startsWith("/mobile/api/login"));
+    expect(ssoLogins.length).toBeGreaterThan(0);
+    // Corps du template = MIROIR EXACT de la référence : le serveur desérialise
+    // `workoutSteps` sur le discriminateur `type` — un pas sans `targetType`/
+    // `displayable` est REFUSÉ par l'API réelle (le bug « publication SSO qui ne
+    // fonctionne pas »).
+    const step = ((lastUpload as { workoutSegments: { workoutSteps: Record<string, unknown>[] }[] }) ?? {})
+      .workoutSegments?.[0]?.workoutSteps?.[0] as Record<string, unknown> | undefined;
+    expect(lastUpload).toMatchObject({
+      workoutName: "Sortie 10 km",
+      sportType: { sportTypeId: 1, sportTypeKey: "running", displayOrder: 1 },
+      estimatedDurationInSecs: 1800,
+      author: {},
+    });
+    expect(step).toMatchObject({
+      type: "ExecutableStepDTO",
+      stepType: { stepTypeId: 1, stepTypeKey: "warmup" },
+      endCondition: { conditionTypeId: 2, conditionTypeKey: "time", displayable: true },
+      endConditionValue: 1800,
+      targetType: { workoutTargetTypeId: 1, workoutTargetTypeKey: "no.target" },
+    });
+  });
+
+  it("SSO : passthroughCall (requête Bearer, compte rattaché)", async () => {
+    const out = await connector.passthroughCall!(SSO_CREDS(), SELF, { method: "GET", path: "/workout-service/workouts?start=0&limit=100" });
+    expect(out.status).toBe(200);
+  });
+
+  it("SSO : fetchWorkouts (parité lecture — activités réalisées + planifiées AVEC dates, Bearer access_token)", async () => {
+    // La PLEINE parité de lecture avec le mode clé (le bug « on voit des
+    // types d'entraînement, pas les séances ») : `fetchWorkouts` lit
+    // (1) les ACTIVITÉS réalisées (passées) — le MÊME service que le mode
+    //     clé (Bearer SSO sur `connectapi`), et
+    // (2) les SÉANCES PLANIFIÉES (courantes/futurs) — l'agenda du compte
+    //     (`workoutScheduleByPeriod` — la vue « upcoming » de la
+    //     référence), AVEC leurs dates.
+    // La bibliothèque de TEMPLATES (`/workout-service/workouts`) n'est PLUS
+    // lue (pas de date — c'est ce que l'IA ne devait pas voir).
+    const rows = await connector.fetchWorkouts!(SSO_CREDS(), SELF, WINDOW);
+    // (1) Les activités réalisées — les MÊMES lignes que le mode clé
+    //     (2 activités) + (2) la séance planifiée (1) = 3 séances datées.
+    expect(rows.length).toBe(3);
+    const act = rows.find((r) => r.externalWorkoutId === "9001");
+    expect(act).toMatchObject({ date: "2026-11-20", title: "Sortie 10 km", durationMin: 55 });
+    expect(act?.summary).toMatchObject({ type: "running", distance_km: 10 });
+    // (2) La séance planifiée — AVEC sa date + son nom (pas un « type » nu).
+    const sched = rows.find((r) => r.title === "Intervalle 12 km");
+    expect(sched).toMatchObject({ date: "2026-11-25", durationMin: 60 });
+    expect(sched?.summary).toMatchObject({ type: "running" });
+    // Contrat : les deux lectures portent le Bearer SSO (pas le JWT clé).
+    const ssoActivityReqs = requests.filter(
+      (r) => r.path.startsWith("/activitylist-service") && r.auth === `Bearer ${SSO_TOKEN}`,
+    );
+    const ssoScheduleReqs = requests.filter(
+      (r) => r.path.startsWith("/workout-service/schedule/workoutScheduleByPeriod") && r.auth === `Bearer ${SSO_TOKEN}`,
+    );
+    expect(ssoActivityReqs.length).toBeGreaterThan(0);
+    expect(ssoScheduleReqs.length).toBeGreaterThan(0);
+  });
+
+  it("SSO : fetchMetrics (pas/HRV/sommeil/poids — MÊMES services, Bearer access_token)", async () => {
+    // Pleine parité lecture avec le mode clé : le Bearer SSO lit les MÊMES
+    // services de données (dailysummaries/HRV/sommeil/poids) que le JWT clé.
+    // Si le Bearer SSO était refusé, le serveur émulé répondrait 401 et la
+    // lecture serait vide → l'assertion ci-dessous échouerait.
+    const rows = await connector.fetchMetrics!(SSO_CREDS(), SELF, WINDOW);
+    const d1 = rows.find((m) => m.date === "2026-11-20")?.values ?? {};
+    expect(d1).toMatchObject({ steps: 9800, calories: 320, stress: 34, body_battery: 62, resting_hr: 54 });
+    expect(d1).toMatchObject({ hrv_rmssd: 47, sleep: 8.4, body_weight: 70.25 });
+    // Les lectures métriques SSO portent bien le Bearer SSO (pas le JWT clé).
+    const ssoMetricReqs = requests.filter(
+      (r) =>
+        (r.path.startsWith("/usersummary-service") ||
+          r.path.startsWith("/hrv-service") ||
+          r.path.startsWith("/sleep-service") ||
+          r.path.startsWith("/weight-service")) &&
+        r.auth === `Bearer ${SSO_TOKEN}`,
+    );
+    expect(ssoMetricReqs.length).toBeGreaterThan(0);
   });
 });

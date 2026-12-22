@@ -3,7 +3,7 @@ import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
 import { PolicyService } from "./privacy/policy-service.js";
 import { scrubRawResponse } from "./privacy/scrub.js";
-import { loadConnectionCredentials } from "./sync/orchestrator.js";
+import { resolveLiveCredentials } from "./sync/orchestrator.js";
 import type { PassthroughRequest, SourceId } from "./connectors/contract.js";
 
 /**
@@ -81,7 +81,17 @@ export class PassthroughGateway {
     let externalId: string;
     let connectionId: string;
     if (input.athleteId == null) {
-      // Compte propre du coach (`/me/` scope, jamais nommé par `athletes`).
+      // Compte propre du coach (jamais nommé par `athletes`). Pour Garmin, il
+      // n'existe PAS de « compte propre » : le compte y est rattaché par
+      // athlète (clé API ou SSO) — il faut nommer l'ATH-XXX.
+      if (source === "garmin") {
+        return {
+          ok: false,
+          note:
+            "Garmin : le compte est rattaché par athlète (clé API ou SSO) — nommez l'ATH-XXX cible. " +
+            "Il n'y a pas de « compte propre » Garmin.",
+        };
+      }
       externalId = "self";
       const conn = this.db.raw
         .prepare("SELECT id FROM platform_connections WHERE source = ? AND coach_id = ? ORDER BY created_at LIMIT 1")
@@ -111,8 +121,9 @@ export class PassthroughGateway {
       connectionId = link.connection_id;
     }
 
-    // 2. Credentials (Zone 1, mémoire uniquement).
-    const creds = loadConnectionCredentials(this.db, this.masterKey, connectionId);
+    // 2. Credentials (Zone 1, mémoire uniquement) — « live » : le mode SSO
+    //    sans mot de passe porte un `access_token` résolu (refresh silencieux).
+    const creds = await resolveLiveCredentials(this.db, this.masterKey, connectionId);
 
     // 3. Imposition de la cible — l'agent ne nomme jamais un compte.
     const isSelf = externalId === "self";

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "../db/client.js";
-import { decryptCredentials } from "../crypto/vault.js";
+import { decryptCredentials, encryptCredentials } from "../crypto/vault.js";
 import { registry } from "../connectors/registry.js";
 import type { PlatformConnector, SourceId } from "../connectors/contract.js";
+import { isMockSource } from "../config-loader.js";
+import { endpointsForBaseUrl, refreshDiToken, type SsoTokens } from "../connectors/garmin/sso.js";
 
 /**
  * Vérification de connexion (COMPTES) — lecture LIVE, sans copie locale.
@@ -134,4 +136,66 @@ export function loadConnectionCredentials(
     .get(connectionId) as { credentials_ciphertext: string } | undefined;
   if (!row) throw new Error("Connexion introuvable.");
   return decryptCredentials(row.credentials_ciphertext, masterKey);
+}
+
+/**
+ * Credentials « live » d'une connexion — le point d'étouffement UNIQUE par
+ * lequel les credentials déchiffrés atteignent les connecteurs.
+ *
+ * Pour le **mode SSO SANS MOT DE PASSE** (Garmin, `refresh_token`) : ajoute
+ * à l'objet déchiffré un `access_token` VALIDE — en mémoire (cache par
+ * `connectionId`), obtenu par RAFRAÎCHISSEMENT SILENCIEUX du DI
+ * (`grant_type=refresh_token`, `src/connectors/garmin/sso.ts`) : pas de
+ * login, pas de username, pas de mot de passe — la session tient de la
+ * `refresh_token` persistée (chiffrée), et survit aux redémarrages.
+ *
+ * ROTATION : si le serveur DI remplace le `refresh_token` au rafraîchissement
+ * (l'ancien est mort), la ligne de connexion est RE-CHIFFRÉE avec la
+ * nouvelle valeur (les autres fields ne changent pas). C'est le SEUL endroit
+ * où un token rotatif est ré-écrit — le connecteur est pur.
+ *
+ * Les autres modes/sources : les credentials déchiffrés tels quels
+ * (le mode e-mail+mdp garde sa session de login ; la clé API son échange).
+ */
+const liveTokens = new Map<string, SsoTokens>();
+
+/**
+ * Graine le cache « live » d'une connexion (le lien temporaire, juste après
+ * le 1er login : évite un 2ᵉ échange DI immédiat au sync qui suit).
+ */
+export function seedLiveTokens(connectionId: string, tokens: SsoTokens): void {
+  liveTokens.set(connectionId, tokens);
+}
+
+export async function resolveLiveCredentials(
+  db: Db,
+  masterKey: string,
+  connectionId: string,
+): Promise<Record<string, string>> {
+  const creds = loadConnectionCredentials(db, masterKey, connectionId);
+  const conn = db.raw
+    .prepare("SELECT source FROM platform_connections WHERE id = ?")
+    .get(connectionId) as { source: string } | undefined;
+  if (!conn || conn.source !== "garmin" || creds.api_key || !creds.refresh_token) return creds;
+  // Brouillon : pas de réseau (token factice) — l'autorité est la clé env,
+  // comme partout.
+  if (isMockSource("garmin")) {
+    return { ...creds, access_token: creds.access_token ?? "mock-access-token" };
+  }
+  const cached = liveTokens.get(connectionId);
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return { ...creds, access_token: cached.accessToken };
+  }
+  const tokens = await refreshDiToken(endpointsForBaseUrl(creds.base_url ?? ""), creds.client_id ?? "", creds.refresh_token);
+  liveTokens.set(connectionId, tokens);
+  // Rotation : le `refresh_token` persisté est mort — re-chiffrement de la
+  // ligne (AES-256-GCM, même master key ; jamais de token en clair au repos).
+  if (tokens.refreshToken !== creds.refresh_token) {
+    const updated: Record<string, string> = { ...creds, refresh_token: tokens.refreshToken, client_id: tokens.clientId };
+    db.raw
+      .prepare("UPDATE platform_connections SET credentials_ciphertext = ? WHERE id = ?")
+      .run(encryptCredentials(updated, masterKey), connectionId);
+    return { ...updated, access_token: tokens.accessToken };
+  }
+  return { ...creds, access_token: tokens.accessToken };
 }

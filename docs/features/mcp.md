@@ -99,7 +99,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   * **TEXTE** (sans `exercises`) : `sportName` + durée/distance/RPE/description. `sportName` est requis sur Nolio (résolu vers `spt_…`) et optionnel sur TrainHeroic.
   * **STRUCTURÉE** (avec `exercises`) : TrainHeroic uniquement — exercices de la bibliothèque (`exerciseId`), séries/reps/poids (scalaire ou par série), RPE et `superset` (même libellé = un bloc). Refusé sur Nolio.
 * **Entrées :** `athleteId`, `source` (`"nolio" | "trainheroic" | "garmin" | "all"`, défaut `"all"`), `name`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`, optionnel), `sportName`, `durationMin`, `distanceKm`, `rpe` (0–10), `description`, `exercises` (optionnel), `dryRun` (optionnel).
-* **Garmin :** source `garmin` = refus explicite (« Écriture non implémentée pour cette source. ») — l'API Personal est 100 % GET ; la ligne `results[]` de la source ne bloque pas les autres.
+* **Garmin :** portée par le **mode SSO** de la fiche (e-mail + mot de passe, **ou** SSO « sans mot de passe » via lien temporaire — lecture + écriture) : la séance est publiée en template puis ajoutée à l'agenda (`POST /workout-service/workout` puis `/schedule/{id}`). Pour une fiche au **mode clé API** (100 % GET), `results[]` porte la ligne de **refus explicite** (« la clé API est en lecture seule ») — sans bloquer les autres sources. La forme STRUCTURÉE (`exercises`) est refusée sur Garmin (seule la forme TEXTE — nom + sport + durée/distance — est portée). `dryRun` est honoré : l'API Garmin n'ayant pas de `dry_run` natif, la validation se fait côté HALex (preview du template + agenda, **rien d'écrit**).
 * **Traitement (`src/planner.ts`) :** résolution opaque → comptes liés et déchiffrement en Zone 1 → `planWorkout` (validation des unités contre la bibliothèque avant écriture pour le mode structuré TH). Avec `dryRun: true`, valide sans rien écrire et renvoie un aperçu (`preview`, plus `advisories` pour TH structuré).
 * **Sortie :** `{ athleteId, alias, results: [{ source, ok, message, dryRun?, preview?, advisories? }] }`. Une source en échec ne bloque pas les autres.
 
@@ -114,7 +114,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
 * **Sortie :** `{ source, target, status, data, privacy?: { masked } }`. Les réponses de plus de 120 000 caractères sont tronquées avec aperçu et recommandation d'affiner la requête.
 * **Fonctionnalités natives Nolio API v2 :** `POST /planned/trainings/` avec structure `workout` complète (`step`, `repeat`, `exercise`, `superset`, `emom`, `for_time`, `amrap`, cibles `raw`/pace/watts/zone/metric/RPE), `PATCH`/`DELETE` (avec `If-Match`), `dry_run: true`, catalogues (`/sports/`, `/library/exercises/`, `/metrics/items/`), récurrence.
 * **TrainHeroic :** passthrough non implémenté (pas d'API publique documentée — utiliser les outils dédiés via le SDK).
-* **Garmin :** passthrough non implémenté — refus explicite (« Passthrough natif non implémenté »), l'API Personal étant 100 % GET.
+* **Garmin :** passthrough porté par le **mode SSO** de la fiche (e-mail + mot de passe, ou SSO « sans mot de passe » — même `access_token` DI résolu par refresh silencieux) — requête native `Authorization: Bearer <access_token>` sur `connectapi.garmin.com` (toutes les fonctionnalités du compte rattaché). Refus explicites : connexion au **mode clé API** (100 % GET) et `athleteId` omis (pas de « compte propre » Garmin — nommer l'ATH-XXX).
 
 ---
 
