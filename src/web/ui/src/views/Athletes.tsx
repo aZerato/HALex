@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type AthleteRow, type ConnectionRow, type ConnectorInfo } from "../api.js";
-import { Btn, Field, Modal, Panel, Section, inputClass } from "../ui.js";
+import { Btn, Field, Modal, Panel, Section, Spinner, inputClass } from "../ui.js";
 
 type AvailableAccount = {
   id: string;
@@ -19,6 +19,8 @@ type LinkedAccount = {
   name: string;
   id: string;
   link_id: string;
+  /** Connexion d'origine — pour purger une connexion Garmin (cascade). */
+  connection_id: string;
   last_check_at: number | null;
   last_check_ok: number | null;
 };
@@ -94,16 +96,34 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   const [error, setError] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
 
-  // Clé Garmin (Personal API) — 1 clé = 1 compte, lecture seule : la
-  // connexion se crée directement sur la fiche (pas d'écran Connexions générique)
-  // et le compte unique est lié en une même opération.
+  // Garmin — DEUX modes d'authentification, EXCLUSIFS par athlète (pas les
+  // deux) : « clé API » (lecture seule, 1 clé = 1 compte) OU « SSO » (e-mail
+  // + mot de passe, lecture + écriture). La connexion se crée directement sur
+  // la fiche (pas d'écran Connexions générique) et le compte unique est lié en
+  // une même opération. Le bouton d'un mode est masqué dès que l'athlète a
+  // un lien Garmin (l'un ou l'autre) — 1 mode par athlète.
   const [garmin, setGarmin] = useState<AthleteRow | null>(null);
+  const [garminMode, setGarminMode] = useState<"key" | "sso">("key");
   const [garminKey, setGarminKey] = useState("");
+  const [garminUser, setGarminUser] = useState("");
+  const [garminPass, setGarminPass] = useState("");
   const [garminBase, setGarminBase] = useState("");
   const [garminBusy, setGarminBusy] = useState(false);
   // Brouillon Garmin actif (clé HALEX_MOCK_GARMIN) : le formulaire est
   // pré-rempli `mock://garmin` (aucun réseau, 1 compte `self`).
   const [garminMock, setGarminMock] = useState(false);
+
+  // Garmin SSO — LIEN TEMPORAIRE (mode « sans mot de passe ») : le coach
+  // génère un code à usage unique, l'athlète ouvre /garmin-link/<code> (sans
+  // session) et y saisit SON e-mail + mot de passe Garmin ; HALex ne
+  // conserve que le jeton de session (refresh_token chiffrée) — ni mdp ni
+  // e-mail. Même XOR que les deux boutons Garmin : caché dès que la fiche a
+  // un lien Garmin.
+  const [invite, setInvite] = useState<AthleteRow | null>(null);
+  const [inviteUrl, setInviteUrl] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteNote, setInviteNote] = useState("");
+  const [inviteCopied, setInviteCopied] = useState(false);
 
   // filtres du référentiel
   const [mode, setMode] = useState<FilterMode>("all");
@@ -121,8 +141,14 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   const [confirmDelete, setConfirmDelete] = useState<AthleteRow | null>(null);
   // délier un compte d'une fiche (local : la source sort du pare-feu pour cet athlète)
   const [confirmUnlink, setConfirmUnlink] = useState<{ athlete: AthleteRow; acc: LinkedAccount } | null>(null);
-  // supprimer DÉFINITIVEMENT une clé Garmin orphelinée (clé chiffrée + compte)
-  const [confirmDeleteKey, setConfirmDeleteKey] = useState<AvailableAccount | null>(null);
+  // Supprimer une connexion Garmin (clé API OU SSO) : purge les identifiants
+  // chiffrés + le compte + la liaison de la fiche (cascade SQLite).
+  const [confirmDeleteConn, setConfirmDeleteConn] = useState<{ connectionId: string; label: string } | null>(null);
+  // Créer une fiche VIDE (pseudo, sans aucun compte lié) — porte d'entrée
+  // « personne sans compte plateforme pour l'instant ».
+  const [newBlank, setNewBlank] = useState(false);
+  const [blankReal, setBlankReal] = useState("");
+  const [blankAlias, setBlankAlias] = useState("");
 
   async function refresh() {
     const [rows, avail, cat] = await Promise.all([
@@ -277,16 +303,15 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   }
 
   /**
-   * Supprimer DÉFINITIVEMENT une clé Garmin (orphan — plus à personne) :
-   * purge la clé chiffrée + son compte (cascade sur les liens) — local
-   * HALex uniquement, aucune écriture plateforme. Une clé Garmin périt
-   * (révocable) : pour re-suivre cette personne, il faudra ressaisir une
-   * clé sur la fiche.
+   * Supprimer une connexion Garmin (clé API OU SSO) : purge les identifiants
+   * chiffrés + le compte + la liaison de la fiche (cascade SQLite) — local
+   * HALex uniquement, aucune écriture plateforme. Pour re-suivre cette
+   * personne, il faudra ressaisir la connexion sur sa fiche.
    */
-  async function doDeleteKey() {
-    if (!confirmDeleteKey) return;
-    const connId = confirmDeleteKey.connection_id;
-    setConfirmDeleteKey(null);
+  async function doDeleteConn() {
+    if (!confirmDeleteConn) return;
+    const connId = confirmDeleteConn.connectionId;
+    setConfirmDeleteConn(null);
     setError("");
     try {
       await api.del(`/api/v1/connections/${connId}`);
@@ -297,20 +322,55 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   }
 
   /**
-   * Ouvre la modale « Clé Garmin » de la fiche : 1 clé = 1 compte
-   * (lecture seule, révocable par l'athlète). En brouillon, le
-   * formulaire est pré-rempli `mock://garmin` (fausse API en mémoire).
+   * Ouvre la modale « nouvelle fiche vide » : crée un ATH-XXX sans aucun
+   * compte lié (le coach rattache les comptes plus tard).
    */
-  function openGarmin(a: AthleteRow) {
+  function openNewBlank() {
+    setBlankReal("");
+    setBlankAlias("");
+    setNewBlank(true);
+  }
+
+  /**
+   * Créer la fiche vide : `POST /athletes` (nom réel + pseudo unique). Le
+   * code opaque ATH-XXX est généré côté API ; la fiche apparaît en
+   * « Non liés » et ses boutons de liaison s'y ajoutent.
+   */
+  async function doCreateBlank() {
+    if (blankReal.trim() === "" || blankAlias.trim() === "") {
+      setError("Nom réel et pseudo requis pour créer la fiche.");
+      return;
+    }
+    try {
+      await api.post("/api/v1/athletes", { real_name: blankReal.trim(), alias: blankAlias.trim() });
+      setNewBlank(false);
+      setBlankReal("");
+      setBlankAlias("");
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  /**
+   * Ouvre la modale de connexion Garmin de la fiche, en le MODE choisi
+   * (clé API OU SSO — le bouton cliqué le fixe). En brouillon, le
+   * formulaire est pré-rempli (`mock` / `mock://garmin`, fausse API en
+   * mémoire, 1 compte `self`).
+   */
+  function openGarmin(a: AthleteRow, mode: "key" | "sso") {
     setGarmin(a);
-    setGarminKey(garminMock ? "mock" : "");
+    setGarminMode(mode);
+    setGarminKey(mode === "key" ? (garminMock ? "mock" : "") : "");
+    setGarminUser(mode === "sso" ? (garminMock ? "mock" : "") : "");
+    setGarminPass(mode === "sso" ? (garminMock ? "mock" : "") : "");
     setGarminBase(garminMock ? "mock://garmin" : "");
   }
 
   /**
-   * Une étape : créer la connexion Garmin (clé chiffrée AES-256-GCM) →
-   * vérification d'office (échange de token = la passe unique) → liaison du
-   * compte unique à la fiche. En échec de vérification,
+   * Une étape : créer la connexion Garmin (credentials chiffrés AES-256-GCM)
+   * → vérification d'office (échange de token / login SSO = la passe unique)
+   * → liaison du compte unique à la fiche. En échec de vérification,
    * la connexion orpheline (aucun compte à rattacher) est supprimée.
    */
   async function doAddGarmin() {
@@ -319,23 +379,29 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     setGarminBusy(true);
     setError("");
     try {
+      const credentials =
+        garminMode === "key"
+          ? { api_key: garminKey.trim(), base_url: garminBase }
+          : { username: garminUser.trim(), password: garminPass, base_url: garminBase };
       const r = await api.post<{ id: string; check: { ok: boolean; accounts?: number; error?: string } }>(
         "/api/v1/connections",
         {
           source: "garmin",
           label: `Garmin — ${a.alias}`,
-          credentials: { api_key: garminKey.trim(), base_url: garminBase },
+          credentials,
         },
       );
       if (r.check.ok !== true) {
         await api.del(`/api/v1/connections/${r.id}`);
-        throw new Error(`Clé refusée : ${r.check.error ?? "vérification échouée"}`);
+        throw new Error(`Connexion refusée : ${r.check.error ?? "vérification échouée"}`);
       }
       const accs = await api.get<{ id: string; label: string }[]>(`/api/v1/connections/${r.id}/accounts`);
-      if (accs.length === 0) throw new Error("Aucun compte découvert pour cette clé.");
+      if (accs.length === 0) throw new Error("Aucun compte découvert.");
       await api.post(`/api/v1/athletes/${a.id}/links`, { source: "garmin", platform_account_id: accs[0]!.id });
       setGarmin(null);
       setGarminKey("");
+      setGarminUser("");
+      setGarminPass("");
       setGarminBase("");
       await refresh();
     } catch (e) {
@@ -343,6 +409,66 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     } finally {
       setGarminBusy(false);
     }
+  }
+
+  /**
+   * Génère le lien temporaire Garmin SSO (`POST /athletes/:id/garmin-invite`)
+   * : le code est à usage unique (30 min), l'athlète l'ouvre SANS session
+   * HALex et y saisit SON e-mail + mot de passe Garmin. Le serveur fait le
+   * flux SSO d'office puis JETTE l'e-mail + le mdp (seule la refresh_token
+   * persiste). Le coach COPIE l'URL et l'envoie à l'athlète.
+   */
+  async function openGarminInvite(a: AthleteRow) {
+    setInvite(a);
+    setInviteUrl("");
+    setInviteNote("");
+    setInviteCopied(false);
+    setInviteBusy(true);
+    setError("");
+    try {
+      const r = await api.post<{ code: string; url: string; expiresAt: number }>(`/api/v1/athletes/${a.id}/garmin-invite`, {});
+      // Le serveur renvoie le CHEMIN `/garmin-link/<code>` : on le résout
+      // contre l'URL de la PAGE (même règle que les appels API relatifs —
+      // l'app est « à la racine » derrière Caddy, qui retire /halex sans
+      // que le serveur le voie) : `…/halex/garmin-link/<code>` en déployé
+      // derrière Caddy, `…/garmin-link/<code>` en LAN direct à la racine.
+      setInviteUrl(new URL(r.url, window.location.href).href);
+    } catch (e) {
+      setError((e as Error).message);
+      setInvite(null);
+    } finally {
+      setInviteBusy(false);
+    }
+  }
+
+  /**
+   * « Vérifier » : recharge le référentiel ; si la fiche a maintenant un
+   * lien Garmin, la modale se ferme (connexion aboutie côté athlète).
+   */
+  async function checkInviteConnected() {
+    if (!invite) return;
+    try {
+      const rows = await api.get<AthleteRow[]>("/api/v1/athletes");
+      const a = rows.find((r) => r.id === invite.id);
+      const linked = a ? (JSON.parse(a.linked || "[]") as { source: string }[]) : [];
+      if (linked.some((s) => s.source === "garmin")) {
+        setInvite(null);
+        setInviteUrl("");
+        await refresh();
+      } else {
+        setInviteNote("L'athlète ne s'est pas encore connecté sur le lien.");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  function copyInviteUrl() {
+    if (!inviteUrl) return;
+    navigator.clipboard
+      .writeText(inviteUrl)
+      .then(() => setInviteCopied(true))
+      .catch(() => setInviteNote("Copie impossible — sélectionnez l'URL manuellement."));
   }
 
   const filtered = athletes.filter((a) => {
@@ -402,8 +528,8 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                           <div className="flex items-center gap-3">
                             {acc.source === "garmin" && (
                               <button
-                                onClick={() => setConfirmDeleteKey(acc)}
-                                title="Supprimer cette clé Garmin (la clé chiffrée et son compte sont purgés de HALex — aucune écriture plateforme)"
+                                onClick={() => setConfirmDeleteConn({ connectionId: acc.connection_id, label: acc.connection_label })}
+                                title="Supprimer cette connexion Garmin (identifiants chiffrés + compte + liaison purgés de HALex — aucune écriture plateforme)"
                                 className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
                               >
                                 Supprimer
@@ -444,6 +570,11 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                   <FilterTab active={countFilter === "2"} onClick={() => setCountFilter("2")}>2</FilterTab>
                   <FilterTab active={countFilter === "3+"} onClick={() => setCountFilter("3+")}>3+</FilterTab>
                 </FilterGroup>
+                <div className="ml-auto">
+                  <Btn kind="primary" onClick={openNewBlank}>
+                    Nouvelle fiche vide
+                  </Btn>
+                </div>
               </div>
             </Panel>
 
@@ -493,13 +624,23 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                               </span>
                               <div className="flex items-center gap-3">
                                 <AccountCheck acc={acc} />
-                                <button
-                                  onClick={() => setConfirmUnlink({ athlete: a, acc })}
-                                  title={`Délier ce compte de ${a.opaque_code} (action locale : la source sort de l'aperçu et des lectures MCP de cet athlète, aucune écriture plateforme)`}
-                                  className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
-                                >
-                                  Délier
-                                </button>
+                                {acc.source === "garmin" ? (
+                                  <button
+                                    onClick={() => setConfirmDeleteConn({ connectionId: acc.connection_id, label: acc.name })}
+                                    title="Supprimer la connexion Garmin de cette fiche (identifiants chiffrés + compte + liaison purgés de HALex — aucune écriture plateforme)"
+                                    className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                                  >
+                                    Supprimer
+                                  </button>
+                                ) : (
+                                  <button
+                                    onClick={() => setConfirmUnlink({ athlete: a, acc })}
+                                    title={`Délier ce compte de ${a.opaque_code} (action locale : la source sort de l'aperçu et des lectures MCP de cet athlète, aucune écriture plateforme)`}
+                                    className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                                  >
+                                    Délier
+                                  </button>
+                                )}
                               </div>
                             </div>
                             <p className="font-mono text-sm text-paper mt-1">{acc.name}</p>
@@ -508,18 +649,36 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                       </div>
                     )}
 
-                    {/* Garmin : la clé API se saisit DROIT ici (1 clé = 1
-                        compte, lecture seule, révocable) — pas d'écran
-                        Connexions générique. Cachée dès que la fiche a une
-                        liaison garmin. */}
+                    {/* Garmin : la connexion se saisit DROIT ici (pas
+                        d'écran Connexions générique). DEUX modes EXCLUSIFS
+                        (pas les deux) : clé API (lecture seule) OU SSO
+                        (e-mail + mdp, lecture + écriture). Les DEUX boutons
+                        disparaissent dès que la fiche a un lien Garmin
+                        (1 mode par athlète — l'autre option est masquée). */}
                     {!linked.some((s) => s.source === "garmin") && (
-                      <button
-                        onClick={() => openGarmin(a)}
-                        title="Créer la connexion Garmin (clé API de l'athlète) et lier le compte unique à cette fiche, en une étape"
-                        className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
-                      >
-                        Garmin · clé API personnelle — ajouter
-                      </button>
+                      <>
+                        <button
+                          onClick={() => openGarmin(a, "key")}
+                          title="Créer la connexion Garmin (clé API de l'athlète, lecture seule) et lier le compte unique à cette fiche, en une étape"
+                          className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
+                        >
+                          Garmin · clé API — ajouter
+                        </button>
+                        <button
+                          onClick={() => openGarmin(a, "sso")}
+                          title="Créer la connexion Garmin (e-mail + mot de passe de l'athlète, lecture + écriture) et lier le compte à cette fiche, en une étape"
+                          className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
+                        >
+                          Garmin · SSO (e-mail + mdp) — ajouter
+                        </button>
+                        <button
+                          onClick={() => void openGarminInvite(a)}
+                          title="Générer un lien temporaire à usage unique (30 min) : l'athlète l'ouvre SANS session et y saisit SON e-mail + mot de passe Garmin. HALex ne conserve que le jeton de session (chiffré) — ni mot de passe ni e-mail."
+                          className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
+                        >
+                          Garmin SSO — lien temporaire
+                        </button>
+                      </>
                     )}
                   </Panel>
                 );
@@ -631,58 +790,160 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
         </Modal>
       )}
 
-      {/* Modale de confirmation : supprimer DÉFINITIVEMENT une clé Garmin (orphelinée) */}
-      {confirmDeleteKey && (
-        <Modal title="Supprimer la clé Garmin" onClose={() => setConfirmDeleteKey(null)}>
+      {/* Modale de confirmation : supprimer une connexion Garmin (clé API ou SSO) */}
+      {confirmDeleteConn && (
+        <Modal title="Supprimer la connexion Garmin" onClose={() => setConfirmDeleteConn(null)}>
           <p className="font-mono text-xs text-paper-dim mb-3">
-            Supprimer la clé <span className="text-paper">{confirmDeleteKey.connection_label}</span> ?
+            Supprimer la connexion <span className="text-paper">{confirmDeleteConn.label}</span> ?
           </p>
           <p className="text-signal font-mono text-xs leading-relaxed mb-5">
-            La clé (chiffrée) et son compte sont purgés de HALex — aucune écriture plateforme.
-            Une clé Garmin est <span className="text-paper">périmable</span> et révocable : pour re-suivre
-            cette personne, il faudra ressaisir une clé sur sa fiche.
+            Les identifiants chiffrés, le compte et la liaison de la fiche sont
+            <span className="text-paper"> purgés de HALex</span> — aucune écriture plateforme.
+            Pour re-suivre cette personne, il faudra ressaisir la connexion sur sa fiche.
           </p>
           <div className="flex items-center justify-end gap-3">
-            <Btn kind="ghost" onClick={() => setConfirmDeleteKey(null)}>
+            <Btn kind="ghost" onClick={() => setConfirmDeleteConn(null)}>
               Annuler
             </Btn>
-            <Btn kind="danger" onClick={() => void doDeleteKey()}>
-              Supprimer la clé
+            <Btn kind="danger" onClick={() => void doDeleteConn()}>
+              Supprimer la connexion
             </Btn>
           </div>
         </Modal>
       )}
 
-      {/* Modale « Clé Garmin » : la connexion se crée sur la fiche (1 clé
-          = 1 compte — lecture seule, révocable par
-          l'athlète à tout moment). En brouillon : pré-rempli `mock://garmin`. */}
-      {garmin && (
-        <Modal title={`Clé Garmin — ${garmin.alias}`} onClose={() => setGarmin(null)}>
+      {/* Modale : créer une fiche VIDE (pseudo, sans compte lié) */}
+      {newBlank && (
+        <Modal title="Nouvelle fiche vide" onClose={() => setNewBlank(false)}>
           <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
-            La clé API Garmin (Personal API) est fournie <span className="text-signal">par l'athlète</span> —
-            jamais d'identifiant ni de mot de passe Garmin.
-            <br />
-            1 clé = 1 compte · lecture seule · révocable à tout moment.
+            Crée une fiche pseudonymisée <span className="text-paper">sans aucun compte lié</span> —
+            pour rattacher les comptes (Nolio / TrainHeroic / Garmin) plus tard.
           </p>
           <div className="space-y-3">
-            <Field label="Clé API" hint="Chiffrée au repos (AES-256-GCM), jamais réaffichée">
+            <Field label="Nom réel (UI privée uniquement)">
               <input
                 className={inputClass}
-                type="password"
-                value={garminKey}
-                onChange={(e) => setGarminKey(e.target.value)}
-                placeholder="gapi_…"
+                value={blankReal}
+                onChange={(e) => setBlankReal(e.target.value)}
+                placeholder="ex. Jean Dupont"
               />
             </Field>
             <Field
+              label="Pseudo IA"
+              hint="Unique dans le référentiel — jamais de PII pour l'IA."
+            >
+              <input
+                className={inputClass}
+                value={blankAlias}
+                onChange={(e) => setBlankAlias(e.target.value)}
+                placeholder="ex. jd_faucon"
+              />
+            </Field>
+          </div>
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setNewBlank(false)}>
+              Annuler
+            </Btn>
+            <Btn
+              onClick={() => void doCreateBlank()}
+              disabled={blankReal.trim() === "" || blankAlias.trim() === ""}
+            >
+              Créer la fiche
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale de connexion Garmin — le MODE est fixé par le bouton cliqué
+          (clé API OU SSO, mutuellement exclusifs par athlète). La connexion
+          se crée sur la fiche ; en brouillon : pré-rempli `mock` /
+          `mock://garmin`. */}
+      {garmin && (
+        <Modal
+          title={garminMode === "key" ? `Clé Garmin — ${garmin.alias}` : `SSO Garmin — ${garmin.alias}`}
+          onClose={() => setGarmin(null)}
+        >
+          <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
+            {garminMode === "key" ? (
+              <>
+                La clé API Garmin (Personal API) est fournie
+                <span className="text-signal"> par l'athlète</span> — jamais
+                d'identifiant ni de mot de passe Garmin.
+                <br />
+                1 clé = 1 compte · lecture seule · révocable à tout moment.
+              </>
+            ) : (
+              <>
+                E-mail + mot de passe Garmin
+                <span className="text-signal"> de l'athlète</span> (mode SSO,
+                lecture + écriture) — chiffrés au repos AES-256-GCM, jamais
+                réaffichés.
+                <br />
+                1 mode par athlète : clé API et SSO sont mutuellement
+                exclusifs.
+              </>
+            )}
+          </p>
+          {garminBusy && (
+            <div className="mb-4 flex items-center gap-3 border hairline bg-ink-800 px-3 py-2">
+              <Spinner size={14} />
+              <p className="font-mono text-[10px] tracking-[0.15em] uppercase animate-pulse">
+                {garminMode === "sso"
+                  ? "chargement — login SSO + échange de tokens (quelques secondes, flux non officiel)"
+                  : "chargement — vérification d'office + échange de token"}
+              </p>
+            </div>
+          )}
+          <div className="space-y-3">
+            {garminMode === "key" ? (
+              <Field label="Clé API" hint="Chiffrée au repos (AES-256-GCM), jamais réaffichée">
+                <input
+                  className={inputClass}
+                  type="password"
+                  value={garminKey}
+                  onChange={(e) => setGarminKey(e.target.value)}
+                  placeholder="gapi_…"
+                />
+              </Field>
+            ) : (
+              <>
+                <Field label="E-mail Garmin" hint="Jamais réaffiché">
+                  <input
+                    className={inputClass}
+                    value={garminUser}
+                    onChange={(e) => setGarminUser(e.target.value)}
+                    placeholder="athlete@example.com"
+                  />
+                </Field>
+                <Field
+                  label="Mot de passe Garmin"
+                  hint="Chiffré au repos (AES-256-GCM), jamais réaffiché"
+                >
+                  <input
+                    className={inputClass}
+                    type="password"
+                    value={garminPass}
+                    onChange={(e) => setGarminPass(e.target.value)}
+                    placeholder="••••••••"
+                  />
+                </Field>
+              </>
+            )}
+            <Field
               label="URL de base"
-              hint={garminMock ? "Brouillon actif : `mock://garmin` (aucun réseau)" : "Vide = URL de référence"}
+              hint={garminMock ? "Brouillon actif : `mock://garmin` (aucun réseau)" : "Vide = URL de référence du mode"}
             >
               <input
                 className={inputClass}
                 value={garminBase}
                 onChange={(e) => setGarminBase(e.target.value)}
-                placeholder={garminMock ? "mock://garmin" : "https://personal.connectapi.garmin.com"}
+                placeholder={
+                  garminMock
+                    ? "mock://garmin"
+                    : garminMode === "key"
+                      ? "https://personal.connectapi.garmin.com"
+                      : ""
+                }
               />
             </Field>
           </div>
@@ -690,9 +951,70 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
             <Btn kind="ghost" onClick={() => setGarmin(null)} disabled={garminBusy}>
               Annuler
             </Btn>
-            <Btn onClick={() => void doAddGarmin()} disabled={garminBusy || garminKey.trim() === ""}>
-              {garminBusy ? "Création + liaison…" : `Créer + lier à ${garmin.opaque_code}`}
+            <Btn
+              onClick={() => void doAddGarmin()}
+              disabled={
+                garminBusy ||
+                (garminMode === "key" ? garminKey.trim() === "" : garminUser.trim() === "" || garminPass === "")
+              }
+            >
+              {garminBusy ? (
+                <span className="flex items-center gap-2">
+                  <Spinner />
+                  <span>Création + liaison…</span>
+                </span>
+              ) : (
+                `Créer + lier à ${garmin.opaque_code}`
+              )}
             </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale : lien temporaire Garmin SSO (mode « sans mot de passe ») —
+          le coach COPIE l'URL et l'envoie à l'athlète. L'athlète l'ouvre SANS
+          session HALex, y saisit SON e-mail + mot de passe Garmin ; le
+          serveur fait le flux SSO d'office puis jette l'e-mail + le mdp
+          (seule la refresh_token persiste, chiffrée). */}
+      {invite && (
+        <Modal title={`Garmin SSO — lien temporaire · ${invite.alias}`} onClose={() => setInvite(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
+            Envoyez ce lien à l'athlète : il l'ouvre (sans session HALex) et
+            y saisit <span className="text-signal">SON</span> e-mail + mot de
+            passe Garmin. Après la connexion, HALex ne conserve que le jeton
+            de session (chiffré) — ni mot de passe ni e-mail.
+          </p>
+          {inviteBusy ? (
+            <div className="mb-4 flex items-center gap-3 border hairline bg-ink-800 px-3 py-2">
+              <Spinner size={14} />
+              <p className="font-mono text-[10px] tracking-[0.15em] uppercase animate-pulse">
+                Génération du lien…
+              </p>
+            </div>
+          ) : inviteUrl ? (
+            <>
+              <Field label="Lien temporaire (usage unique · 30 min)">
+                <input className={inputClass} readOnly value={inviteUrl} onFocus={(e) => e.target.select()} />
+              </Field>
+              <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
+                Le lien est consommé à la 1ʳᵉ connexion et expire au bout de
+                30 min. L'athlète n'a besoin d'aucun compte HALex.
+              </p>
+              {inviteNote && <p className="mt-2 font-mono text-xs text-signal">{inviteNote}</p>}
+            </>
+          ) : null}
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setInvite(null)}>
+              Fermer
+            </Btn>
+            {inviteUrl && (
+              <>
+                <Btn kind="ghost" onClick={() => void checkInviteConnected()}>
+                  Vérifier la connexion
+                </Btn>
+                <Btn onClick={copyInviteUrl}>{inviteCopied ? "Copié" : "Copier le lien"}</Btn>
+              </>
+            )}
           </div>
         </Modal>
       )}

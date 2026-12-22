@@ -99,6 +99,28 @@ export function Field({
 export const inputClass =
   "w-full bg-ink-800 border hairline px-3 py-2 font-mono text-sm text-paper focus:border-signal outline-none";
 
+/**
+ * Anneau de « chargement » (rotation continue, hérite la couleur courante).
+ * Sert les traitements asynchrones : modale Garmin (login SSO + échange de
+ * tokens), bascules de confidentialité (écriture de la politique en cours).
+ */
+export function Spinner({ size = 12 }: { size?: number }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-block rounded-full border animate-spin align-middle"
+      style={{
+        width: size,
+        height: size,
+        borderWidth: 2,
+        borderStyle: "solid",
+        borderColor: "currentColor",
+        borderTopColor: "transparent",
+      }}
+    />
+  );
+}
+
 export function Btn({
   children,
   onClick,

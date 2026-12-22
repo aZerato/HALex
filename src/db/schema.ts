@@ -198,3 +198,31 @@ export const fieldExposurePolicies = sqliteTable(
     uniqueIndex("uq_policy_coach_scope_source_field").on(t.coach_id, t.scope, t.athlete_id, t.source, t.field_key),
   ],
 );
+
+/**
+ * Liens temporaires Garmin SSO (mode « sans mot de passe ») : le coach génère
+ * un code à usage unique, l'athlète l'ouvre (`/garmin-link/<code>`) et y
+ * saisit ses credentials Garmin. `code_hash` : SHA-256 du code — le
+ * PLAINTEXT n'est JAMAIS stocké (recherche par hachage). `attempts` :
+ * 3 échecs de credentials = lien verrouillé. `consumed_at` : usage unique
+ * (NULL = actif). Scopé TRANSITIVEMENT : `athlete_id` → `athletes` (scopé
+ * au coach).
+ */
+export const garminInvites = sqliteTable(
+  "garmin_invites",
+  {
+    id: text("id").primaryKey(), // UUID
+    athlete_id: text("athlete_id")
+      .notNull()
+      .references(() => athletes.id, { onDelete: "cascade" }),
+    code_hash: text("code_hash").notNull(), // SHA-256 hex du code
+    attempts: integer("attempts")
+      .notNull()
+      .default(0),
+    created_at: integer("created_at").notNull(),
+    expires_at: integer("expires_at").notNull(),
+    // NULL = actif ; horodatage de consommation (usage unique).
+    consumed_at: integer("consumed_at"),
+  },
+  (t) => [index("idx_garmin_invites_athlete").on(t.athlete_id)],
+);

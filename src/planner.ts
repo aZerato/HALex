@@ -1,7 +1,7 @@
 import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
 import type { ExerciseMatch, PlanInput, SourceId } from "./connectors/contract.js";
-import { loadConnectionCredentials } from "./sync/orchestrator.js";
+import { resolveLiveCredentials } from "./sync/orchestrator.js";
 
 /**
  * Planification (ÉCRITURE) — traduction d'une demande d'agent vers les
@@ -108,7 +108,7 @@ export class Planner {
         continue;
       }
       try {
-        const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connection_id);
+        const creds = await resolveLiveCredentials(this.db, this.masterKey, acc.connection_id);
         const res = await connector.planWorkout(creds, { externalId: acc.external_id, externalName: "" }, plan);
         results.push({
           source: acc.source,
@@ -158,7 +158,7 @@ export class Planner {
     for (const acc of linked) {
       const connector = registry.get("trainheroic");
       if (!connector.searchLibrary) continue;
-      const creds = loadConnectionCredentials(this.db, this.masterKey, acc.connection_id);
+      const creds = await resolveLiveCredentials(this.db, this.masterKey, acc.connection_id);
       const rows = await connector.searchLibrary(creds, query, limit);
       for (const r of rows) {
         if (!seen.has(r.exerciseId)) seen.set(r.exerciseId, r);
