@@ -427,12 +427,15 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     setError("");
     try {
       const r = await api.post<{ code: string; url: string; expiresAt: number }>(`/api/v1/athletes/${a.id}/garmin-invite`, {});
-      // Le serveur renvoie le CHEMIN `/garmin-link/<code>` : on le résout
-      // contre l'URL de la PAGE (même règle que les appels API relatifs —
-      // l'app est « à la racine » derrière Caddy, qui retire /halex sans
-      // que le serveur le voie) : `…/halex/garmin-link/<code>` en déployé
-      // derrière Caddy, `…/garmin-link/<code>` en LAN direct à la racine.
-      setInviteUrl(new URL(r.url, window.location.href).href);
+      // Le serveur renvoie le CHEMIN `/garmin-link/<code>` : il est « à la
+      // racine » derrière Caddy (qui retire /halex sans qu'il le voie), donc
+      // c'est l'UI qui porte le préfixe de déploiement. La résolution est
+      // RELATIVE à la base de la page — la MÊME règle que les appels API
+      // (`api.ts` : chemin sans `/` initial) : un chemin root-relative
+      // (avec le `/` initial) mènerait à l'ORIGINE et ferait perdre /halex.
+      // `…/halex/garmin-link/<code>` en déployé derrière Caddy,
+      // `…/garmin-link/<code>` en LAN direct à la racine.
+      setInviteUrl(new URL(r.url.replace(/^\//, ""), document.baseURI).href);
     } catch (e) {
       setError((e as Error).message);
       setInvite(null);

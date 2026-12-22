@@ -18,7 +18,7 @@ import { HistoryReader } from "./history.js";
  *
  * MULTI-COACH : le processus STDIO REPRÉSENTE UN COACH, sélectionné par
  * `HALEX_MCP_COACH` (username) :
- *  - posée ⇒ ce coach (refus s'il est introuvable/désactivé) ;
+ *  - présente ⇒ ce coach (refus s'il est introuvable/désactivé) ;
  *  - absente + exactement 1 coach actif ⇒ sélection implicite ;
  *  - absente + plusieurs coachs ⇒ REFUS de démarrage (message clair).
  * Le pare-feu/planification/passthrough sont construits SCOPÉS à ce

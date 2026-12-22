@@ -142,7 +142,7 @@ let totpA = "";
   ok(ca.status === 200, "coach A : login (username + mdp + TOTP)");
   coachACookie = ca.cookie;
   const meA = await api.get("/api/v1/auth/me", coachACookie);
-  ok(meA.body.username === "coach-a" && meA.body.isAdmin === false && meA.body.hasMcpKey === true, "coach A : profil (MFA requis, clé MCP posée)");
+  ok(meA.body.username === "coach-a" && meA.body.isAdmin === false && meA.body.hasMcpKey === true, "coach A : profil (MFA requis, clé MCP obtenue)");
 }
 
 // 2. Connexion Nolio (mock) — vérification AUTOMATIQUE à la création + sync — session coach A.
@@ -928,7 +928,7 @@ let coachBId = "";
   ok(cb.status === 200, "coach B : login (son propre mdp + son propre TOTP)");
   coachBCookie = cb.cookie;
   const meB = await api.get("/api/v1/auth/me", coachBCookie);
-  ok(meB.body.username === "coach-b" && meB.body.hasMcpKey === true, "coach B : profil (clé MCP posée)");
+  ok(meB.body.username === "coach-b" && meB.body.hasMcpKey === true, "coach B : profil (clé MCP obtenue)");
 }
 
 // 5a. Coach B : SON référentiel repart de SON ATH-001 (unicité par coach).
@@ -1169,7 +1169,7 @@ let coachBId = "";
   const coachC = await login(authBase, "coach", "coach-pass", totpCode(COACH_TOTP, new Date()));
   ok(coachC.status === 200 && coachC.cookie.length > 0, "fresh : login du coach (mdp + TOTP)");
   const meC = (await apiAuth.get("/api/v1/auth/me", coachC.cookie)).body as { hasMcpKey: boolean; mfaRequired: boolean };
-  ok(meC.hasMcpKey === true && meC.mfaRequired === true, "fresh : profil (MFA requise, clé MCP posée)");
+  ok(meC.hasMcpKey === true && meC.mfaRequired === true, "fresh : profil (MFA requise, clé MCP obtenue)");
   const athC = (await apiAuth.post("/api/v1/athletes", { real_name: "Léa Exemple", alias: "Héron" }, coachC.cookie)).body as { opaqueCode: string };
   ok(athC.opaqueCode === "ATH-001", "fresh : référentiel du coach (ATH-001)");
 

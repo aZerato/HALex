@@ -100,7 +100,7 @@ export function Security({ me: initial }: { me: Me }) {
               <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">Clé MCP</p>
               <p className="font-mono text-sm text-paper">
                 {me.hasMcpKey
-                  ? `Active${me.mcpKeyCreatedAt ? ` — posée le ${new Date(me.mcpKeyCreatedAt).toLocaleDateString()}` : ""}`
+                  ? `Active${me.mcpKeyCreatedAt ? ` — obtenue le ${new Date(me.mcpKeyCreatedAt).toLocaleDateString()}` : ""}`
                   : "Aucune"}
               </p>
             </div>
