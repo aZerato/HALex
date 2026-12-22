@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type AthleteRow, type ConnectionRow, type FieldState } from "../api.js";
 import { Btn, Modal, Panel, Section } from "../ui.js";
+import { t, useT, type TKey } from "../i18n";
 
 type Category = "workouts" | "metrics" | "comments";
-const CATEGORIES: { id: Category; label: string }[] = [
-  { id: "workouts", label: "Séances" },
-  { id: "metrics", label: "Biométrie / Readiness" },
-  { id: "comments", label: "Commentaires & Santé" },
+const CATEGORIES: { id: Category; key: TKey }[] = [
+  { id: "workouts", key: "priv.catWorkouts" },
+  { id: "metrics", key: "priv.catMetrics" },
+  { id: "comments", key: "priv.catComments" },
 ];
 
 /**
@@ -19,6 +20,7 @@ const CATEGORIES: { id: Category; label: string }[] = [
  * d'avertissement obligatoire ; prévisualisation live « Ce que voit l'IA ».
  */
 export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null }) {
+  const t = useT();
   // Posée par le raccourci « Confidentialité » d'une fiche athlète :
   // l'écran démarre sur l'onglet « Surcharge par athlète » pour cette
   // fiche. À l'absence (navigation par la barre) : comportement par défaut.
@@ -114,7 +116,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
     setPending((p) => ({ ...p, [key]: true }));
     try {
       const r = await api.post<{ ok: boolean; error?: string }>("/api/v1/privacy", body);
-      if (!r.ok) setError(r.error ?? "Refus du pare-feu.");
+      if (!r.ok) setError(r.error ?? t("priv.rejected"));
       else {
         setError("");
         await refresh();
@@ -167,7 +169,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
 
   return (
     <div>
-      <Section index="03" title="Gouvernance des données & confidentialité" subtitle="Par plateforme · Par athlète">
+      <Section index="03" title={t("priv.sectionTitle")} subtitle={t("priv.sectionSubtitle")}>
         <div className="flex items-center gap-3 mb-6">
           <button
             onClick={() => setScope("global")}
@@ -176,7 +178,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
               (scope === "global" ? "border-signal text-signal" : "border-ink-600 text-paper-faint")
             }
           >
-            Politique globale
+            {t("priv.global")}
           </button>
           <button
             onClick={() => setScope("athlete")}
@@ -185,7 +187,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
               (scope === "athlete" ? "border-signal text-signal" : "border-ink-600 text-paper-faint")
             }
           >
-            Surcharge par athlète
+            {t("priv.perAthlete")}
           </button>
           {scope === "athlete" && (
             <select
@@ -215,11 +217,13 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                     </p>
                     {(connCount[src] ?? 0) > 0 ? (
                       <span className="font-mono text-[10px] tracking-[0.12em] uppercase text-exposed">
-                        {connCount[src]} clé{(connCount[src] ?? 0) > 1 ? "s" : ""} active{(connCount[src] ?? 0) > 1 ? "s" : ""}
+                        {(connCount[src] ?? 0) === 1
+                          ? t("priv.activeKey")
+                          : t("priv.activeKeys", { n: String(connCount[src]) })}
                       </span>
                     ) : (
                       <span className="font-mono text-[10px] tracking-[0.12em] uppercase text-warn">
-                        aucune clé
+                        {t("priv.noKey")}
                       </span>
                     )}
                   </div>
@@ -229,7 +233,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                     return (
                       <div key={cat.id} className="mb-4 last:mb-0">
                         <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim mb-2">
-                          {cat.label}
+                          {t(cat.key)}
                         </p>
                         <ul>
                           {list.map((f) => {
@@ -245,16 +249,16 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                                 <p className="font-mono text-[10px] text-paper-faint">
                                   {f.fieldKey}
                                   <span className={f.effectiveScope === "athlete" ? "text-exposed" : ""}>
-                                    {f.effectiveScope === "athlete" ? " · surcharge" : " · global"}
+                                    {f.effectiveScope === "athlete" ? t("priv.scopeAthlete") : t("priv.scopeGlobal")}
                                   </span>
                                 </p>
                                 {f.classification === "sensitive_hidden_by_default" && (
                                   <span className={"stamp stamp-in mt-1 " + (f.isExposed ? "text-exposed" : "text-warn")}>
-                                    Masqué par défaut
+                                    {t("priv.hiddenDefault")}
                                   </span>
                                 )}
                                 {f.classification === "hard_blocked" && (
-                                  <span className="stamp stamp-in mt-1 text-signal">Bloqué structurellement</span>
+                                  <span className="stamp stamp-in mt-1 text-signal">{t("priv.hardBlocked")}</span>
                                 )}
                               </div>
                               <div className="flex items-center gap-3">
@@ -263,7 +267,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                                     className={"toggle" + (isPending ? " opacity-60 animate-pulse" : "")}
                                     role="switch"
                                     aria-checked={f.isExposed === 1}
-                                    aria-label={`Exposer ${f.fieldKey} (${src})`}
+                                    aria-label={t("priv.toggleAria", { field: f.fieldKey, source: src })}
                                     disabled={isPending}
                                     onClick={() => void toggle(f, f.isExposed !== 1)}
                                   />
@@ -272,9 +276,9 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
                                   {isPending ? (
                                     <span className="text-warn animate-pulse">…</span>
                                   ) : f.isExposed ? (
-                                    <span className="text-exposed">EXPOSÉ</span>
+                                    <span className="text-exposed">{t("priv.exposed")}</span>
                                   ) : (
-                                    <span className="text-paper-faint">MASQUÉ</span>
+                                    <span className="text-paper-faint">{t("priv.masked")}</span>
                                   )}
                                 </span>
                               </div>
@@ -292,7 +296,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
 
           <Panel className="rise rise-2 h-fit lg:sticky lg:top-6">
             <div className="flex items-center justify-between mb-3">
-              <p className="font-mono text-[10px] tracking-[0.2em] uppercase">Ce que voit l'IA</p>
+              <p className="font-mono text-[10px] tracking-[0.2em] uppercase">{t("priv.previewTitle")}</p>
               <div className="flex gap-2">
                 {(["workouts", "metrics", "athletes", "manifest"] as const).map((v) => (
                   <button
@@ -310,37 +314,36 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
             </div>
             <p className="font-mono text-[10px] text-paper-faint mb-2">
               {previewAthlete
-                ? `Payload anonymisé exact retourné par le serveur MCP pour ${previewAthlete.opaque_code}`
-                : "Sélectionnez un athlète (onglet surcharge) pour la prévisualisation."}
+                ? t("priv.previewFor", { code: previewAthlete.opaque_code })
+                : t("priv.previewEmpty")}
             </p>
             <pre className="bg-ink-950 border hairline p-4 overflow-x-auto max-h-[420px] font-mono text-xs leading-relaxed text-paper-dim">
               {preview || "…"}
             </pre>
           </Panel>
         </div>
-        {error && <p className="mt-4 font-mono text-xs text-signal">Erreur : {error}</p>}
+        {error && <p className="mt-4 font-mono text-xs text-signal">{t("common.error", { message: error })}</p>}
       </Section>
 
       {pendingModal && (
-        <Modal title="Avertissement — champ sensible" onClose={() => setPendingModal(null)}>
+        <Modal title={t("priv.warnTitle")} onClose={() => setPendingModal(null)}>
           <p className="text-sm text-paper-dim leading-relaxed">
-            Vous allez exposer le champ{" "}
+            {t("priv.warnBody1")}
             <span className="text-paper font-mono">
-              {pendingModal.fieldKey} — {sourceLabel(pendingModal.source)}
+              {t("priv.warnBodyEm", { field: pendingModal.fieldKey, source: sourceLabel(pendingModal.source) })}
             </span>{" "}
-            ({pendingModal.label}) à l'agent IA / MCP.
+            {t("priv.warnBody2", { label: pendingModal.label })}
           </p>
           <p className="mt-3 text-sm text-paper-dim leading-relaxed">
-            {pendingModal.riskNote ??
-              "Ce champ peut contenir des données de santé ou d'identité. Sa divulgation à un LLM (y compris local) engage la responsabilité du coach (Loi 25 (Québec), RGPD, secret professionnel, …)."}
+            {pendingModal.riskNote ?? t("priv.warnDefaultRisk")}
           </p>
           <p className="mt-3 font-mono text-xs text-warn">
-            Le passage à ON sera horodaté dans le registre (audit).
+            {t("priv.warnAudit")}
           </p>
           <div className="mt-5 flex gap-3">
-            <Btn onClick={() => confirmSensitive()}>J'ai lu — exposer le champ</Btn>
+            <Btn onClick={() => confirmSensitive()}>{t("priv.warnConfirm")}</Btn>
             <Btn kind="ghost" onClick={() => setPendingModal(null)}>
-              Annuler (reste masqué)
+              {t("priv.warnCancel")}
             </Btn>
           </div>
         </Modal>
@@ -350,7 +353,7 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
 }
 
 function pretty(v: unknown): string {
-  if (v === undefined || v === null) return "(vide)";
+  if (v === undefined || v === null) return t("priv.empty");
   if (typeof v === "string") return v;
   return JSON.stringify(v, null, 2);
 }

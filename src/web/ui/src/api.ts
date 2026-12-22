@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 /**
  * Client API local (Zone 1 — 127.0.0.1 uniquement).
  * Jamais de secret dans les réponses : les credentials reviennent masqués.
@@ -27,7 +29,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: hasBody ? { "content-type": "application/json" } : {},
   });
   if (!res.ok) {
-    let message = `Erreur ${res.status}`;
+    let message = t("api.error", { status: String(res.status) });
     try {
       const body = (await res.json()) as { error?: string; message?: string };
       message = body.error ?? body.message ?? message;

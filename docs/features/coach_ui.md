@@ -91,3 +91,15 @@ Visible et accessible uniquement aux administrateurs (`403` sur `/api/v1/admin/*
   * activer ou désactiver le compte ;
   * supprimer le compte (avec confirmation et suppression en cascade de ses athlètes, connexions et politiques).
 * **Garde-fou :** impossible de supprimer ou de désactiver le **dernier administrateur actif** (retourne `409`).
+
+---
+
+## 6. Langue de l'UI (EN / FR)
+
+L'interface Coach est **bilingue EN / FR** :
+
+* **Chaînes dans les ressources :** toutes les chaînes affichées vivent dans les fichiers de ressources `src/web/ui/src/i18n/{fr,en}.ts` (clés plates `domaine.item` + interpolation `{param}`) — aucun texte durci dans les vues. Le français est la langue de référence ; `en.ts` est typé `Record<TKey, string>` sur le jeu de clés FR : une clé manquante (ou superflue) en EN fait **échouer le typecheck** — la parité EN/FR est garantie par construction.
+* **Défaut = navigateur :** sans choix forcé, la langue suit `navigator.language` (préfixe `fr` → français, tout le reste → anglais).
+* **Langue forcée (option de l'UI) :** le sélecteur **Auto (navigateur) / English / Français** se trouve dans l'en-tête de l'App (et sur l'écran de login) ; le choix est persisté dans `localStorage` (`halex-ui-lang`) et s'applique immédiatement à toute l'UI, y compris l'écran de login.
+* **Document :** `<html lang>`, `<title>` et `<meta name="description">` sont mis à jour dynamiquement au démarrage et à chaque changement de langue (`index.html` garde un repli statique `lang="fr"`).
+* **Hors périmètre (resté en français) :** les messages **serveur** (erreurs API/MCP) et la **page publique** `garmin-link` ne sont pas des chaînes d'UI Coach — ils restent en français.

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type AthleteRow, type ConnectionRow, type ConnectorInfo } from "../api.js";
 import { Btn, Field, Modal, Panel, Section, Spinner, inputClass } from "../ui.js";
+import { fmtDateTime, useLang, useT } from "../i18n";
 
 type AvailableAccount = {
   id: string;
@@ -66,13 +67,15 @@ function suggestAlias(name: string): string {
  * États : verte « Compte OK » / rouge « Compte absent » / grise « Non vérifié ».
  */
 function AccountCheck({ acc }: { acc: LinkedAccount }) {
+  const t = useT();
+  const lang = useLang();
   const state = acc.last_check_ok === 1 ? "ok" : acc.last_check_ok === 0 ? "absent" : "none";
   const dot = state === "ok" ? "bg-exposed" : state === "absent" ? "bg-signal" : "bg-ink-600";
-  const label = state === "ok" ? "Compte OK" : state === "absent" ? "Compte absent" : "Non vérifié";
+  const label = state === "ok" ? t("ath.checkOk") : state === "absent" ? t("ath.checkAbsent") : t("ath.checkNone");
   const color = state === "ok" ? "text-exposed" : state === "absent" ? "text-signal" : "text-paper-faint";
   const title = acc.last_check_at
-    ? "Dernière vérification : " + new Date(acc.last_check_at).toLocaleString("fr-CA")
-    : "Jamais vérifié";
+    ? t("common.lastCheck", { when: fmtDateTime(acc.last_check_at, lang) })
+    : t("common.neverChecked");
   return (
     <span title={title} className={"font-mono text-[10px] tracking-[0.15em] uppercase " + color}>
       <span className={"inline-block h-2 w-2 rounded-full mr-1 align-middle " + dot} aria-hidden="true" />
@@ -91,6 +94,7 @@ function AccountCheck({ acc }: { acc: LinkedAccount }) {
  * Nom réel uniquement dans cette UI privée ; code opaque ATH-XXX généré.
  */
 export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string) => void }) {
+  const t = useT();
   const [athletes, setAthletes] = useState<AthleteRow[]>([]);
   const [available, setAvailable] = useState<AvailableAccount[]>([]);
   const [error, setError] = useState("");
@@ -179,16 +183,16 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     try {
       let target: { id: string } | null = null;
       if (targetAthlete === "__new__") {
-        if (!newRealName || !newAlias) throw new Error("Nom réel et pseudo requis pour créer l'athlète.");
+        if (!newRealName || !newAlias) throw new Error(t("ath.errNameAlias"));
         if (athletes.some((a) => a.alias.toLowerCase() === newAlias.trim().toLowerCase())) {
-          throw new Error("Ce pseudo IA est déjà utilisé par une autre fiche du référentiel.");
+          throw new Error(t("ath.errAliasTaken"));
         }
         const created = await api.post<{ id: string }>("/api/v1/athletes", { real_name: newRealName, alias: newAlias });
         target = { id: created.id };
       } else if (targetAthlete) {
         target = { id: targetAthlete };
       }
-      if (!target) throw new Error("Sélectionnez un athlète (ou créez-en un nouveau).");
+      if (!target) throw new Error(t("ath.errNoTarget"));
       setPending((p) => ({ ...p, [accountId]: "…" }));
       await api.post(`/api/v1/athletes/${target.id}/links`, { source: linking.source, platform_account_id: accountId });
       setLinking(null);
@@ -245,7 +249,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     try {
       const conns = await api.get<ConnectionRow[]>("/api/v1/connections");
       if (conns.length === 0) {
-        setError("Aucune connexion enregistrée : activez un brouillon (ou créez une connexion) depuis l'écran Connexions.");
+        setError(t("ath.errNoConn"));
         return;
       }
       for (const c of conns) {
@@ -254,7 +258,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
           {},
         );
         if (r.ok === false) {
-          throw new Error(`Vérification ${c.source} : ${r.error ?? "échec"}`);
+          throw new Error(t("ath.errSync", { source: c.source, error: r.error ?? t("ath.errSyncFail") }));
         }
       }
       await refresh();
@@ -338,7 +342,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
    */
   async function doCreateBlank() {
     if (blankReal.trim() === "" || blankAlias.trim() === "") {
-      setError("Nom réel et pseudo requis pour créer la fiche.");
+      setError(t("ath.errBlank"));
       return;
     }
     try {
@@ -387,16 +391,16 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
         "/api/v1/connections",
         {
           source: "garmin",
-          label: `Garmin — ${a.alias}`,
+          label: t("ath.garminLabel", { alias: a.alias }),
           credentials,
         },
       );
       if (r.check.ok !== true) {
         await api.del(`/api/v1/connections/${r.id}`);
-        throw new Error(`Connexion refusée : ${r.check.error ?? "vérification échouée"}`);
+        throw new Error(t("ath.errRefused", { error: r.check.error ?? t("ath.errRefusedDefault") }));
       }
       const accs = await api.get<{ id: string; label: string }[]>(`/api/v1/connections/${r.id}/accounts`);
-      if (accs.length === 0) throw new Error("Aucun compte découvert.");
+      if (accs.length === 0) throw new Error(t("ath.errNoAccount"));
       await api.post(`/api/v1/athletes/${a.id}/links`, { source: "garmin", platform_account_id: accs[0]!.id });
       setGarmin(null);
       setGarminKey("");
@@ -459,7 +463,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
         setInviteUrl("");
         await refresh();
       } else {
-        setInviteNote("L'athlète ne s'est pas encore connecté sur le lien.");
+        setInviteNote(t("ath.inviteWaiting"));
       }
     } catch (e) {
       setError((e as Error).message);
@@ -471,7 +475,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     navigator.clipboard
       .writeText(inviteUrl)
       .then(() => setInviteCopied(true))
-      .catch(() => setInviteNote("Copie impossible — sélectionnez l'URL manuellement."));
+      .catch(() => setInviteNote(t("ath.copyFailed")));
   }
 
   const filtered = athletes.filter((a) => {
@@ -491,26 +495,26 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
   return (
     <div>
-      <Section index="02" title="Référentiel des athlètes" subtitle="Pseudonymisation ATH-XXX + liaison multi-comptes">
+      <Section index="02" title={t("nav.athletes")} subtitle={t("ath.sectionSubtitle")}>
         {/* 1) Comptes découverts, non liés — en premier */}
         <Panel className="rise rise-1 mb-4">
           <div className="flex items-center gap-3 mb-3">
             <span className="font-mono text-xs text-signal">A</span>
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-dim">
-              Comptes découverts dans les plateformes — non liés
+              {t("ath.available")}
             </p>
             {available.length > 0 && (
               <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">{available.length}</span>
             )}
             <div className="ml-auto">
               <Btn kind="ghost" disabled={syncBusy} onClick={() => void syncAll()}>
-                {syncBusy ? "Vérification…" : "Vérifier maintenant"}
+                {syncBusy ? t("common.verifying") : t("ath.verifyNow")}
               </Btn>
             </div>
           </div>
           {available.length === 0 ? (
             <p className="font-mono text-xs text-paper-faint">
-              Aucun compte non lié. Vérifiez une plateforme pour découvrir les personnes à rattacher.
+              {t("ath.noneAvailable")}
             </p>
           ) : (
             Object.entries(bySource).map(([source, list]) => (
@@ -526,20 +530,20 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                           <span className="text-paper-faint"> · {acc.connection_label}</span>
                         </span>
                         {isPending ? (
-                          <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">liaison…</span>
+                          <span className="font-mono text-[10px] text-exposed tracking-[0.15em] uppercase">{t("ath.linking")}</span>
                         ) : (
                           <div className="flex items-center gap-3">
                             {acc.source === "garmin" && (
                               <button
                                 onClick={() => setConfirmDeleteConn({ connectionId: acc.connection_id, label: acc.connection_label })}
-                                title="Supprimer cette connexion Garmin (identifiants chiffrés + compte + liaison purgés de HALex — aucune écriture plateforme)"
+                                title={t("ath.delConnTitle1")}
                                 className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
                               >
-                                Supprimer
+                                {t("common.delete")}
                               </button>
                             )}
                             <Btn kind="ghost" onClick={() => void openLinking(acc)}>
-                              Lier…
+                              {t("ath.linkBtn")}
                             </Btn>
                           </div>
                         )}
@@ -556,26 +560,26 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
             {/* Barre de filtres */}
             <Panel>
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-                <FilterGroup label="Statut">
-                  <FilterTab active={mode === "all"} onClick={() => setMode("all")}>Tous</FilterTab>
-                  <FilterTab active={mode === "linked"} onClick={() => setMode("linked")}>Liés</FilterTab>
-                  <FilterTab active={mode === "unlinked"} onClick={() => setMode("unlinked")}>Non liés</FilterTab>
+                <FilterGroup label={t("ath.filterStatus")}>
+                  <FilterTab active={mode === "all"} onClick={() => setMode("all")}>{t("ath.all")}</FilterTab>
+                  <FilterTab active={mode === "linked"} onClick={() => setMode("linked")}>{t("ath.linked")}</FilterTab>
+                  <FilterTab active={mode === "unlinked"} onClick={() => setMode("unlinked")}>{t("ath.unlinked")}</FilterTab>
                 </FilterGroup>
-                <FilterGroup label="Plateforme">
-                  <FilterTab active={sourceFilter === "all"} onClick={() => setSourceFilter("all")}>Toutes</FilterTab>
+                <FilterGroup label={t("ath.filterSource")}>
+                  <FilterTab active={sourceFilter === "all"} onClick={() => setSourceFilter("all")}>{t("ath.allSources")}</FilterTab>
                   <FilterTab active={sourceFilter === "nolio"} onClick={() => setSourceFilter("nolio")}>Nolio</FilterTab>
                   <FilterTab active={sourceFilter === "trainheroic"} onClick={() => setSourceFilter("trainheroic")}>TrainHeroic</FilterTab>
                   <FilterTab active={sourceFilter === "garmin"} onClick={() => setSourceFilter("garmin")}>Garmin</FilterTab>
                 </FilterGroup>
-                <FilterGroup label="Nb de plateformes">
-                  <FilterTab active={countFilter === "any"} onClick={() => setCountFilter("any")}>Toutes</FilterTab>
+                <FilterGroup label={t("ath.filterCount")}>
+                  <FilterTab active={countFilter === "any"} onClick={() => setCountFilter("any")}>{t("ath.allSources")}</FilterTab>
                   <FilterTab active={countFilter === "1"} onClick={() => setCountFilter("1")}>1</FilterTab>
                   <FilterTab active={countFilter === "2"} onClick={() => setCountFilter("2")}>2</FilterTab>
                   <FilterTab active={countFilter === "3+"} onClick={() => setCountFilter("3+")}>3+</FilterTab>
                 </FilterGroup>
                 <div className="ml-auto">
                   <Btn kind="primary" onClick={openNewBlank}>
-                    Nouvelle fiche vide
+                    {t("ath.newBlank")}
                   </Btn>
                 </div>
               </div>
@@ -583,7 +587,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
             {filtered.length === 0 ? (
               <Panel>
-                <p className="font-mono text-xs text-paper-faint py-4">Aucun athlète ne correspond aux filtres.</p>
+                <p className="font-mono text-xs text-paper-faint py-4">{t("ath.noMatch")}</p>
               </Panel>
             ) : (
               filtered.map((a) => {
@@ -599,23 +603,23 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                       <div className="flex items-center gap-3">
                         <button
                           onClick={() => onOpenPrivacy(a.id)}
-                          title="Ouvrir « Gouvernance & confidentialité » sur la surcharge de cette fiche"
+                          title={t("ath.privacyBtnTitle")}
                           className="font-mono text-[10px] tracking-[0.12em] uppercase text-paper-dim hover:text-paper transition-colors"
                         >
-                          Confidentialité
+                          {t("ath.privacyBtn")}
                         </button>
                         <button
                           onClick={() => setConfirmDelete(a)}
                           className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
                         >
-                          Supprimer
+                          {t("common.delete")}
                         </button>
                       </div>
                     </div>
 
                     {linkedAccounts.length === 0 ? (
                       <p className="mt-4 font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint">
-                        Aucun compte lié
+                        {t("ath.noAccounts")}
                       </p>
                     ) : (
                       <div className="mt-4 space-y-2">
@@ -630,18 +634,18 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                                 {acc.source === "garmin" ? (
                                   <button
                                     onClick={() => setConfirmDeleteConn({ connectionId: acc.connection_id, label: acc.name })}
-                                    title="Supprimer la connexion Garmin de cette fiche (identifiants chiffrés + compte + liaison purgés de HALex — aucune écriture plateforme)"
+                                    title={t("ath.delConnTitle2")}
                                     className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
                                   >
-                                    Supprimer
+                                    {t("common.delete")}
                                   </button>
                                 ) : (
                                   <button
                                     onClick={() => setConfirmUnlink({ athlete: a, acc })}
-                                    title={`Délier ce compte de ${a.opaque_code} (action locale : la source sort de l'aperçu et des lectures MCP de cet athlète, aucune écriture plateforme)`}
+                                    title={t("ath.unlinkTitle", { code: a.opaque_code })}
                                     className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
                                   >
-                                    Délier
+                                    {t("ath.unlink")}
                                   </button>
                                 )}
                               </div>
@@ -662,24 +666,24 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                       <>
                         <button
                           onClick={() => openGarmin(a, "key")}
-                          title="Créer la connexion Garmin (clé API de l'athlète, lecture seule) et lier le compte unique à cette fiche, en une étape"
+                          title={t("ath.garminKeyTitle")}
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
-                          Garmin · clé API
+                          {t("ath.garminKey")}
                         </button>
                         <button
                           onClick={() => openGarmin(a, "sso")}
-                          title="Créer la connexion Garmin (e-mail + mot de passe de l'athlète, lecture + écriture) et lier le compte à cette fiche, en une étape"
+                          title={t("ath.garminSsoTitle")}
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
-                          Garmin · SSO (e-mail + mdp)
+                          {t("ath.garminSso")}
                         </button>
                         <button
                           onClick={() => void openGarminInvite(a)}
-                          title="Générer un lien temporaire à usage unique (30 min) : l'athlète l'ouvre SANS session et y saisit SON e-mail + mot de passe Garmin. HALex ne conserve que le jeton de session (chiffré) — ni mot de passe ni e-mail."
+                          title={t("ath.garminInviteTitle")}
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
-                          Garmin SSO — lien temporaire
+                          {t("ath.garminInvite")}
                         </button>
                       </>
                     )}
@@ -692,20 +696,21 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
       {/* Modale de liaison d'un compte découvert */}
       {linking && (
-        <Modal title={`Lier ${linking.external_name} — ${linking.source}`} onClose={() => setLinking(null)}>
+        <Modal title={t("ath.linkTitle", { name: linking.external_name, source: linking.source })} onClose={() => setLinking(null)}>
           <p className="font-mono text-xs text-paper-dim mb-4">
-            Rattache ce compte de plateforme à un identifiant opaque. La provenance
-            <span className="text-signal"> ({linking.source})</span> est conservée sur chaque séance.
+            {t("ath.linkBody")} {t("ath.linkBodyLead")}
+            <span className="text-signal">{t("ath.linkBodyEm", { source: linking.source })}</span>
+            {t("ath.linkBodyTail")}
           </p>
-          <Field label="Fiche cible">
+          <Field label={t("ath.targetField")}>
             <select className={inputClass} value={targetAthlete} onChange={(e) => setTargetAthlete(e.target.value)}>
-              <option value="">— Choisir —</option>
+              <option value="">{t("ath.choose")}</option>
               {athletes.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.opaque_code} · {a.alias}
                 </option>
               ))}
-              <option value="__new__">+ Nouvel athlète (créé à partir de ce compte)…</option>
+              <option value="__new__">{t("ath.newFromAccount")}</option>
             </select>
           </Field>
           {(() => {
@@ -715,34 +720,34 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
             return (
               <p className="mt-2 font-mono text-[10px] leading-relaxed text-paper-dim">
                 {targetLinked.length === 0
-                  ? "Cette fiche n'a aucun compte lié pour l'instant."
-                  : `Cette fiche a déjà : ${targetLinked.map((s) => s.source).join(", ")}. ` +
+                  ? t("ath.targetEmpty")
+                  : t("ath.targetHas", { sources: targetLinked.map((s) => s.source).join(", ") }) +
                     (targetLinked.some((s) => s.source === linking.source)
-                      ? "Le compte découvert sera ajouté à la même source."
-                      : "Le compte découvert sera la 1ʳᵉ source de ce type sur la fiche.")}
+                      ? t("ath.targetSame")
+                      : t("ath.targetFirst"))}
               </p>
             );
           })()}
           {targetAthlete === "__new__" && (
             <div className="mt-3 space-y-3">
               <Field
-                label="Nom réel (UI privée uniquement)"
-                hint="Pré-rempli d'office depuis la plateforme — modifiable."
+                label={t("ath.realNameField")}
+                hint={t("ath.realNameHint")}
               >
                 <input className={inputClass} value={newRealName} onChange={(e) => setNewRealName(e.target.value)} />
               </Field>
               <Field
-                label="Pseudo IA"
-                hint="Auto-rempli : initiales du nom réel + mot-code — modifiable, unique dans le référentiel."
+                label={t("ath.aliasField")}
+                hint={t("ath.aliasHint")}
               >
-                <input className={inputClass} value={newAlias} onChange={(e) => setNewAlias(e.target.value)} placeholder="ex. jpc_faucon" />
+                <input className={inputClass} value={newAlias} onChange={(e) => setNewAlias(e.target.value)} placeholder={t("ath.aliasEx")} />
               </Field>
             </div>
           )}
           <div className="mt-5 flex items-center justify-end gap-3">
-            <Btn kind="ghost" onClick={() => setLinking(null)}>Annuler</Btn>
+            <Btn kind="ghost" onClick={() => setLinking(null)}>{t("common.cancel")}</Btn>
             <Btn onClick={() => void doLink()} disabled={targetAthlete === ""}>
-              Lier le compte
+              {t("ath.linkSubmit")}
             </Btn>
           </div>
         </Modal>
@@ -750,21 +755,22 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
       {/* Modale de suppression d'une fiche du référentiel */}
       {confirmDelete && (
-        <Modal title="Supprimer la fiche" onClose={() => setConfirmDelete(null)}>
+        <Modal title={t("ath.delTitle")} onClose={() => setConfirmDelete(null)}>
           <p className="font-mono text-xs text-paper-dim mb-3">
-            Supprimer la fiche <span className="text-paper">{confirmDelete.alias}</span> ({confirmDelete.opaque_code}) ?
+            {t("ath.delBody", { alias: confirmDelete.alias, code: confirmDelete.opaque_code })}
           </p>
           <p className="text-signal font-mono text-xs leading-relaxed mb-5">
-            Suppression <span className="text-paper">locale HALex uniquement</span> : la fiche et ses
-            liaisons de comptes sont retirées de la base. Les données Nolio / TrainHeroic
-            ne sont <span className="text-paper">PAS</span> touchées (aucune suppression côté plateforme).
+            {t("ath.delWarn1")} <span className="text-paper">{t("ath.localOnly")}</span>
+            {t("ath.delWarn2")}
+            <span className="text-paper">{t("ath.not")}</span>
+            {t("ath.delWarn3")}
           </p>
           <div className="flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setConfirmDelete(null)}>
-              Annuler
+              {t("common.cancel")}
             </Btn>
             <Btn kind="danger" onClick={() => void doDelete()}>
-              Supprimer la fiche
+              {t("ath.delTitle")}
             </Btn>
           </div>
         </Modal>
@@ -772,22 +778,19 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
       {/* Modale de confirmation : délier un compte d'une fiche */}
       {confirmUnlink && (
-        <Modal title="Délier le compte" onClose={() => setConfirmUnlink(null)}>
+        <Modal title={t("ath.unlinkModalTitle")} onClose={() => setConfirmUnlink(null)}>
           <p className="font-mono text-xs text-paper-dim mb-3">
-            Délier <span className="text-paper">{confirmUnlink.acc.name}</span> ({confirmUnlink.acc.source}) de la
-            fiche <span className="text-paper">{confirmUnlink.athlete.opaque_code}</span> ?
+            {t("ath.unlinkBody", { name: confirmUnlink.acc.name, source: confirmUnlink.acc.source, code: confirmUnlink.athlete.opaque_code })}
           </p>
           <p className="text-signal font-mono text-xs leading-relaxed mb-5">
-            Action <span className="text-paper">locale HALex uniquement</span> : cette source sort immédiatement
-            de l'aperçu « Ce que voit l'IA » et des lectures MCP de cet athlète. Aucune donnée n'est écrite sur la
-            plateforme ; le compte réapparaît dans la liste « non liés » et reste rattachable.
+            {t("ath.unlinkWarn1")} <span className="text-paper">{t("ath.localOnly")}</span>{t("ath.unlinkWarn2")}
           </p>
           <div className="flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setConfirmUnlink(null)}>
-              Annuler
+              {t("common.cancel")}
             </Btn>
             <Btn kind="danger" onClick={() => void doUnlink()}>
-              Délier le compte
+              {t("ath.unlinkModalTitle")}
             </Btn>
           </div>
         </Modal>
@@ -795,21 +798,21 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
       {/* Modale de confirmation : supprimer une connexion Garmin (clé API ou SSO) */}
       {confirmDeleteConn && (
-        <Modal title="Supprimer la connexion Garmin" onClose={() => setConfirmDeleteConn(null)}>
+        <Modal title={t("ath.delConnTitle")} onClose={() => setConfirmDeleteConn(null)}>
           <p className="font-mono text-xs text-paper-dim mb-3">
-            Supprimer la connexion <span className="text-paper">{confirmDeleteConn.label}</span> ?
+            {t("ath.delConnBody", { label: confirmDeleteConn.label })}
           </p>
           <p className="text-signal font-mono text-xs leading-relaxed mb-5">
-            Les identifiants chiffrés, le compte et la liaison de la fiche sont
-            <span className="text-paper"> purgés de HALex</span> — aucune écriture plateforme.
-            Pour re-suivre cette personne, il faudra ressaisir la connexion sur sa fiche.
+            {t("ath.delConnWarn1")}
+            <span className="text-paper">{t("ath.delConnWarnEm")}</span>
+            {t("ath.delConnWarn2")}
           </p>
           <div className="flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setConfirmDeleteConn(null)}>
-              Annuler
+              {t("common.cancel")}
             </Btn>
             <Btn kind="danger" onClick={() => void doDeleteConn()}>
-              Supprimer la connexion
+              {t("ath.delConnBtn")}
             </Btn>
           </div>
         </Modal>
@@ -817,41 +820,40 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
       {/* Modale : créer une fiche VIDE (pseudo, sans compte lié) */}
       {newBlank && (
-        <Modal title="Nouvelle fiche vide" onClose={() => setNewBlank(false)}>
+        <Modal title={t("ath.newBlank")} onClose={() => setNewBlank(false)}>
           <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
-            Crée une fiche pseudonymisée <span className="text-paper">sans aucun compte lié</span> —
-            pour rattacher les comptes (Nolio / TrainHeroic / Garmin) plus tard.
+            {t("ath.newBlankBody1")} <span className="text-paper">{t("ath.noAccount")}</span>{t("ath.newBlankBody2")}
           </p>
           <div className="space-y-3">
-            <Field label="Nom réel (UI privée uniquement)">
+            <Field label={t("ath.realNameField")}>
               <input
                 className={inputClass}
                 value={blankReal}
                 onChange={(e) => setBlankReal(e.target.value)}
-                placeholder="ex. Jean Dupont"
+                placeholder={t("ath.realNameEx")}
               />
             </Field>
             <Field
-              label="Pseudo IA"
-              hint="Unique dans le référentiel — jamais de PII pour l'IA."
+              label={t("ath.aliasField")}
+              hint={t("ath.newBlankAliasHint")}
             >
               <input
                 className={inputClass}
                 value={blankAlias}
                 onChange={(e) => setBlankAlias(e.target.value)}
-                placeholder="ex. jd_faucon"
+                placeholder={t("ath.aliasEx2")}
               />
             </Field>
           </div>
           <div className="mt-5 flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setNewBlank(false)}>
-              Annuler
+              {t("common.cancel")}
             </Btn>
             <Btn
               onClick={() => void doCreateBlank()}
               disabled={blankReal.trim() === "" || blankAlias.trim() === ""}
             >
-              Créer la fiche
+              {t("ath.createBlank")}
             </Btn>
           </div>
         </Modal>
@@ -863,27 +865,25 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
           `mock://garmin`. */}
       {garmin && (
         <Modal
-          title={garminMode === "key" ? `Clé Garmin — ${garmin.alias}` : `SSO Garmin — ${garmin.alias}`}
+          title={garminMode === "key" ? t("ath.garminModalKey", { alias: garmin.alias }) : t("ath.garminModalSso", { alias: garmin.alias })}
           onClose={() => setGarmin(null)}
         >
           <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
             {garminMode === "key" ? (
               <>
-                La clé API Garmin (Personal API) est fournie
-                <span className="text-signal"> par l'athlète</span> — jamais
-                d'identifiant ni de mot de passe Garmin.
+                {t("ath.garminKeyBody1")}
+                <span className="text-signal">{t("ath.byAthlete")}</span>
+                {t("ath.garminKeyBody2")}
                 <br />
-                1 clé = 1 compte · lecture seule · révocable à tout moment.
+                {t("ath.garminKeyBody3")}
               </>
             ) : (
               <>
-                E-mail + mot de passe Garmin
-                <span className="text-signal"> de l'athlète</span> (mode SSO,
-                lecture + écriture) — chiffrés au repos AES-256-GCM, jamais
-                réaffichés.
+                {t("ath.garminSsoBody1")}
+                <span className="text-signal">{t("ath.ofAthlete")}</span>
+                {t("ath.garminSsoBody2")}
                 <br />
-                1 mode par athlète : clé API et SSO sont mutuellement
-                exclusifs.
+                {t("ath.garminSsoBody3")}
               </>
             )}
           </p>
@@ -892,14 +892,14 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
               <Spinner size={14} />
               <p className="font-mono text-[10px] tracking-[0.15em] uppercase animate-pulse">
                 {garminMode === "sso"
-                  ? "chargement — login SSO + échange de tokens (quelques secondes, flux non officiel)"
-                  : "chargement — vérification d'office + échange de token"}
+                  ? t("ath.loadingSso")
+                  : t("ath.loadingKey")}
               </p>
             </div>
           )}
           <div className="space-y-3">
             {garminMode === "key" ? (
-              <Field label="Clé API" hint="Chiffrée au repos (AES-256-GCM), jamais réaffichée">
+              <Field label={t("ath.keyField")} hint={t("ath.keyHint")}>
                 <input
                   className={inputClass}
                   type="password"
@@ -910,7 +910,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
               </Field>
             ) : (
               <>
-                <Field label="E-mail Garmin" hint="Jamais réaffiché">
+                <Field label={t("ath.emailField")} hint={t("ath.emailHint")}>
                   <input
                     className={inputClass}
                     value={garminUser}
@@ -919,8 +919,8 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                   />
                 </Field>
                 <Field
-                  label="Mot de passe Garmin"
-                  hint="Chiffré au repos (AES-256-GCM), jamais réaffiché"
+                  label={t("ath.passField")}
+                  hint={t("ath.passHint")}
                 >
                   <input
                     className={inputClass}
@@ -933,8 +933,8 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
               </>
             )}
             <Field
-              label="URL de base"
-              hint={garminMock ? "Brouillon actif : `mock://garmin` (aucun réseau)" : "Vide = URL de référence du mode"}
+              label={t("ath.baseUrlField")}
+              hint={garminMock ? t("ath.baseUrlHintMock") : t("ath.baseUrlHintReal")}
             >
               <input
                 className={inputClass}
@@ -952,7 +952,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
           </div>
           <div className="mt-5 flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setGarmin(null)} disabled={garminBusy}>
-              Annuler
+              {t("common.cancel")}
             </Btn>
             <Btn
               onClick={() => void doAddGarmin()}
@@ -964,10 +964,10 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
               {garminBusy ? (
                 <span className="flex items-center gap-2">
                   <Spinner />
-                  <span>Création + liaison…</span>
+                  <span>{t("ath.creating")}</span>
                 </span>
               ) : (
-                `Créer + lier à ${garmin.opaque_code}`
+                t("ath.createLink", { code: garmin.opaque_code })
               )}
             </Btn>
           </div>
@@ -980,42 +980,40 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
           serveur fait le flux SSO d'office puis jette l'e-mail + le mdp
           (seule la refresh_token persiste, chiffrée). */}
       {invite && (
-        <Modal title={`Garmin SSO — lien temporaire · ${invite.alias}`} onClose={() => setInvite(null)}>
+        <Modal title={t("ath.inviteTitle", { alias: invite.alias })} onClose={() => setInvite(null)}>
           <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
-            Envoyez ce lien à l'athlète : il l'ouvre (sans session HALex) et
-            y saisit <span className="text-signal">SON</span> e-mail + mot de
-            passe Garmin. Après la connexion, HALex ne conserve que le jeton
-            de session (chiffré) — ni mot de passe ni e-mail.
+            {t("ath.inviteBody1")}
+            <span className="text-signal">{t("ath.their")}</span>
+            {t("ath.inviteBody2")}
           </p>
           {inviteBusy ? (
             <div className="mb-4 flex items-center gap-3 border hairline bg-ink-800 px-3 py-2">
               <Spinner size={14} />
               <p className="font-mono text-[10px] tracking-[0.15em] uppercase animate-pulse">
-                Génération du lien…
+                {t("ath.generating")}
               </p>
             </div>
           ) : inviteUrl ? (
             <>
-              <Field label="Lien temporaire (usage unique · 30 min)">
+              <Field label={t("ath.inviteField")}>
                 <input className={inputClass} readOnly value={inviteUrl} onFocus={(e) => e.target.select()} />
               </Field>
               <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
-                Le lien est consommé à la 1ʳᵉ connexion et expire au bout de
-                30 min. L'athlète n'a besoin d'aucun compte HALex.
+                {t("ath.inviteNote")}
               </p>
               {inviteNote && <p className="mt-2 font-mono text-xs text-signal">{inviteNote}</p>}
             </>
           ) : null}
           <div className="mt-5 flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setInvite(null)}>
-              Fermer
+              {t("common.close")}
             </Btn>
             {inviteUrl && (
               <>
                 <Btn kind="ghost" onClick={() => void checkInviteConnected()}>
-                  Vérifier la connexion
+                  {t("ath.checkConn")}
                 </Btn>
-                <Btn onClick={copyInviteUrl}>{inviteCopied ? "Copié" : "Copier le lien"}</Btn>
+                <Btn onClick={copyInviteUrl}>{inviteCopied ? t("common.copied") : t("common.copy")}</Btn>
               </>
             )}
           </div>
