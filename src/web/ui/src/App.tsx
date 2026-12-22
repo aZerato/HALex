@@ -24,8 +24,8 @@ const NAV_COACH: { id: View; index: string; label: string }[] = [
   { id: "security", index: "04", label: "Ma sécurité" },
 ];
 const NAV_ADMIN: { id: View; index: string; label: string }[] = [
-  { id: "security", index: "04", label: "Ma sécurité" },
-  { id: "admin", index: "05", label: "Administration" },
+  { id: "security", index: "01", label: "Ma sécurité" },
+  { id: "admin", index: "02", label: "Administration" },
 ];
 
 export default function App() {

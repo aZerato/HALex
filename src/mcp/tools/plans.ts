@@ -39,7 +39,10 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         "Deux formes : (1) TEXTE — `sportName` (+ distance/durée/RPE/description) : " +
         "« ajoute une sortie de 10 km pour Faucon » ; (2) STRUCTURÉE — `exercises` " +
         "(TrainHeroic uniquement) : exercices de la BIBLIOTHÈQUE avec séries/reps/" +
-        "poids par série/RPE/supersets (refusée sur Garmin et Nolio). Garmin : " +
+        "temps/distance/poids par série/RPE/supersets — le slot primaire porte " +
+        "`reps` OU `primary` + `primaryUnit` (« sec » / « m » / « mi »/…, cf. " +
+        "`units` de `halex_search_exercises`), le slot secondaire `weight` " +
+        "(refusée sur Garmin et Nolio). Garmin : " +
         "portée par le mode SSO de la fiche (clé API = lecture seule → refus " +
         "explicite dans `results[]`). " +
         "Workflow attendu : `halex_search_exercises` " +
@@ -74,6 +77,13 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
                 .optional()
                 .describe("Charge : scalaire ou par série, ex. [100, 102.5, 105]"),
               weightUnit: z.string().optional().describe("Unité de la charge (« kg » / « lb ») — voir `units` de `halex_search_exercises` ; défaut « lb »"),
+              primary: z
+                .union([z.number().min(0), z.array(z.number().min(0)).min(1).max(10)])
+                .optional()
+                .describe(
+                  "Valeur du slot PRIMAIRE hors répétitions (temps, distance, …) : scalaire (toutes les séries) ou tableau par série — ex. 45 pour « 45 sec » ; REQUIS avec primaryUnit, EXCLUSIF avec reps (un seul slot primaire)",
+                ),
+              primaryUnit: z.string().optional().describe("Unité du slot primaire (« sec » / « m » / « mi » / « yd » / « ft » / « in » / « bpm » / « %max » / « RPE ») — voir `units` de `halex_search_exercises` ; REQUIS avec primary"),
               rpe: z.number().int().min(0).max(10).optional().describe("RPE cible de l'exercice (0-10)"),
               instruction: z.string().max(500).optional().describe("Note d'encouragement de l'exercice (visible par l'athlète)"),
               superset: z.string().max(100).optional().describe("Libellé de superset : les exercices qui partagent le libellé forment UN bloc (superset)"),
@@ -96,6 +106,16 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
       },
     },
     async (input) => {
+      // Validation croisée des slots d'exercice (le schéma porte les champs ;
+      // les règles EXCLUSION/REQUIS sont ici — message lisible avant Zone 1).
+      for (const e of input.exercises ?? []) {
+        if (e.reps != null && e.primary != null) {
+          return err("reps et primary sont mutuellement exclusifs (un seul slot primaire) — pour du temps/distance, n'envoyez que primary + primaryUnit.");
+        }
+        if (e.primary != null && !(e.primaryUnit ?? "").trim()) {
+          return err("primaryUnit est requis avec primary (l'unité du slot primaire — ex. « sec », « m », « mi » ; cf. `units` de halex_search_exercises).");
+        }
+      }
       const out = await planner.plan(input.athleteId, input.source, {
         name: input.name,
         date: input.date,

@@ -427,12 +427,15 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     setError("");
     try {
       const r = await api.post<{ code: string; url: string; expiresAt: number }>(`/api/v1/athletes/${a.id}/garmin-invite`, {});
-      // Le serveur renvoie le CHEMIN `/garmin-link/<code>` : on le résout
-      // contre l'URL de la PAGE (même règle que les appels API relatifs —
-      // l'app est « à la racine » derrière Caddy, qui retire /halex sans
-      // que le serveur le voie) : `…/halex/garmin-link/<code>` en déployé
-      // derrière Caddy, `…/garmin-link/<code>` en LAN direct à la racine.
-      setInviteUrl(new URL(r.url, window.location.href).href);
+      // Le serveur renvoie le CHEMIN `/garmin-link/<code>` : il est « à la
+      // racine » derrière Caddy (qui retire /halex sans qu'il le voie), donc
+      // c'est l'UI qui porte le préfixe de déploiement. La résolution est
+      // RELATIVE à la base de la page — la MÊME règle que les appels API
+      // (`api.ts` : chemin sans `/` initial) : un chemin root-relative
+      // (avec le `/` initial) mènerait à l'ORIGINE et ferait perdre /halex.
+      // `…/halex/garmin-link/<code>` en déployé derrière Caddy,
+      // `…/garmin-link/<code>` en LAN direct à la racine.
+      setInviteUrl(new URL(r.url.replace(/^\//, ""), document.baseURI).href);
     } catch (e) {
       setError((e as Error).message);
       setInvite(null);
@@ -662,14 +665,14 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                           title="Créer la connexion Garmin (clé API de l'athlète, lecture seule) et lier le compte unique à cette fiche, en une étape"
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
-                          Garmin · clé API — ajouter
+                          Garmin · clé API
                         </button>
                         <button
                           onClick={() => openGarmin(a, "sso")}
                           title="Créer la connexion Garmin (e-mail + mot de passe de l'athlète, lecture + écriture) et lier le compte à cette fiche, en une étape"
                           className="mt-2 w-full border border-dashed border-ink-600 px-3 py-2 text-left font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint hover:border-signal hover:text-signal transition-colors"
                         >
-                          Garmin · SSO (e-mail + mdp) — ajouter
+                          Garmin · SSO (e-mail + mdp)
                         </button>
                         <button
                           onClick={() => void openGarminInvite(a)}

@@ -24,7 +24,7 @@ export interface CoachView {
   isActive: boolean;
   /** Le login exige-t-il le code TOTP ? */
   mfaRequired: boolean;
-  /** Une clé MCP est-elle posée ? */
+  /** Une clé MCP est-elle enregistrée ? */
   hasMcpKey: boolean;
   /** Horodatage de la clé MCP courante (UI « Ma sécurité »), null si aucune. */
   mcpKeyCreatedAt: number | null;
