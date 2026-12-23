@@ -105,9 +105,9 @@ On associe ensuite son compte TrainHeroic à ce même alias :
 
 Via clé d'API (lecture seulement) :
 
-![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin-2.png)
+![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin-apikey.png)
 
-SSO (username / password) = idéal pour votre compte :
+SSO (username / password) = idéal pour votre compte (ne conserve que le refresh_token) :
 
 ![halex lier Garmin username / password à un alias](./docs/img/halex-add-plateform-garmin-sso.png)
 
