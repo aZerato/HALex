@@ -24,6 +24,7 @@ import { createHalexMcpServer } from "./mcp/server.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { parseCookieHeader, sessionCookieHeader, SESSION_COOKIE } from "./auth/cookies.js";
 import { SessionStore, type SessionData } from "./auth/session.js";
+import { detectPublicLang, escapePublicHtml, langSelectorHtml, LANG_SELECTOR_CSS, publicI18nScript, PUBLIC_PAGE_STRINGS, type PublicLang } from "./public-i18n.js";
 
 /**
  * Application Fastify : UI Coach (serveur statique), API privées Zone 1
@@ -180,40 +181,48 @@ async function buildApp(ctx: AppContext) {
    * session) : le seul identifiant de la fiche montré est le pseudo
    * `ATH-XXX` (jamais le nom réel).
    */
-  function garminLinkPage(alias: string | null, status: "active" | "invalid" | "expired" | "consumed" | "locked"): string {
-    const messages: Record<typeof status, string> = {
-      active: "Saisissez votre e-mail et votre mot de passe Garmin ci-dessous. Après la connexion, HALex ne conserve que le jeton de session (chiffré) — ni mot de passe ni e-mail. Vous pourrez révoquer l'accès à votre compte Garmin à tout moment.",
-      invalid: "Ce lien est invalide.",
-      expired: "Ce lien a expiré.",
-      consumed: "Ce lien a déjà été utilisé.",
-      locked: "Ce lien est verrouillé (trop de tentatives).",
-    };
+  function garminLinkPage(alias: string | null, status: "active" | "invalid" | "expired" | "consumed" | "locked", lang: PublicLang): string {
+    const s = PUBLIC_PAGE_STRINGS[lang];
+    const safeAlias = escapePublicHtml(alias ?? "");
+    const fill = (tpl: string) => tpl.split("{alias}").join(safeAlias);
+    const stateKey =
+      status === "active"
+        ? "link.active"
+        : status === "invalid"
+          ? "link.invalid"
+          : status === "expired"
+            ? "link.expired"
+            : status === "consumed"
+              ? "link.consumed"
+              : "link.locked";
     const body =
       status === "active"
         ? `
-      <p>${messages.active}</p>
+      <p data-i18n="link.active">${fill(s["link.active"])}</p>
       <form id="f" autocomplete="off">
-        <label>E-mail Garmin
+        <label><span data-i18n="link.email">${s["link.email"]}</span>
           <input id="u" type="email" required />
         </label>
-        <label>Mot de passe Garmin
+        <label><span data-i18n="link.password">${s["link.password"]}</span>
           <input id="p" type="password" required />
         </label>
-        <button id="go" type="submit">Connecter mon compte Garmin</button>
+        <button id="go" type="submit" data-i18n="link.connect">${s["link.connect"]}</button>
         <p id="err" hidden></p>
       </form>
       <p id="ok" class="ok" hidden></p>
       <div id="revoke" hidden>
-        <p style="margin-top:1.2rem;color:#7d7a6e;font-size:0.8rem;">Lien de révocation (auto-service) — gardez-le pour révoquer l'accès à votre compte Garmin à tout moment, sans repasser par votre coach :</p>
+        <p style="margin-top:1.2rem;color:#7d7a6e;font-size:0.8rem;" data-i18n="link.revokeNote">${s["link.revokeNote"]}</p>
         <code id="revokeurl" style="display:block;margin-top:0.4rem;word-break:break-all;color:#57b98a;font-size:0.8rem;"></code>
       </div>`
-        : `<p>${messages[status]} Demandez à votre coach un nouveau lien.</p>`;
+        : `
+      <p data-i18n="${stateKey}">${fill(s[stateKey])}</p>
+      <p data-i18n="link.newLink">${s["link.newLink"]}</p>`;
     return `<!doctype html>
-<html lang="fr">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Connexion Garmin — HALex</title>
+<title>${s["link.title"]}</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -235,14 +244,17 @@ async function buildApp(ctx: AppContext) {
   #err { color: #ff5a2b; font-size: 0.85rem; margin-top: 0.8rem; }
   #ok { color: #57b98a; font-size: 0.95rem; margin-top: 0.8rem; }
   p { line-height: 1.5; }
+${LANG_SELECTOR_CSS}
 </style>
 </head>
 <body>
   <main>
-    <h1>Connexion Garmin — HALex</h1>
-    <p class="sub">${status === "active" ? `Cette page rattache le compte Garmin à la fiche <strong>${alias}</strong>.` : ""}</p>
+    <h1 data-i18n="link.title">${s["link.title"]}</h1>
+    ${status === "active" ? `<p class="sub" data-i18n-html data-i18n="link.sub">${fill(s["link.sub"])}</p>` : ""}
     ${body}
+    ${langSelectorHtml(lang)}
   </main>
+  ${publicI18nScript("link.title", alias)}
   ${
     status === "active"
       ? `<script>
@@ -251,7 +263,8 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
   const err = document.getElementById("err");
   const ok = document.getElementById("ok");
   const btn = document.getElementById("go");
-  btn.disabled = true; btn.textContent = "Connexion en cours…";
+  const str = (k) => window.__HALEX_STR__(k);
+  btn.disabled = true; btn.textContent = str("link.connecting");
   try {
     const r = await fetch(location.pathname, {
       method: "POST",
@@ -262,7 +275,7 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
     if (r.ok) {
       document.getElementById("f").hidden = true;
       ok.hidden = false;
-      ok.textContent = b.message || "Connecté — vous pouvez fermer cette page.";
+      ok.textContent = b.message || str("link.connected");
       if (b.revokeUrl) {
         const rv = document.getElementById("revoke");
         rv.hidden = false;
@@ -270,13 +283,13 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
       }
     } else {
       err.hidden = false;
-      err.textContent = b.error || "Échec de la connexion.";
-      btn.disabled = false; btn.textContent = "Réessayer";
+      err.textContent = b.error || str("link.failed");
+      btn.disabled = false; btn.textContent = str("common.retry");
     }
   } catch {
     err.hidden = false;
-    err.textContent = "Réseau indisponible — réessayez.";
-    btn.disabled = false; btn.textContent = "Réessayer";
+    err.textContent = str("common.network");
+    btn.disabled = false; btn.textContent = str("common.retry");
   }
 });
 </script>`
@@ -293,25 +306,28 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
    * États : `alias === null` = lien invalide ; `alreadyRevoked` = déjà révoqué
    * (le compte est ROUGE dans l'UI du coach) ; sinon = bouton de révocation.
    */
-  function garminRevokePage(alias: string | null, alreadyRevoked: boolean): string {
+  function garminRevokePage(alias: string | null, alreadyRevoked: boolean, lang: PublicLang): string {
+    const s = PUBLIC_PAGE_STRINGS[lang];
+    const safeAlias = escapePublicHtml(alias ?? "");
+    const fill = (tpl: string) => tpl.split("{alias}").join(safeAlias);
     const body = alias
       ? alreadyRevoked
         ? `
-      <p>Cette page porte sur votre compte Garmin (rattaché à la fiche <strong>${alias}</strong>).</p>
-      <p><strong>L'accès a déjà été révoqué.</strong> La <strong>refresh_token</strong> est éliminée de HALex et plus aucune donnée ne transite. <strong>Pour la tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.</p>`
+      <p data-i18n-html data-i18n="revoke.alreadySub">${fill(s["revoke.alreadySub"])}</p>
+      <p data-i18n-html data-i18n="revoke.alreadyBody">${fill(s["revoke.alreadyBody"])}</p>`
         : `
-      <p>Cette page révoque l'accès HALex à votre compte Garmin (rattaché à la fiche <strong>${alias}</strong>).</p>
-      <p>Après révocation : la <strong>refresh_token</strong> est éliminée de HALex et plus aucune donnée ne transite. <strong>Pour la tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.</p>
-      <button id="go" type="button">Révoquer l'accès à mon compte Garmin</button>
+      <p data-i18n-html data-i18n="revoke.pendingSub">${fill(s["revoke.pendingSub"])}</p>
+      <p data-i18n-html data-i18n="revoke.pendingBody">${fill(s["revoke.pendingBody"])}</p>
+      <button id="go" type="button" data-i18n="revoke.btn">${s["revoke.btn"]}</button>
       <p id="err" hidden></p>
       <p id="ok" class="ok" hidden></p>`
-      : `<p>Ce lien de révocation est invalide. Si vous venez de révoquer, l'accès est déjà coupé.</p>`;
+      : `<p data-i18n="revoke.invalid">${s["revoke.invalid"]}</p>`;
     return `<!doctype html>
-<html lang="fr">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Révocation Garmin — HALex</title>
+<title>${s["revoke.title"]}</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -327,13 +343,16 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
   #err { color: #ff5a2b; font-size: 0.85rem; margin-top: 0.8rem; }
   #ok { color: #57b98a; font-size: 0.95rem; margin-top: 0.8rem; }
   p { line-height: 1.5; }
+${LANG_SELECTOR_CSS}
 </style>
 </head>
 <body>
   <main>
-    <h1>Révocation Garmin — HALex</h1>
+    <h1 data-i18n="revoke.title">${s["revoke.title"]}</h1>
     ${body}
+    ${langSelectorHtml(lang)}
   </main>
+  ${publicI18nScript("revoke.title", alias)}
   ${
     alias && !alreadyRevoked
       ? `<script>
@@ -341,22 +360,23 @@ document.getElementById("go").addEventListener("click", async (ev) => {
   const btn = ev.currentTarget;
   const err = document.getElementById("err");
   const ok = document.getElementById("ok");
-  btn.disabled = true; btn.textContent = "Révocation en cours…";
+  const str = (k) => window.__HALEX_STR__(k);
+  btn.disabled = true; btn.textContent = str("revoke.revoking");
   try {
     const r = await fetch(location.pathname, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     const b = await r.json().catch(() => ({}));
     if (r.ok) {
       ok.hidden = false;
-      ok.textContent = b.message || "L'accès a été révoqué.";
+      ok.textContent = b.message || str("revoke.done");
     } else {
       err.hidden = false;
-      err.textContent = b.error || "La révocation a échoué.";
-      btn.disabled = false; btn.textContent = "Réessayer";
+      err.textContent = b.error || str("revoke.failed");
+      btn.disabled = false; btn.textContent = str("common.retry");
     }
   } catch {
     err.hidden = false;
-    err.textContent = "Réseau indisponible — réessayez.";
-    btn.disabled = false; btn.textContent = "Réessayer";
+    err.textContent = str("common.network");
+    btn.disabled = false; btn.textContent = str("common.retry");
   }
 });
 </script>`
@@ -392,7 +412,10 @@ document.getElementById("go").addEventListener("click", async (ev) => {
       }
     }
     reply.header("content-type", "text/html; charset=utf-8");
-    return garminRevokePage(alias, alreadyRevoked);
+    // Langue : auto-détection `Accept-Language` (règle identique à l'UI
+    // coach — préfixe `fr` → français, sinon anglais) + option sur la page
+    // (sélecteur persisté `halex-ui-lang`, cf. src/public-i18n.ts).
+    return garminRevokePage(alias, alreadyRevoked, detectPublicLang(String(req.headers["accept-language"] ?? "")));
   });
 
   app.post("/garmin-revoke/:code", async (req, reply) => {
@@ -450,7 +473,13 @@ document.getElementById("go").addEventListener("click", async (ev) => {
       else status = "active";
     }
     reply.header("content-type", "text/html; charset=utf-8");
-    return garminLinkPage(status === "active" ? row!.alias : null, status);
+    // Langue : auto-détection `Accept-Language` + option sur la page
+    // (sélecteur persisté `halex-ui-lang`, cf. src/public-i18n.ts).
+    return garminLinkPage(
+      status === "active" ? row!.alias : null,
+      status,
+      detectPublicLang(String(req.headers["accept-language"] ?? "")),
+    );
   });
 
   app.post("/garmin-link/:code", async (req, reply) => {

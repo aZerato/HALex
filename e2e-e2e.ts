@@ -853,10 +853,15 @@ let garminConnId = "";
 
   // 3. L'athlète OUVRE le lien SANS session : la page montre le pseudo
   //    ATH-XXX (jamais le nom réel).
-  const page = await fetch(base + "/garmin-link/" + inv.code);
+  // Langue auto = l'en-tête Accept-Language (règle identique à l'UI coach :
+  // préfixe fr → français, sinon anglais) + option de langue sur la page.
+  const page = await fetch(base + "/garmin-link/" + inv.code, { headers: { "accept-language": "fr-CA,fr;q=0.9,en;q=0.8" } });
   const html = await page.text();
-  ok(page.status === 200 && /Lapin/.test(html) && /E-mail Garmin/.test(html), "lien temp. : page publique (sans session) — le pseudo, jamais le nom réel");
+  ok(page.status === 200 && /Lapin/.test(html) && /E-mail Garmin/.test(html), "lien temp. : page publique FR (sans session) — le pseudo, jamais le nom réel");
   ok(!/Quatrième Personne/.test(html), "lien temp. : le nom réel n'apparaît PAS sur la page publique");
+  const pageEn = await fetch(base + "/garmin-link/" + inv.code, { headers: { "accept-language": "en-US,en;q=0.9" } });
+  const htmlEn = await pageEn.text();
+  ok(/Garmin e-mail/.test(htmlEn) && /Connect my Garmin account/.test(htmlEn), "lien temp. : page publique EN (langue auto = le navigateur)");
 
   // 4. L'athlète saisit SON e-mail + mdp (brouillon : mock/mock).
   const connect = await api.post("/garmin-link/" + inv.code, { username: "mock", password: "mock" });
@@ -886,7 +891,7 @@ let garminConnId = "";
   // 7. USAGE UNIQUE : une 2ᵉ POST sur le lien consommé → 404.
   const replay = await api.post("/garmin-link/" + inv.code, { username: "mock", password: "mock" });
   ok(replay.status === 404, "lien temp. : usage unique — 2ᵉ POST refusée (consommé)");
-  const page2 = await fetch(base + "/garmin-link/" + inv.code);
+  const page2 = await fetch(base + "/garmin-link/" + inv.code, { headers: { "accept-language": "fr" } });
   ok(/déjà été utilisé/.test(await page2.text()), "lien temp. : page « consommé » après usage");
 
   // 8. ÉCHECS de credentials : 3 échecs = lien VERROUILLÉ (nouveau lien).
@@ -898,7 +903,7 @@ let garminConnId = "";
   ok(bad1.status === 401 && bad2.status === 401 && bad3.status === 401, "lien temp. : credentials invalides → 401 (3×)");
   const bad4 = await api.post("/garmin-link/" + inv2.code, { username: "x@y.z", password: "pw123" });
   ok(bad4.status === 423, "lien temp. : 3 échecs = lien VERROUILLÉ (423)");
-  const pageLock = await fetch(base + "/garmin-link/" + inv2.code);
+  const pageLock = await fetch(base + "/garmin-link/" + inv2.code, { headers: { "accept-language": "fr" } });
   ok(/verrouillé/.test(await pageLock.text()), "lien temp. : page « verrouillé » après 3 échecs");
 
   // 9. XOR à la génération : une fiche avec lien Garmin → pas de 2ᵉ lien.
@@ -938,10 +943,14 @@ let garminConnId = "";
 
   // 3. L'athlète OUVRE le lien SANS session : la page montre le pseudo
   //    (jamais le nom réel) + le bouton de révocation.
-  const revPage = await fetch(base + rev.url);
+  // Langue auto = Accept-Language (règle identique à l'UI coach) + option
+  // de langue sur la page (sélecteur persisté `halex-ui-lang`).
+  const revPage = await fetch(base + rev.url, { headers: { "accept-language": "fr" } });
   const revHtml = await revPage.text();
-  ok(revPage.status === 200 && /Roussette/.test(revHtml) && /Révoquer l'accès/.test(revHtml), "révocation : page publique (sans session) — le pseudo + bouton");
+  ok(revPage.status === 200 && /Roussette/.test(revHtml) && /Révoquer l'accès/.test(revHtml), "révocation : page publique FR (sans session) — le pseudo + bouton");
   ok(!/Sixième Personne/.test(revHtml), "révocation : le nom réel n'apparaît PAS sur la page");
+  const revPageEn = await fetch(base + rev.url, { headers: { "accept-language": "en-US,en;q=0.9" } });
+  ok(/Revoke access to my Garmin account/.test(await revPageEn.text()), "révocation : page publique EN (langue auto = le navigateur)");
 
   // 4. RÉVOCATION : la connexion PERSISTE (pas de suppression) mais la
   //    refresh_token est JETÉE au repos (re-chiffrage vide).
@@ -981,7 +990,7 @@ let garminConnId = "";
   ok(syncR.ok === true && syncR.revoked === true, "révocation : le sync saute la connexion (revoked: true)");
 
   // 8. Idempotence : la page « déjà révoqué » + 2ᵉ POST = succès.
-  const revPage2 = await fetch(base + rev.url);
+  const revPage2 = await fetch(base + rev.url, { headers: { "accept-language": "fr" } });
   ok(/déjà été révoqué/.test(await revPage2.text()), "révocation : page « déjà révoqué »");
   const revPost2 = await api.post("/garmin-revoke/" + rev.code, {});
   ok(revPost2.status === 200 && revPost2.body.ok === true, "révocation : idempotence (2ᵉ POST = succès)");

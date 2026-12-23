@@ -25,10 +25,10 @@ const en: Record<TKey, string> = {
   "common.maskedAria": "masked",
 
   // ——— Shell (App / header / footer) ———
-  "app.pageTitle": "HALex — Privacy airlock",
+  "app.pageTitle": "HALex — Privacy middleware for Athlete Data",
   "app.pageDescription":
     "Multi-platform aggregation, ATH-XXX pseudonymization, privacy firewall and anonymized MCP exposure.",
-  "app.tagline": "Privacy airlock · Multi-platform aggregation",
+  "app.tagline": "Privacy middleware · Multi-platform aggregation",
   "app.checking": "Checking the session…",
   "app.roleAdmin": "Provisions the coaches",
   "app.roleCoach": "Protecting the athletes' data",
@@ -55,7 +55,7 @@ const en: Record<TKey, string> = {
   "lang.fr": "Français",
 
   // ——— Login ———
-  "login.tagline": "Privacy airlock",
+  "login.tagline": "Privacy middleware for Athlete Data",
   "login.intro":
     "Authentication required: confidentiality interface (athletes, platform connections, firewall).",
   "login.password": "Password",

@@ -6,8 +6,12 @@
  * interpolation `{param}`. `en.ts` est typé `Record<TKey, string>` :
  * une clé manquante en EN fait throw au typecheck (parité EN/FR).
  *
- * Hors périmètre : les messages SERVEUR (erreurs API/MCP, page publique
- * `garmin-link`) restent en français — ce ne sont pas des chaînes d'UI.
+ * Hors périmètre : les messages SERVEUR (erreurs API/MCP) restent en
+ * français — ce ne sont pas des chaînes d'UI. Les pages PUBLIQUES sans
+ * session (`/garmin-link/<code>`, `/garmin-revoke/<code>`) ont leur
+ * PROPRE i18n EN/FR — `src/public-i18n.ts` (auto-détection `Accept-Language`
+ * + option sur la page persistée `halex-ui-lang`, la MÊME clé que l'UI
+ * coach : une langue par navigateur).
  */
 const fr = {
   // ——— Commun ———
