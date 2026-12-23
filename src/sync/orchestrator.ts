@@ -167,6 +167,46 @@ export function seedLiveTokens(connectionId: string, tokens: SsoTokens): void {
   liveTokens.set(connectionId, tokens);
 }
 
+/**
+ * Purge le cache « live » d'une connexion — à appeler quand la connexion ne
+ * doit plus produire de données (RÉVOCATION auto-service) : sans ça, un
+ * `access_token` déjà échangé en mémoire pourrait survivre au jet de la
+ * `refresh_token` au repos et faire transiter des données « après » la
+ * révocation.
+ */
+export function clearLiveTokens(connectionId: string): void {
+  liveTokens.delete(connectionId);
+}
+
+/**
+ * Garmin SSO — après le 1er login abouti (la vérification d'office), JETTE
+ * l'e-mail + le mot de passe et ne persiste QUE la `refresh_token` DI
+ * (chiffrée AES-256-GCM, même master key) : la ligne converge vers le mode
+ * lien temporaire — la session tient ensuite du rafraîchissement silencieux
+ * du DI (pas de re-login, survit aux redémarrages). Graine le cache « live »
+ * : le sync qui suit ne refait PAS d'échange DI.
+ *
+ * Forme persistée : `{ refresh_token, client_id, base_url }` — la MÊME forme
+ * que le mode lien temporaire (déjà persistée par `POST /garmin-link`).
+ */
+export function persistGarminRefreshOnly(
+  db: Db,
+  masterKey: string,
+  connectionId: string,
+  tokens: SsoTokens,
+  baseUrl: string,
+): void {
+  const creds: Record<string, string> = {
+    refresh_token: tokens.refreshToken,
+    client_id: tokens.clientId,
+    base_url: baseUrl,
+  };
+  db.raw
+    .prepare("UPDATE platform_connections SET credentials_ciphertext = ? WHERE id = ?")
+    .run(encryptCredentials(creds, masterKey), connectionId);
+  seedLiveTokens(connectionId, tokens);
+}
+
 export async function resolveLiveCredentials(
   db: Db,
   masterKey: string,

@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
+import { getOverride, setOverride, useT, type LangOverride } from "./i18n";
 
-/** Petits composants partagés de l'UI Coach (esthétique « dossier de confidentialité »). */
+/**
+ * Petits composants partagés de l'UI Coach (esthétique « dossier de
+ * confidentialité »). Les textes vivent dans `i18n/{fr,en}.ts`.
+ */
 
 export function Section({
   index,
@@ -36,9 +40,10 @@ export function Panel({ children, className = "" }: { children: ReactNode; class
 }
 
 export function Masked({ value, length = 10 }: { value: string; length?: number }) {
+  const t = useT();
   const shown = value.length <= 3 ? "•••" : value.slice(0, 2) + "•".repeat(length);
   return (
-    <span className="font-mono text-paper-dim tracking-wider select-none" aria-label="masqué">
+    <span className="font-mono text-paper-dim tracking-wider select-none" aria-label={t("common.maskedAria")}>
       {shown}
     </span>
   );
@@ -55,6 +60,7 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
 }) {
+  const t = useT();
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/80 backdrop-blur-sm p-4"
@@ -66,7 +72,7 @@ export function Modal({
       >
         <div className="flex items-center justify-between px-5 py-3 border-b hairline">
           <p className="font-mono text-xs tracking-[0.18em] uppercase">{title}</p>
-          <button onClick={onClose} className="font-mono text-paper-faint hover:text-paper px-2" aria-label="Fermer">
+          <button onClick={onClose} className="font-mono text-paper-faint hover:text-paper px-2" aria-label={t("common.close")}>
             ✕
           </button>
         </div>
@@ -153,5 +159,26 @@ export function Status({ ok, label }: { ok: boolean; label: string }) {
     <span className={"font-mono text-[10px] tracking-[0.15em] uppercase px-2 py-1 " + (ok ? "text-exposed" : "text-signal")}>
       {label}
     </span>
+  );
+}
+
+/**
+ * Sélecteur de langue (option « Auto (navigateur) / English / Français ») :
+ * persisté (`halex-ui-lang`) et appliqué à toute l'UI (dont l'écran login).
+ * Se met en place dans l'en-tête de l'App et sur l'écran login.
+ */
+export function LangSelect() {
+  const t = useT();
+  return (
+    <select
+      aria-label={t("lang.label")}
+      value={getOverride()}
+      onChange={(e) => setOverride(e.target.value as LangOverride)}
+      className="bg-ink-800 border hairline px-2 py-1 font-mono text-[10px] text-paper-dim focus:border-signal outline-none cursor-pointer"
+    >
+      <option value="auto">{t("lang.auto")}</option>
+      <option value="en">{t("lang.en")}</option>
+      <option value="fr">{t("lang.fr")}</option>
+    </select>
   );
 }

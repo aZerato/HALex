@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type ConnectionRow, type ConnectorInfo } from "../api.js";
 import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from "../ui.js";
+import { fmtDateTime, useLang, useT } from "../i18n";
 
 /**
  * Écran 1 — Connexions par plateforme.
@@ -16,13 +17,15 @@ import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from ".
  * SSO, pas les deux). La carte n'est qu'un rappel + raccourci.
  */
 export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) {
+  const t = useT();
+  const lang = useLang();
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [connections, setConnections] = useState<ConnectionRow[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [form, setForm] = useState<Record<string, string>>({});
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [result, setResult] = useState<Record<string, string>>({});
+  const [result, setResult] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<ConnectionRow | null>(null);
 
@@ -66,7 +69,7 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
       );
       await api.post("/api/v1/connections", {
         source: sourceId,
-        label: `${c.label} — Brouillon`,
+        label: `${c.label} — ${t("conn.draft")}`,
         credentials,
       });
       await refresh();
@@ -89,9 +92,14 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
       );
       setResult((prev) => ({
         ...prev,
-        [r.id]: r.check.ok
-          ? `Créée — ${r.check.accounts === 1 ? "1 compte découvert" : `${r.check.accounts} comptes découverts`}`
-          : `Créée — échec de vérification : ${r.check.error ?? "erreur inconnue"}`,
+        [r.id]: {
+          ok: r.check.ok === true,
+          text: r.check.ok
+            ? r.check.accounts === 1
+              ? t("conn.createdOne")
+              : t("conn.createdMany", { n: String(r.check.accounts ?? 0) })
+            : t("conn.createdFail", { error: r.check.error ?? t("conn.createdUnknown") }),
+        },
       }));
       setForm({});
       setLabel("");
@@ -125,7 +133,7 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
 
   return (
     <div>
-      <Section index="01" title="Connexions par plateforme" subtitle="Identifiants chiffrés">
+      <Section index="01" title={t("nav.connections")} subtitle={t("conn.sectionSubtitle")}>
         <div className="grid md:grid-cols-2 gap-4">
           <div className="space-y-3">
             {connectors.map((c) => {
@@ -137,8 +145,8 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                     {c.mockActive && (
                       <span
                         className="stamp text-warn"
-                        title="Clé d'activation Fake : aucune requête réseau ne sort de HALex">
-                        Brouillon
+                        title={t("conn.draftTitle")}>
+                        {t("conn.draft")}
                       </span>
                     )}
                   </div>
@@ -146,12 +154,12 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                     <>
                       <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
                         {c.mockActive
-                          ? "Brouillon : la connexion se saisit aussi sur la fiche (pré-rempli `mock://garmin` — aucun réseau)."
-                          : "La connexion Garmin se crée sur la fiche de l'athlète — 1 mode par athlète (clé API ou SSO)."}
+                          ? t("conn.garminMock")
+                          : t("conn.garminReal")}
                       </p>
                       <div className="mt-3">
                         <Btn kind="ghost" disabled={busy !== null} onClick={onGoToAthletes}>
-                          Ouvrir les fiches athlètes
+                          {t("conn.openAthletes")}
                         </Btn>
                       </div>
                     </>
@@ -159,17 +167,17 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                     <>
                       <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
                         {c.mockActive
-                          ? "Fake API / en mémoire : zéro réseau, état éphémère (perdu au redémarrage). Aucune connexion réelle."
-                          : "Les identifiants ne seront jamais réaffichés."}
+                          ? t("conn.mockNote")
+                          : t("conn.realNote")}
                       </p>
                       <div className="mt-3">
                         {c.mockActive ? (
                           <Btn kind="ghost" disabled={hasConn || busy !== null} onClick={() => void activateMock(c.id)}>
-                            {hasConn ? "Brouillon actif" : "Activer le brouillon"}
+                            {hasConn ? t("conn.draftActive") : t("conn.draftActivate")}
                           </Btn>
                         ) : (
                           <Btn kind="ghost" disabled={busy !== null} onClick={() => pickConnector(c.id)}>
-                            {hasConn ? "Ajouter une connexion" : "Configurer la connexion"}
+                            {hasConn ? t("conn.addConn") : t("conn.configure")}
                           </Btn>
                         )}
                       </div>
@@ -182,39 +190,39 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
               <Panel className="rise rise-1">
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
-                    Connexion {current.label}
+                    {t("conn.heading", { label: current.label })}
                   </p>
                   <button className="font-mono text-[10px] text-paper-faint hover:text-paper" onClick={() => setSelected("")}>
-                    Annuler
+                    {t("common.cancel")}
                   </button>
                 </div>
                 <div className="space-y-3">
-              {current?.authSchema.map((f) => (
-                <Field
-                  key={f.name}
-                  label={f.label}
-                  hint={
-                    f.type === "password" || f.type === "apiKey"
-                      ? "Chiffré, jamais réaffiché"
-                      : f.name === "base_url"
-                        ? "Vide = URL de référence"
-                        : undefined
-                  }
-                >
-                  <input
-                    className={inputClass}
-                    type={f.type === "password" ? "password" : "text"}
-                    value={form[f.name] ?? ""}
-                    onChange={(e) => setForm((p) => ({ ...p, [f.name]: e.target.value }))}
-                  />
-                </Field>
-              ))}
-              <Field label="Libellé">
-                <input className={inputClass} value={label} onChange={(e) => setLabel(e.target.value)} placeholder={current?.label} />
-              </Field>
-              <Btn onClick={save} disabled={busy !== null} type="submit">
-                {busy === "save" ? "Enregistrement…" : "Enregistrer (chiffré)"}
-              </Btn>
+                  {current?.authSchema.map((f) => (
+                    <Field
+                      key={f.name}
+                      label={f.label}
+                      hint={
+                        f.type === "password" || f.type === "apiKey"
+                          ? t("conn.hintEncrypted")
+                          : f.name === "base_url"
+                            ? t("conn.hintBaseUrl")
+                            : undefined
+                      }
+                    >
+                      <input
+                        className={inputClass}
+                        type={f.type === "password" ? "password" : "text"}
+                        value={form[f.name] ?? ""}
+                        onChange={(e) => setForm((p) => ({ ...p, [f.name]: e.target.value }))}
+                      />
+                    </Field>
+                  ))}
+                  <Field label={t("conn.labelField")}>
+                    <input className={inputClass} value={label} onChange={(e) => setLabel(e.target.value)} placeholder={current?.label} />
+                  </Field>
+                  <Btn onClick={save} disabled={busy !== null} type="submit">
+                    {busy === "save" ? t("conn.saving") : t("conn.save")}
+                  </Btn>
                 </div>
               </Panel>
             )}
@@ -232,8 +240,8 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                       {c.mock && (
                       <span
                         className="stamp text-warn"
-                        title="Brouillon : fausse API en mémoire (aucune requête réseau) — l'état est éphémère, perdu au redémarrage">
-                          Brouillon
+                        title={t("conn.draftTitle")}>
+                        {t("conn.draft")}
                       </span>
                       )}
                     </div>
@@ -241,23 +249,23 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                       {/* Les connexions Garmin ne sont pas affichées ici (elles se
                           gèrent sur la fiche athlète) : les lignes restantes sont
                           donc toutes non-Garmin → indicateur masqué systématique. */}
-                      <span className="font-mono text-xs" title="Credentials masquées (AES-256-GCM)">
+                      <span className="font-mono text-xs" title={t("conn.maskedTitle")}>
                         <Masked value="encrypted" length={12} />
                       </span>
                       {result[c.id] !== undefined && (
-                        <Status ok={!result[c.id]!.toLowerCase().includes("échec")} label={result[c.id]!} />
+                        <Status ok={result[c.id]!.ok} label={result[c.id]!.text} />
                       )}
                     </div>
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2">
                     <Btn kind="danger" onClick={() => setConfirmDelete(c)} disabled={busy !== null}>
-                      Supprimer
+                      {t("common.delete")}
                     </Btn>
                   </div>
                   <p className="mt-3 font-mono text-[10px] text-paper-faint tracking-[0.12em]">
                     {c.last_sync_at
-                      ? `Dernière vérification : ${new Date(c.last_sync_at).toLocaleString("fr-CA")}`
-                      : "Jamais vérifié"}
+                      ? t("common.lastCheck", { when: fmtDateTime(c.last_sync_at, lang) })
+                      : t("common.neverChecked")}
                     {c.last_sync_error ? ` — ${c.last_sync_error}` : ""}
                   </p>
                 </Panel>
@@ -266,9 +274,9 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
             {visibleConnections.length === 0 && (
               <Panel className="rise rise-2 text-center">
                 <p className="font-mono text-xs text-paper-faint py-6">
-                  Aucune connexion enregistrée.
+                  {t("conn.none")}
                   <br />
-                  <span className="text-paper-dim">Choisissez une source à gauche.</span>
+                  <span className="text-paper-dim">{t("conn.noneHint")}</span>
                 </p>
               </Panel>
             )}
@@ -276,27 +284,26 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
         </div>
         {error && (
           <p className="mt-4 font-mono text-xs text-signal">
-            Erreur : {error}
+            {t("common.error", { message: error })}
           </p>
         )}
       </Section>
 
       {confirmDelete && (
-        <Modal title="Supprimer la connexion" onClose={() => setConfirmDelete(null)}>
+        <Modal title={t("conn.delTitle")} onClose={() => setConfirmDelete(null)}>
           <p className="font-mono text-xs text-paper-dim mb-4">
-            Supprimer <span className="text-paper">{confirmDelete.label}</span> ({confirmDelete.source}) ?
+            {t("conn.delBody", { label: confirmDelete.label, source: confirmDelete.source })}
             <br />
             <span className="text-signal">
-              Les comptes découverts depuis cette connexion (et leurs liaisons
-              ATH-XXX) seront également supprimés de la base locale.
+              {t("conn.delWarn")}
             </span>
           </p>
           <div className="flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setConfirmDelete(null)}>
-              Annuler
+              {t("common.cancel")}
             </Btn>
             <Btn kind="danger" onClick={() => void remove()}>
-              Confirmer la suppression
+              {t("conn.delConfirm")}
             </Btn>
           </div>
         </Modal>

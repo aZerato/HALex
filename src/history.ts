@@ -116,13 +116,17 @@ export class HistoryReader {
       return { athleteId: opaqueCode, alias: "", source, kind: query.kind, note: `Athlète inconnu : ${opaqueCode}` };
     }
 
-    // 2. Compte lié de cette source (Zone 1).
+    // 2. Compte lié de cette source (Zone 1). Les connexions RÉVOQUÉES ne
+    //    sont PAS lues (refresh_token jetée au repos → aucune donnée ne
+    //    transite) : le compte reste lié (ROUGE dans l'UI) mais la lecture
+    //    ne le tente pas (pas d'appel réseau, pas d'erreur).
     const link = this.db.raw
       .prepare(
         `SELECT a.external_id, a.connection_id
          FROM athlete_links l
          JOIN platform_accounts a ON a.id = l.platform_account_id
-         WHERE l.athlete_id = ? AND l.source = ?
+         JOIN platform_connections pc ON pc.id = a.connection_id
+         WHERE l.athlete_id = ? AND l.source = ? AND pc.revoked_at IS NULL
          ORDER BY (a.external_id = 'self') ASC
          LIMIT 1`,
       )

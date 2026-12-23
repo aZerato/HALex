@@ -87,6 +87,13 @@ function applySchema(raw: Database.Database): void {
       credentials_ciphertext TEXT NOT NULL,
       last_sync_at INTEGER,
       last_sync_error TEXT,
+      /* RÉVOCATION (auto-service, Garmin SSO) : horodatage de la révocation
+         par l'ATHLÈTE (page /garmin-revoke). NULL = non révoqué. La
+         connexion PERSISTE (le compte reste visible ROUGE « Révoqué » dans
+         l'UI) mais la refresh_token est JETÉE au repos (re-chiffrage vide)
+         → plus aucune donnée ne transite. Le « Supprimer » (suppression de
+         la fiche/connexion) reste le purge total. */
+      revoked_at INTEGER,
       created_at INTEGER NOT NULL DEFAULT 0
     );
 
@@ -157,6 +164,23 @@ function applySchema(raw: Database.Database): void {
       consumed_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_garmin_invites_athlete ON garmin_invites(athlete_id);
+
+    /* Liens de RÉVOCATION Garmin SSO (auto-service) : l'ATHLÈTE ouvre
+       la page /garmin-revoke (sans session) et révoque l'accès à SON compte
+       Garmin. Effet : la connexion est MARQUÉE (revoked_at) et sa
+       refresh_token est JETÉE au repos (re-chiffrage vide) → plus aucune
+       donnée ne transite ; le compte reste visible ROUGE « Révoqué » dans
+       l'UI (pas de suppression — le « Supprimer » reste le purge total).
+       1 code par connexion (index unique) ; code_hash = SHA-256 (le
+       plaintext est JAMAIS stocké — affiché une fois à la génération).
+       ON DELETE CASCADE : le purge total « Supprimer » élimine le lien. */
+    CREATE TABLE IF NOT EXISTS garmin_revokes (
+      id TEXT PRIMARY KEY,
+      connection_id TEXT NOT NULL REFERENCES platform_connections(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_garmin_revokes_connection ON garmin_revokes(connection_id);
   `);
 
   // Indexes MULTI-COACH — posées UNIQUEMENT si `coach_id` existe déjà
@@ -200,6 +224,15 @@ function applySchema(raw: Database.Database): void {
   }
   if (!accountCols.some((c) => c.name === "last_check_ok")) {
     raw.exec("ALTER TABLE platform_accounts ADD COLUMN last_check_ok INTEGER");
+  }
+
+  // État de RÉVOCATION (auto-service, Garmin SSO) : `revoked_at` sur
+  // `platform_connections` — horodatage de la révocation par l'athlète.
+  // NULL = non révoqué. Le CREATE TABLE ci-dessus le porte sur les bases
+  // fraîches ; ce garde couvre les bases existantes (même idempotence).
+  const connCols = raw.prepare("PRAGMA table_info(platform_connections)").all() as { name: string }[];
+  if (!connCols.some((c) => c.name === "revoked_at")) {
+    raw.exec("ALTER TABLE platform_connections ADD COLUMN revoked_at INTEGER");
   }
 
   // `workouts` / `metrics` : tables MORTES de la version antérieure (la lecture

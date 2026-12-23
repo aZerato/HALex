@@ -105,13 +105,17 @@ export class PassthroughGateway {
       if (!ath) return { ok: false, note: `Athlète inconnu : ${input.athleteId}` };
       athleteDbId = ath.id;
       // Compte géré (id externe réel) prioritaire sur le compte propre
-      // (`self`) quand les deux sont liés à la même fiche.
+      // (`self`) quand les deux sont liés à la même fiche. Les connexions
+      // RÉVOQUÉES ne sont PAS lues (refresh_token jetée au repos → aucune
+      // donnée ne transite) : le compte reste lié (ROUGE dans l'UI) mais la
+      // lecture ne le tente pas (pas d'appel réseau, pas d'erreur).
       const link = this.db.raw
         .prepare(
           `SELECT a.external_id, a.connection_id
            FROM athlete_links l
            JOIN platform_accounts a ON a.id = l.platform_account_id
-           WHERE l.athlete_id = ? AND l.source = ?
+           JOIN platform_connections pc ON pc.id = a.connection_id
+           WHERE l.athlete_id = ? AND l.source = ? AND pc.revoked_at IS NULL
            ORDER BY (a.external_id = 'self') ASC
            LIMIT 1`,
         )
@@ -119,6 +123,18 @@ export class PassthroughGateway {
       if (!link) return { ok: false, note: `${input.athleteId} n'a aucun compte ${source} lié.` };
       externalId = link.external_id;
       connectionId = link.connection_id;
+    }
+
+    // Connexion RÉVOQUÉE (auto-service) : la refresh_token est jetée au
+    // repos → aucune donnée ne transite (le compte reste ROUGE dans l'UI).
+    const revokedRow = this.db.raw
+      .prepare("SELECT revoked_at FROM platform_connections WHERE id = ?")
+      .get(connectionId) as { revoked_at: number | null } | undefined;
+    if (revokedRow && revokedRow.revoked_at !== null) {
+      return {
+        ok: false,
+        note: `La connexion est révoquée (accès Garmin coupé par l'athlète) — aucune donnée ne transite.`,
+      };
     }
 
     // 2. Credentials (Zone 1, mémoire uniquement) — « live » : le mode SSO

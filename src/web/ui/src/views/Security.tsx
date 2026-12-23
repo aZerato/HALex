@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type Me } from "../api.js";
 import { Btn, Modal, Panel, Section, inputClass } from "../ui.js";
+import { fmtDate, useLang, useT } from "../i18n";
 
 /**
  * « Ma sécurité » — auto-service du compte connecté :
@@ -9,6 +10,8 @@ import { Btn, Modal, Panel, Section, inputClass } from "../ui.js";
  *  - Mot de passe : changement (l'actuel est exigé).
  */
 export function Security({ me: initial }: { me: Me }) {
+  const t = useT();
+  const lang = useLang();
   const [me, setMe] = useState<Me>(initial);
   const [secret, setSecret] = useState<{ kind: "mfa" | "key"; value: string; hint?: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -25,7 +28,7 @@ export function Security({ me: initial }: { me: Me }) {
   const [passDone, setPassDone] = useState(false);
 
   function fail(e: unknown) {
-    setError(e instanceof Error ? e.message : "Opération impossible.");
+    setError(e instanceof Error ? e.message : t("common.opFailed"));
     setBusy(false);
   }
 
@@ -62,7 +65,7 @@ export function Security({ me: initial }: { me: Me }) {
     setError(null);
     setPassDone(false);
     if (passNext !== passConfirm) {
-      setError("Le nouveau mot de passe et sa confirmation ne correspondent pas.");
+      setError(t("sec.passMismatch"));
       return;
     }
     setBusy(true);
@@ -80,28 +83,28 @@ export function Security({ me: initial }: { me: Me }) {
   }
 
   return (
-    <Section index={me.isAdmin ? "01" : "05"} title="Ma sécurité" subtitle="compte, MFA, clé MCP">
+    <Section index={me.isAdmin ? "01" : "04"} title={t("nav.security")} subtitle={t("sec.sectionSubtitle")}>
       <div className="space-y-6">
         <Panel>
           <div className="flex flex-wrap items-center gap-x-8 gap-y-2">
             <div>
-              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">Identifiant</p>
+              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("common.username")}</p>
               <p className="font-mono text-sm text-paper">{me.username}</p>
             </div>
             <div>
-              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">Rôle</p>
-              <p className="font-mono text-sm text-paper">{me.isAdmin ? "Administration" : "Coach"}</p>
+              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("common.role")}</p>
+              <p className="font-mono text-sm text-paper">{me.isAdmin ? t("sec.roleAdmin") : t("sec.roleCoach")}</p>
             </div>
             <div>
-              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">MFA (TOTP)</p>
-              <p className="font-mono text-sm text-paper">{me.mfaRequired ? "Requise" : "Non configurée"}</p>
+              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("sec.mfaLabel")}</p>
+              <p className="font-mono text-sm text-paper">{me.mfaRequired ? t("sec.mfaRequired") : t("sec.mfaNone")}</p>
             </div>
             <div>
-              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">Clé MCP</p>
+              <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("sec.mcpKeyLabel")}</p>
               <p className="font-mono text-sm text-paper">
                 {me.hasMcpKey
-                  ? `Active${me.mcpKeyCreatedAt ? ` — obtenue le ${new Date(me.mcpKeyCreatedAt).toLocaleDateString()}` : ""}`
-                  : "Aucune"}
+                  ? t("sec.mcpActive") + (me.mcpKeyCreatedAt ? t("sec.mcpSince", { date: fmtDate(me.mcpKeyCreatedAt, lang) }) : "")
+                  : t("sec.mcpNone")}
               </p>
             </div>
           </div>
@@ -111,16 +114,16 @@ export function Security({ me: initial }: { me: Me }) {
           <div className="flex items-center justify-between gap-4">
             <div>
               <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-signal">
-                Authentification multi-facteurs (TOTP)
+                {t("sec.mfaTitle")}
               </p>
               <p className="mt-1 text-sm text-paper-dim leading-relaxed">
-                Le login exige alors le code à 6 chiffres en plus du mot de passe
-                (appli de type OTPAuth / 1Password). Le secret est affiché{" "}
-                <span className="text-paper">une seule fois</span> après génération.
+                {t("sec.mfaBody1")}
+                <span className="text-paper">{t("common.once")}</span>
+                {t("sec.mfaBody2")}
               </p>
             </div>
             <Btn kind="primary" disabled={busy} onClick={() => void enableMfa()}>
-              {me.mfaRequired ? "Ré-enregistrer le MFA" : "Activer le MFA"}
+              {me.mfaRequired ? t("sec.mfaReenroll") : t("sec.mfaEnable")}
             </Btn>
           </div>
         </Panel>
@@ -131,24 +134,23 @@ export function Security({ me: initial }: { me: Me }) {
           <Panel>
             <div className="flex items-center justify-between gap-4">
               <div>
-                <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-signal">Clé MCP (API / agent IA)</p>
+                <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-signal">{t("sec.mcpTitle")}</p>
                 <p className="mt-1 text-sm text-paper-dim leading-relaxed">
-                  Bearer du MCP Streamable HTTP — elle IDENTIFIE ce compte : la clé de A ne voit
-                  que les ATH-XXX de A. La réinitialisation tue immédiatement l'ancienne clé.
+                  {t("sec.mcpBody")}
                 </p>
               </div>
               <Btn kind="ghost" disabled={busy} onClick={() => void resetKey()}>
-                Réinitialiser la clé MCP
+                {t("sec.mcpReset")}
               </Btn>
             </div>
           </Panel>
         )}
 
         <Panel>
-          <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-signal">Changer le mot de passe</p>
+          <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-signal">{t("sec.passTitle")}</p>
           <form onSubmit={changePassword} className="mt-4 grid gap-4 md:grid-cols-3">
             <label className="block">
-              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">Actuel</span>
+              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">{t("sec.passCurrent")}</span>
               <span className="mt-1 block">
                 <input
                   type="password"
@@ -160,7 +162,7 @@ export function Security({ me: initial }: { me: Me }) {
               </span>
             </label>
             <label className="block">
-              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">Nouveau (8+)</span>
+              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">{t("sec.passNext")}</span>
               <span className="mt-1 block">
                 <input
                   type="password"
@@ -172,7 +174,7 @@ export function Security({ me: initial }: { me: Me }) {
               </span>
             </label>
             <label className="block">
-              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">Confirmation</span>
+              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">{t("sec.passConfirm")}</span>
               <span className="mt-1 block">
                 <input
                   type="password"
@@ -185,9 +187,9 @@ export function Security({ me: initial }: { me: Me }) {
             </label>
             <div className="md:col-span-3 flex items-center gap-4">
               <Btn type="submit" disabled={busy}>
-                Changer le mot de passe
+                {t("sec.passBtn")}
               </Btn>
-              {passDone && <span className="font-mono text-xs text-exposed">Mot de passe mis à jour.</span>}
+              {passDone && <span className="font-mono text-xs text-exposed">{t("sec.passDone")}</span>}
             </div>
           </form>
         </Panel>
@@ -196,25 +198,25 @@ export function Security({ me: initial }: { me: Me }) {
       </div>
 
       {secret && (
-        <Modal title={secret.kind === "mfa" ? "Secret MFA — affiché une seule fois" : "Nouvelle clé MCP — affichée une seule fois"} onClose={() => setSecret(null)}>
+        <Modal title={secret.kind === "mfa" ? t("sec.mfaSecretTitle") : t("sec.mcpSecretTitle")} onClose={() => setSecret(null)}>
           <p className="text-sm text-paper-dim leading-relaxed">
             {secret.kind === "mfa"
-              ? "Enregistrez ce secret (ou scannez l'URI) dans votre gestionnaire de mots de passe MAINTENANT : il ne sera jamais re-affiché. Puis confirmez avec votre premier code."
-              : "Copiez cette clé MAINTENANT : elle ne sera jamais re-affichée. Configurez votre agent IA (MCP) avec elle — l'ancienne clé est immédiatement morte."}
+              ? t("sec.mfaSecretBody")
+              : t("sec.mcpSecretBody")}
           </p>
           <div className="mt-4 font-mono text-sm text-paper break-all bg-ink-800 border hairline p-3 select-all">
             {secret.value}
           </div>
           {secret.hint && (
             <>
-              <p className="mt-3 font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint">URI d'enrôlement</p>
+              <p className="mt-3 font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint">{t("sec.totpUriLabel")}</p>
               <div className="mt-1 font-mono text-xs text-paper-dim break-all bg-ink-800 border hairline p-3 select-all">
                 {secret.hint}
               </div>
             </>
           )}
           <div className="mt-5 flex justify-end">
-            <Btn onClick={() => setSecret(null)}>J'ai noté — fermer</Btn>
+            <Btn onClick={() => setSecret(null)}>{t("common.notedClose")}</Btn>
           </div>
         </Modal>
       )}

@@ -5,8 +5,10 @@ import path from "node:path";
 import { openDb } from "../src/db/client.js";
 import { PolicyService } from "../src/privacy/policy-service.js";
 import { PrivacyFilter } from "../src/privacy/filter.js";
-import { SyncOrchestrator, loadConnectionCredentials } from "../src/sync/orchestrator.js";
+import { SyncOrchestrator, loadConnectionCredentials, persistGarminRefreshOnly, resolveLiveCredentials } from "../src/sync/orchestrator.js";
 import { encryptCredentials } from "../src/crypto/vault.js";
+import type { SsoTokens } from "../src/connectors/garmin/sso.js";
+import { _resetConfigForTests } from "../src/config-loader.js";
 
 /**
  * Pipeline complet (mock) : connexion chiffrée → vérification (COMPTES) →
@@ -131,5 +133,48 @@ describe("vérification de connexion (comptes uniquement, lecture LIVE)", () => 
       .get(connectionId) as { credentials_ciphertext: string };
     expect(row.credentials_ciphertext).not.toContain("k-123");
     expect(row.credentials_ciphertext.startsWith("v1:")).toBe(true);
+  });
+});
+
+/**
+ * Garmin SSO (e-mail + mot de passe) : après le 1er login abouti (la
+ * vérification d'office), l'app JETTE l'e-mail + le mdp et ne persiste QUE
+ * la `refresh_token` DI — la ligne converge vers le mode lien temporaire :
+ * le résolveur (le SEUL point par lequel les credentials atteignent les
+ * connecteurs) passe par le refresh silencieux, plus de re-login.
+ */
+describe("Garmin SSO — jet de l'e-mail + du mdp (seule la refresh_token persiste)", () => {
+  it("la ligne re-chiffrée ne porte QUE la refresh_token ; le résolveur résout l'access_token", async () => {
+    // Brouillon Garmin actif : le branch mock du résolveur (pas de réseau).
+    process.env.HALEX_MOCK_GARMIN = "true";
+    _resetConfigForTests();
+    const connId = "conn-garmin-sso";
+    const ssoCreds = { username: "mock@garmin.com", password: "pw-ss0", base_url: "mock://garmin" };
+    db.raw
+      .prepare(
+        "INSERT INTO platform_connections (id, coach_id, source, label, credentials_ciphertext, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(connId, COACH_ID, "garmin", "Garmin SSO test", encryptCredentials(ssoCreds, KEY), Date.now());
+    const tokens: SsoTokens = {
+      accessToken: "mock-access-token",
+      refreshToken: "mock-refresh-token",
+      expiresAt: Date.now() + 7_200_000,
+      clientId: "GARMIN_CONNECT_MOBILE_IOS_DI",
+    };
+    persistGarminRefreshOnly(db, KEY, connId, tokens, "mock://garmin");
+    // L'e-mail + le mdp sont JETÉS : la ligne ne porte QUE la refresh_token
+    // (la MÊME forme que le mode lien temporaire).
+    const persisted = loadConnectionCredentials(db, KEY, connId);
+    expect(persisted.username).toBeUndefined();
+    expect(persisted.password).toBeUndefined();
+    expect(persisted.refresh_token).toBe("mock-refresh-token");
+    expect(persisted.client_id).toBe("GARMIN_CONNECT_MOBILE_IOS_DI");
+    expect(persisted.base_url).toBe("mock://garmin");
+    // Le résolveur : forme `refresh_token` → refresh silencieux (brouillon :
+    // token factice, pas de réseau) + l'access_token en mémoire.
+    const live = await resolveLiveCredentials(db, KEY, connId);
+    expect(live.access_token).toBe("mock-access-token");
+    expect(live.username).toBeUndefined();
+    expect(live.password).toBeUndefined();
   });
 });

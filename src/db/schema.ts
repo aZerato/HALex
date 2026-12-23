@@ -139,6 +139,12 @@ export const platformConnections = sqliteTable(
     credentials_ciphertext: text("credentials_ciphertext").notNull(),
     last_sync_at: integer("last_sync_at"), // Unix ts, null si jamais vérifié
     last_sync_error: text("last_sync_error"), // dernier message d'erreur (sans secret)
+    // RÉVOCATION (auto-service, Garmin SSO) : horodatage de la révocation par
+    // l'athlète (`/garmin-revoke/<code>`). NULL = non révoqué. La connexion
+    // PERSISTE (le compte reste visible ROUGE « Révoqué » dans l'UI) mais la
+    // `refresh_token` est JETÉE au repos (re-chiffrage vide) → plus aucune
+    // donnée ne transite. Le « Supprimer » reste le purge total.
+    revoked_at: integer("revoked_at"),
     created_at: text("created_at").notNull(),
   },
   (t) => [index("idx_platform_connections_coach").on(t.coach_id)],
@@ -225,4 +231,29 @@ export const garminInvites = sqliteTable(
     consumed_at: integer("consumed_at"),
   },
   (t) => [index("idx_garmin_invites_athlete").on(t.athlete_id)],
+);
+
+/**
+ * Liens de RÉVOCATION Garmin SSO (auto-service) : l'athlète ouvre
+ * `/garmin-revoke/<code>` (sans session HALex) et révoque l'accès à SON
+ * compte Garmin. Effet : la connexion est MARQUÉE `revoked_at` et sa
+ * `refresh_token` est JETÉE au repos (re-chiffrage vide) → plus aucune donnée
+ * ne transite ; le compte reste visible ROUGE « Révoqué » dans l'UI (pas de
+ * suppression — le « Supprimer » reste le purge total). 1 code par connexion
+ * (`uq_garmin_revokes_connection`) ; `code_hash` : SHA-256 du code — le
+ * PLAINTEXT n'est JAMAIS stocké (affiché une fois à la génération).
+ * `connection_id` → `platform_connections` (ON DELETE CASCADE : la purge
+ * totale « Supprimer » élimine le lien).
+ */
+export const garminRevokes = sqliteTable(
+  "garmin_revokes",
+  {
+    id: text("id").primaryKey(), // UUID
+    connection_id: text("connection_id")
+      .notNull()
+      .references(() => platformConnections.id, { onDelete: "cascade" }),
+    code_hash: text("code_hash").notNull(), // SHA-256 hex du code
+    created_at: integer("created_at").notNull(),
+  },
+  (t) => [index("uq_garmin_revokes_connection").on(t.connection_id)],
 );

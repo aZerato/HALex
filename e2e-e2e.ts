@@ -464,11 +464,15 @@ let garminConnId = "";
     name: "halex_search_exercises",
     arguments: { athleteId: "ATH-001", query: "squat", limit: 5 },
   })) as { content: { text: string }[]; isError: boolean };
-  const searchJson = JSON.parse(searchRes.content[0]!.text) as { alias: string; matches: { exerciseId: number; title: string; units: (string | null)[] }[] };
+  const searchJson = JSON.parse(searchRes.content[0]!.text) as { alias: string; matches: { exerciseId: number; title: string; units: (string | null)[]; hasVideo?: boolean }[] };
   ok(
     !searchRes.isError && searchJson.alias === "Faucon" && searchJson.matches.length > 0 && searchJson.matches.every((m) => typeof m.exerciseId === "number" && m.units.length === 2),
     "bibliothèque : recherche « squat » → id + titre + unités (ATH-001)",
   );
+  ok(searchJson.matches.every((m) => typeof m.hasVideo === "boolean"), "bibliothèque : chaque résultat porte `hasVideo` (vidéo de démo)");
+  // La 1ʳᵉ version (avec vidéo) précède les versions sans : le squat brouillon
+  // est marqué `video: true`.
+  ok(searchJson.matches[0]!.hasVideo === true, "bibliothèque : la version avec vidéo est classée en premier");
   const sq = searchJson.matches.find((m) => /squat/i.test(m.title))!;
   const d2 = new Date(Date.now() - 4 * 86400000).toISOString().slice(0, 10);
   const liveCountTh = () =>
@@ -849,10 +853,15 @@ let garminConnId = "";
 
   // 3. L'athlète OUVRE le lien SANS session : la page montre le pseudo
   //    ATH-XXX (jamais le nom réel).
-  const page = await fetch(base + "/garmin-link/" + inv.code);
+  // Langue auto = l'en-tête Accept-Language (règle identique à l'UI coach :
+  // préfixe fr → français, sinon anglais) + option de langue sur la page.
+  const page = await fetch(base + "/garmin-link/" + inv.code, { headers: { "accept-language": "fr-CA,fr;q=0.9,en;q=0.8" } });
   const html = await page.text();
-  ok(page.status === 200 && /Lapin/.test(html) && /E-mail Garmin/.test(html), "lien temp. : page publique (sans session) — le pseudo, jamais le nom réel");
+  ok(page.status === 200 && /Lapin/.test(html) && /E-mail Garmin/.test(html), "lien temp. : page publique FR (sans session) — le pseudo, jamais le nom réel");
   ok(!/Quatrième Personne/.test(html), "lien temp. : le nom réel n'apparaît PAS sur la page publique");
+  const pageEn = await fetch(base + "/garmin-link/" + inv.code, { headers: { "accept-language": "en-US,en;q=0.9" } });
+  const htmlEn = await pageEn.text();
+  ok(/Garmin e-mail/.test(htmlEn) && /Connect my Garmin account/.test(htmlEn), "lien temp. : page publique EN (langue auto = le navigateur)");
 
   // 4. L'athlète saisit SON e-mail + mdp (brouillon : mock/mock).
   const connect = await api.post("/garmin-link/" + inv.code, { username: "mock", password: "mock" });
@@ -882,7 +891,7 @@ let garminConnId = "";
   // 7. USAGE UNIQUE : une 2ᵉ POST sur le lien consommé → 404.
   const replay = await api.post("/garmin-link/" + inv.code, { username: "mock", password: "mock" });
   ok(replay.status === 404, "lien temp. : usage unique — 2ᵉ POST refusée (consommé)");
-  const page2 = await fetch(base + "/garmin-link/" + inv.code);
+  const page2 = await fetch(base + "/garmin-link/" + inv.code, { headers: { "accept-language": "fr" } });
   ok(/déjà été utilisé/.test(await page2.text()), "lien temp. : page « consommé » après usage");
 
   // 8. ÉCHECS de credentials : 3 échecs = lien VERROUILLÉ (nouveau lien).
@@ -894,7 +903,7 @@ let garminConnId = "";
   ok(bad1.status === 401 && bad2.status === 401 && bad3.status === 401, "lien temp. : credentials invalides → 401 (3×)");
   const bad4 = await api.post("/garmin-link/" + inv2.code, { username: "x@y.z", password: "pw123" });
   ok(bad4.status === 423, "lien temp. : 3 échecs = lien VERROUILLÉ (423)");
-  const pageLock = await fetch(base + "/garmin-link/" + inv2.code);
+  const pageLock = await fetch(base + "/garmin-link/" + inv2.code, { headers: { "accept-language": "fr" } });
   ok(/verrouillé/.test(await pageLock.text()), "lien temp. : page « verrouillé » après 3 échecs");
 
   // 9. XOR à la génération : une fiche avec lien Garmin → pas de 2ᵉ lien.
@@ -907,6 +916,94 @@ let garminConnId = "";
   const delAth4 = await api.del(`/api/v1/athletes/${ath4.id}`, coachACookie);
   const delAth5 = await api.del(`/api/v1/athletes/${ath5.id}`, coachACookie);
   ok(delAth4.status === 200 && delAth5.status === 200, "lien temp. : fiches supprimées (nettoyage)");
+}
+
+// 4l. GARMIN SSO — RÉVOCATION (auto-service) : l'athlète ouvre
+//     /garmin-revoke/<code> (sans session) et révoque l'accès à SON compte
+//     Garmin. Effet : la connexion PERSISTE (le compte reste visible ROUGE
+//     « Révoqué » dans l'UI) mais la refresh_token est JETÉE au repos
+//     (re-chiffrage vide) → plus aucune donnée ne transite (Loi 25). Le
+//     « Supprimer » reste le purge total.
+{
+  // 1. Fiche + connexion SSO (brouillon) + liaison (chemin opaque standard).
+  const athR = (await api.post("/api/v1/athletes", { real_name: "Sixième Personne", alias: "Roussette" }, coachACookie)).body as { id: string; opaqueCode: string };
+  const ssoConnR = (await api.post("/api/v1/connections", {
+    source: "garmin",
+    label: "Garmin SSO Révo E2E",
+    credentials: { username: "mock@garmin.com", password: "pw-ss0", base_url: "mock://garmin" },
+  }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number } };
+  ok(ssoConnR.check?.ok === true, "révocation : connexion SSO créée (brouillon)");
+  const ssoAccR = (await api.get(`/api/v1/connections/${ssoConnR.id}/accounts`, coachACookie)).body as { id: string }[];
+  await api.post(`/api/v1/athletes/${athR.id}/links`, { source: "garmin", platform_account_id: ssoAccR[0]!.id }, coachACookie);
+
+  // 2. Coach génère le lien de révocation (1 par connexion vivante).
+  const rev = (await api.post(`/api/v1/athletes/${athR.id}/garmin-revoke`, {}, coachACookie)).body as { code: string; url: string };
+  ok(typeof rev.code === "string" && rev.code.length > 10, "révocation : code généré");
+  ok(rev.url.startsWith("/garmin-revoke/") && rev.url.includes(rev.code), "révocation : chemin /garmin-revoke/<code> renvoyé");
+
+  // 3. L'athlète OUVRE le lien SANS session : la page montre le pseudo
+  //    (jamais le nom réel) + le bouton de révocation.
+  // Langue auto = Accept-Language (règle identique à l'UI coach) + option
+  // de langue sur la page (sélecteur persisté `halex-ui-lang`).
+  const revPage = await fetch(base + rev.url, { headers: { "accept-language": "fr" } });
+  const revHtml = await revPage.text();
+  ok(revPage.status === 200 && /Roussette/.test(revHtml) && /Révoquer l'accès/.test(revHtml), "révocation : page publique FR (sans session) — le pseudo + bouton");
+  ok(!/Sixième Personne/.test(revHtml), "révocation : le nom réel n'apparaît PAS sur la page");
+  const revPageEn = await fetch(base + rev.url, { headers: { "accept-language": "en-US,en;q=0.9" } });
+  ok(/Revoke access to my Garmin account/.test(await revPageEn.text()), "révocation : page publique EN (langue auto = le navigateur)");
+
+  // 4. RÉVOCATION : la connexion PERSISTE (pas de suppression) mais la
+  //    refresh_token est JETÉE au repos (re-chiffrage vide).
+  const revPost = await api.post("/garmin-revoke/" + rev.code, {});
+  ok(revPost.status === 200 && revPost.body.ok === true, "révocation : POST aboutie");
+  const connRowR = ctx.db.raw
+    .prepare(
+      `SELECT pc.revoked_at, pc.credentials_ciphertext
+       FROM platform_connections pc WHERE pc.id = ?`,
+    )
+    .get(ssoConnR.id) as { revoked_at: number | null; credentials_ciphertext: string } | undefined;
+  ok(connRowR !== undefined && connRowR.revoked_at !== null, "révocation : connexion MARQUÉE revoked_at (PERSISTE, pas de suppression)");
+  const decR = decryptCredentials(connRowR!.credentials_ciphertext, "a".repeat(64));
+  ok(Object.keys(decR).length === 0, "révocation : refresh_token JETÉE au repos (re-chiffrage vide)");
+
+  // 5. L'UI voit le compte ROUGE : le JSON linked_accounts porte `revoked: 1`.
+  const athRRows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const athRAfter = athRRows.find((a) => a.opaque_code === athR.opaqueCode);
+  const linkedR = (JSON.parse(athRAfter!.linked_accounts) as { source: string; revoked: number }[]).filter((a) => a.source === "garmin");
+  ok(linkedR.length === 1 && linkedR[0]!.revoked === 1, "révocation : le compte Garmin est ROUGE dans l'UI (linked_accounts.revoke = 1)");
+
+  // 6. Plus aucune donnée ne transite : les lectures MCP reviennent VIDE.
+  const clientR = new Client({ name: "e2e-revoke", version: "0" });
+  await clientR.connect(mcpTransport(base, keyA));
+  const r30 = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const rToday = new Date().toISOString().slice(0, 10);
+  const wR = (await clientR.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: athR.opaqueCode, source: "garmin", startDate: r30, endDate: rToday },
+  })) as { content: { text: string }[] };
+  const wJsonR = JSON.parse(wR.content[0]!.text) as { workouts: unknown[] };
+  ok(Array.isArray(wJsonR.workouts) && wJsonR.workouts.length === 0, "révocation : les lectures LIVE reviennent VIDE (plus rien ne transite)");
+  await clientR.close();
+
+  // 7. Le sync SAUTE la connexion révoquée (pas d'erreur, pas d'appel).
+  const syncR = (await api.post(`/api/v1/connections/${ssoConnR.id}/sync`, {}, coachACookie)).body as { ok: boolean; revoked: boolean };
+  ok(syncR.ok === true && syncR.revoked === true, "révocation : le sync saute la connexion (revoked: true)");
+
+  // 8. Idempotence : la page « déjà révoqué » + 2ᵉ POST = succès.
+  const revPage2 = await fetch(base + rev.url, { headers: { "accept-language": "fr" } });
+  ok(/déjà été révoqué/.test(await revPage2.text()), "révocation : page « déjà révoqué »");
+  const revPost2 = await api.post("/garmin-revoke/" + rev.code, {});
+  ok(revPost2.status === 200 && revPost2.body.ok === true, "révocation : idempotence (2ᵉ POST = succès)");
+
+  // 9. Plus de lien à générer une fois révoquée (409).
+  const revDup = await api.post(`/api/v1/athletes/${athR.id}/garmin-revoke`, {}, coachACookie);
+  ok(revDup.status === 409, "révocation : pas de lien à générer si déjà révoquée (409)");
+
+  // 10. Nettoyage : le « Supprimer » (purge total) + la fiche.
+  const delConnR = await api.del(`/api/v1/connections/${ssoConnR.id}`, coachACookie);
+  ok(delConnR.status === 200, "révocation : « Supprimer » (purge total)");
+  const delAthR = await api.del(`/api/v1/athletes/${athR.id}`, coachACookie);
+  ok(delAthR.status === 200, "révocation : fiche supprimée (nettoyage)");
 }
 
 // ============================================================================

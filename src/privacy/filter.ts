@@ -98,12 +98,17 @@ export class PrivacyFilter {
     externalName: string;
     connectionId: string;
   }[] {
+    // Les connexions RÉVOQUÉES (auto-service) ne sont PAS lues : la
+    // `refresh_token` est jetée au repos → aucune donnée ne transite. Le
+    // compte reste lié (visible ROUGE dans l'UI) mais la lecture ne le tente
+    // pas (pas d'appel réseau, pas d'erreur).
     const rows = this.db.raw
       .prepare(
         `SELECT a.external_id, a.external_name, a.connection_id
          FROM athlete_links l
          JOIN platform_accounts a ON a.id = l.platform_account_id
-         WHERE l.athlete_id = ? AND l.source = ?`,
+         JOIN platform_connections pc ON pc.id = a.connection_id
+         WHERE l.athlete_id = ? AND l.source = ? AND pc.revoked_at IS NULL`,
       )
       .all(athleteId, source) as { external_id: string; external_name: string; connection_id: string }[];
     return rows.map((r) => ({ externalId: r.external_id, externalName: r.external_name, connectionId: r.connection_id }));

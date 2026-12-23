@@ -30,9 +30,11 @@
  *     `connector.ts`).
  *
  * **Session EN MÉMOIRE** : les tokens ne sont JAMAIS persistés à disque
- * (secret changeant, révocable) — au redémarrage ou sur 401, on re-login
- * (les credentials `username`/`password` sont déjà chiffrés au repos par le
- * vault).
+ * (secret changeant, révocable) — le login a lieu à la CRÉATION (vérification
+ * d'office) ; ensuite l'e-mail + le mot de passe sont **JETÉS** et seule la
+ * `refresh_token` DI persiste (chiffrée, re-chiffrée à la rotation) : la
+ * session tient du rafraîchissement silencieux du DI — pas de re-login,
+ * survit aux redémarrages (identique au mode lien temporaire).
  *
  * ⚠️ Non-officiel, FRAGILE : Cloudflare (challenge 200/HTML), 2FA,
  * rate-limit (429/427), endpoints non documentés, aucun SLA. Les échecs
@@ -353,8 +355,8 @@ async function exchangeTicket(ticket: string, ep: SsoEndpoints): Promise<SsoToke
  * RAFRAÎCHISSEMENT SILENCIEUX du DI (`grant_type=refresh_token`) — le chemin
  * de la référence : le `refresh_token` obtenu à l'échange est rejoué sur le
  * MÊME endpoint DI (mêmes headers + Basic) **sans login, sans username, sans
- * mot de passe**. C'est ce qui rend tenable le mode « sans mot de passe » :
- * après le 1er login (le lien temporaire), plus aucune credential de compte
+ * mot de passe**. C'est ce qui rend tenable le mode « sans mot de passe » ET
+ * le mode SSO e-mail+mdp APRÈS le 1er login : plus aucune credential de compte
  * n'est nécessaire — expiration du `access_token`, 401, redémarrage HALex.
  *
  * ROTATION : le serveur peut renvoyer un NOUVEAU `refresh_token` (l'ancien est
@@ -369,13 +371,13 @@ export async function refreshDiToken(ep: SsoEndpoints, clientId: string, refresh
   });
   if (!data) {
     throw new Error(
-      "Garmin : rafraîchissement silencieux refusé — la session a expiré ou a été révoquée ; le lien temporaire doit être régénéré.",
+      "Garmin : rafraîchissement silencieux refusé — la session a expiré ou a été révoquée ; re-créez la connexion (e-mail + mot de passe OU lien temporaire).",
     );
   }
   const accessToken = data.access_token;
   if (typeof accessToken !== "string" || !accessToken) {
     throw new Error(
-      "Garmin : rafraîchissement silencieux sans access_token — session expirée/révoquée ; régénérez le lien temporaire.",
+      "Garmin : rafraîchissement silencieux sans access_token — session expirée/révoquée ; re-créez la connexion (e-mail + mot de passe OU lien temporaire).",
     );
   }
   const rotated = typeof data.refresh_token === "string" && data.refresh_token ? data.refresh_token : refreshToken;
@@ -400,14 +402,26 @@ export async function openSsoSession(email: string, password: string, ep: SsoEnd
 }
 
 /**
- * Session SSO en MÉMOIRE : les tokens ne sont JAMAIS persistés à disque.
- * `getToken()` renvoie un `access_token` valide (re-login si expiré).
- * Un seul login par compte par processus ; après un 401 métier,
- * `invalidate()` puis re-login.
+ * Session SSO en MÉMOIRE : les tokens ne sont JAMAIS persistés à disque — la
+ * ligne de connexion ne tient QUE la `refresh_token` DI (chiffrée), jetés
+ * l'e-mail + le mot de passe après le 1er login abouti (l'app persiste
+ * `currentTokens()` puis re-chiffre la ligne — identique au mode lien
+ * temporaire). `getToken()` renvoie un `access_token` valide (re-login si
+ * expiré) ; un seul login par compte par processus ; après un 401 métier,
+ * `invalidate()` puis re-login (le chemin de re-vérification d'une connexion
+ * qui porte encore `username`/`password`).
  */
 export class GarminSsoSession {
   private tokens: SsoTokens | undefined;
   private mfaRequired: { mfaMethod?: string } | undefined;
+
+  /**
+   * Tokens courants (après un login abouti) — lecture seule : l'app en
+   * persiste la `refresh_token` puis jette l'e-mail + le mot de passe.
+   */
+  currentTokens(): SsoTokens | undefined {
+    return this.tokens;
+  }
 
   constructor(
     private readonly email: string,
