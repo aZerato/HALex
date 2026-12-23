@@ -913,6 +913,90 @@ let garminConnId = "";
   ok(delAth4.status === 200 && delAth5.status === 200, "lien temp. : fiches supprimées (nettoyage)");
 }
 
+// 4l. GARMIN SSO — RÉVOCATION (auto-service) : l'athlète ouvre
+//     /garmin-revoke/<code> (sans session) et révoque l'accès à SON compte
+//     Garmin. Effet : la connexion PERSISTE (le compte reste visible ROUGE
+//     « Révoqué » dans l'UI) mais la refresh_token est JETÉE au repos
+//     (re-chiffrage vide) → plus aucune donnée ne transite (Loi 25). Le
+//     « Supprimer » reste le purge total.
+{
+  // 1. Fiche + connexion SSO (brouillon) + liaison (chemin opaque standard).
+  const athR = (await api.post("/api/v1/athletes", { real_name: "Sixième Personne", alias: "Roussette" }, coachACookie)).body as { id: string; opaqueCode: string };
+  const ssoConnR = (await api.post("/api/v1/connections", {
+    source: "garmin",
+    label: "Garmin SSO Révo E2E",
+    credentials: { username: "mock@garmin.com", password: "pw-ss0", base_url: "mock://garmin" },
+  }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number } };
+  ok(ssoConnR.check?.ok === true, "révocation : connexion SSO créée (brouillon)");
+  const ssoAccR = (await api.get(`/api/v1/connections/${ssoConnR.id}/accounts`, coachACookie)).body as { id: string }[];
+  await api.post(`/api/v1/athletes/${athR.id}/links`, { source: "garmin", platform_account_id: ssoAccR[0]!.id }, coachACookie);
+
+  // 2. Coach génère le lien de révocation (1 par connexion vivante).
+  const rev = (await api.post(`/api/v1/athletes/${athR.id}/garmin-revoke`, {}, coachACookie)).body as { code: string; url: string };
+  ok(typeof rev.code === "string" && rev.code.length > 10, "révocation : code généré");
+  ok(rev.url.startsWith("/garmin-revoke/") && rev.url.includes(rev.code), "révocation : chemin /garmin-revoke/<code> renvoyé");
+
+  // 3. L'athlète OUVRE le lien SANS session : la page montre le pseudo
+  //    (jamais le nom réel) + le bouton de révocation.
+  const revPage = await fetch(base + rev.url);
+  const revHtml = await revPage.text();
+  ok(revPage.status === 200 && /Roussette/.test(revHtml) && /Révoquer l'accès/.test(revHtml), "révocation : page publique (sans session) — le pseudo + bouton");
+  ok(!/Sixième Personne/.test(revHtml), "révocation : le nom réel n'apparaît PAS sur la page");
+
+  // 4. RÉVOCATION : la connexion PERSISTE (pas de suppression) mais la
+  //    refresh_token est JETÉE au repos (re-chiffrage vide).
+  const revPost = await api.post("/garmin-revoke/" + rev.code, {});
+  ok(revPost.status === 200 && revPost.body.ok === true, "révocation : POST aboutie");
+  const connRowR = ctx.db.raw
+    .prepare(
+      `SELECT pc.revoked_at, pc.credentials_ciphertext
+       FROM platform_connections pc WHERE pc.id = ?`,
+    )
+    .get(ssoConnR.id) as { revoked_at: number | null; credentials_ciphertext: string } | undefined;
+  ok(connRowR !== undefined && connRowR.revoked_at !== null, "révocation : connexion MARQUÉE revoked_at (PERSISTE, pas de suppression)");
+  const decR = decryptCredentials(connRowR!.credentials_ciphertext, "a".repeat(64));
+  ok(Object.keys(decR).length === 0, "révocation : refresh_token JETÉE au repos (re-chiffrage vide)");
+
+  // 5. L'UI voit le compte ROUGE : le JSON linked_accounts porte `revoked: 1`.
+  const athRRows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];
+  const athRAfter = athRRows.find((a) => a.opaque_code === athR.opaqueCode);
+  const linkedR = (JSON.parse(athRAfter!.linked_accounts) as { source: string; revoked: number }[]).filter((a) => a.source === "garmin");
+  ok(linkedR.length === 1 && linkedR[0]!.revoked === 1, "révocation : le compte Garmin est ROUGE dans l'UI (linked_accounts.revoke = 1)");
+
+  // 6. Plus aucune donnée ne transite : les lectures MCP reviennent VIDE.
+  const clientR = new Client({ name: "e2e-revoke", version: "0" });
+  await clientR.connect(mcpTransport(base, keyA));
+  const r30 = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const rToday = new Date().toISOString().slice(0, 10);
+  const wR = (await clientR.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: athR.opaqueCode, source: "garmin", startDate: r30, endDate: rToday },
+  })) as { content: { text: string }[] };
+  const wJsonR = JSON.parse(wR.content[0]!.text) as { workouts: unknown[] };
+  ok(Array.isArray(wJsonR.workouts) && wJsonR.workouts.length === 0, "révocation : les lectures LIVE reviennent VIDE (plus rien ne transite)");
+  await clientR.close();
+
+  // 7. Le sync SAUTE la connexion révoquée (pas d'erreur, pas d'appel).
+  const syncR = (await api.post(`/api/v1/connections/${ssoConnR.id}/sync`, {}, coachACookie)).body as { ok: boolean; revoked: boolean };
+  ok(syncR.ok === true && syncR.revoked === true, "révocation : le sync saute la connexion (revoked: true)");
+
+  // 8. Idempotence : la page « déjà révoqué » + 2ᵉ POST = succès.
+  const revPage2 = await fetch(base + rev.url);
+  ok(/déjà été révoqué/.test(await revPage2.text()), "révocation : page « déjà révoqué »");
+  const revPost2 = await api.post("/garmin-revoke/" + rev.code, {});
+  ok(revPost2.status === 200 && revPost2.body.ok === true, "révocation : idempotence (2ᵉ POST = succès)");
+
+  // 9. Plus de lien à générer une fois révoquée (409).
+  const revDup = await api.post(`/api/v1/athletes/${athR.id}/garmin-revoke`, {}, coachACookie);
+  ok(revDup.status === 409, "révocation : pas de lien à générer si déjà révoquée (409)");
+
+  // 10. Nettoyage : le « Supprimer » (purge total) + la fiche.
+  const delConnR = await api.del(`/api/v1/connections/${ssoConnR.id}`, coachACookie);
+  ok(delConnR.status === 200, "révocation : « Supprimer » (purge total)");
+  const delAthR = await api.del(`/api/v1/athletes/${athR.id}`, coachACookie);
+  ok(delAthR.status === 200, "révocation : fiche supprimée (nettoyage)");
+}
+
 // ============================================================================
 // 5. ISOLATION MULTI-COACH : coach B, sa propre clé, son propre référentiel.
 // ============================================================================

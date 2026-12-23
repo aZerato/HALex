@@ -11,11 +11,12 @@ import { bootstrapIfFresh } from "./db/migrate.js";
 import { CoachService } from "./coaches.js";
 import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
-import { SyncOrchestrator, loadConnectionCredentials, resolveLiveCredentials, seedLiveTokens } from "./sync/orchestrator.js";
+import { SyncOrchestrator, clearLiveTokens, loadConnectionCredentials, persistGarminRefreshOnly, resolveLiveCredentials, seedLiveTokens } from "./sync/orchestrator.js";
 import { Planner } from "./planner.js";
 import { PassthroughGateway } from "./passthrough.js";
 import { HistoryReader } from "./history.js";
 import { registry } from "./connectors/registry.js";
+import { ssoSessionTokens } from "./connectors/garmin/connector.js";
 import type { SourceId } from "./connectors/contract.js";
 import { encryptCredentials } from "./crypto/vault.js";
 import { DEFAULT_SSO_ENDPOINTS, openSsoSession, type SsoTokens } from "./connectors/garmin/sso.js";
@@ -181,7 +182,7 @@ async function buildApp(ctx: AppContext) {
    */
   function garminLinkPage(alias: string | null, status: "active" | "invalid" | "expired" | "consumed" | "locked"): string {
     const messages: Record<typeof status, string> = {
-      active: "Saisissez votre e-mail et votre mot de passe Garmin ci-dessous. Après la connexion, HALex ne conserve que le jeton de session (chiffré) — ni mot de passe ni e-mail.",
+      active: "Saisissez votre e-mail et votre mot de passe Garmin ci-dessous. Après la connexion, HALex ne conserve que le jeton de session (chiffré) — ni mot de passe ni e-mail. Vous pourrez révoquer l'accès à votre compte Garmin à tout moment.",
       invalid: "Ce lien est invalide.",
       expired: "Ce lien a expiré.",
       consumed: "Ce lien a déjà été utilisé.",
@@ -201,7 +202,11 @@ async function buildApp(ctx: AppContext) {
         <button id="go" type="submit">Connecter mon compte Garmin</button>
         <p id="err" hidden></p>
       </form>
-      <p id="ok" class="ok" hidden></p>`
+      <p id="ok" class="ok" hidden></p>
+      <div id="revoke" hidden>
+        <p style="margin-top:1.2rem;color:#7d7a6e;font-size:0.8rem;">Lien de révocation (auto-service) — gardez-le pour révoquer l'accès à votre compte Garmin à tout moment, sans repasser par votre coach :</p>
+        <code id="revokeurl" style="display:block;margin-top:0.4rem;word-break:break-all;color:#57b98a;font-size:0.8rem;"></code>
+      </div>`
         : `<p>${messages[status]} Demandez à votre coach un nouveau lien.</p>`;
     return `<!doctype html>
 <html lang="fr">
@@ -258,6 +263,11 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
       document.getElementById("f").hidden = true;
       ok.hidden = false;
       ok.textContent = b.message || "Connecté — vous pouvez fermer cette page.";
+      if (b.revokeUrl) {
+        const rv = document.getElementById("revoke");
+        rv.hidden = false;
+        document.getElementById("revokeurl").textContent = location.origin + b.revokeUrl;
+      }
     } else {
       err.hidden = false;
       err.textContent = b.error || "Échec de la connexion.";
@@ -275,6 +285,151 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
 </body>
 </html>`;
   }
+
+  /**
+   * Page publique de RÉVOCATION Garmin SSO (auto-service, sans session) :
+   * l'athlète ouvre `/garmin-revoke/<code>` et révoque l'accès à SON compte
+   * Garmin. Ne montre QUE le pseudo `ATH-XXX` (jamais le nom réel).
+   * États : `alias === null` = lien invalide ; `alreadyRevoked` = déjà révoqué
+   * (le compte est ROUGE dans l'UI du coach) ; sinon = bouton de révocation.
+   */
+  function garminRevokePage(alias: string | null, alreadyRevoked: boolean): string {
+    const body = alias
+      ? alreadyRevoked
+        ? `
+      <p>Cette page porte sur votre compte Garmin (rattaché à la fiche <strong>${alias}</strong>).</p>
+      <p><strong>L'accès a déjà été révoqué.</strong> La <strong>refresh_token</strong> est éliminée de HALex et plus aucune donnée ne transite. <strong>Pour la tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.</p>`
+        : `
+      <p>Cette page révoque l'accès HALex à votre compte Garmin (rattaché à la fiche <strong>${alias}</strong>).</p>
+      <p>Après révocation : la <strong>refresh_token</strong> est éliminée de HALex et plus aucune donnée ne transite. <strong>Pour la tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.</p>
+      <button id="go" type="button">Révoquer l'accès à mon compte Garmin</button>
+      <p id="err" hidden></p>
+      <p id="ok" class="ok" hidden></p>`
+      : `<p>Ce lien de révocation est invalide. Si vous venez de révoquer, l'accès est déjà coupé.</p>`;
+    return `<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Révocation Garmin — HALex</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #0b0f14; color: #e9e4d6;
+         font-family: "IBM Plex Sans", system-ui, sans-serif; }
+  main { max-width: 30rem; margin: 10vh auto 0; padding: 0 1.5rem; }
+  h1 { font-family: "Archivo", sans-serif; font-size: 1.4rem; font-weight: 800; letter-spacing: -0.02em; }
+  .sub { color: #b9b4a5; font-size: 0.9rem; margin-bottom: 1.5rem; }
+  .sub strong { color: #ff5a2b; font-family: "IBM Plex Mono", monospace; font-weight: 500; }
+  button { width: 100%; margin-top: 1.2rem; padding: 0.7rem; background: #ff5a2b; color: #0b0f14;
+           border: none; border-radius: 0.25rem; font-weight: 700; font-size: 0.95rem; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: wait; }
+  #err { color: #ff5a2b; font-size: 0.85rem; margin-top: 0.8rem; }
+  #ok { color: #57b98a; font-size: 0.95rem; margin-top: 0.8rem; }
+  p { line-height: 1.5; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Révocation Garmin — HALex</h1>
+    ${body}
+  </main>
+  ${
+    alias && !alreadyRevoked
+      ? `<script>
+document.getElementById("go").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  const err = document.getElementById("err");
+  const ok = document.getElementById("ok");
+  btn.disabled = true; btn.textContent = "Révocation en cours…";
+  try {
+    const r = await fetch(location.pathname, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const b = await r.json().catch(() => ({}));
+    if (r.ok) {
+      ok.hidden = false;
+      ok.textContent = b.message || "L'accès a été révoqué.";
+    } else {
+      err.hidden = false;
+      err.textContent = b.error || "La révocation a échoué.";
+      btn.disabled = false; btn.textContent = "Réessayer";
+    }
+  } catch {
+    err.hidden = false;
+    err.textContent = "Réseau indisponible — réessayez.";
+    btn.disabled = false; btn.textContent = "Réessayer";
+  }
+});
+</script>`
+      : ""
+  }
+</body>
+</html>`;
+  }
+
+  app.get("/garmin-revoke/:code", async (req, reply) => {
+    const { code } = req.params as { code: string };
+    const row = db.raw
+      .prepare("SELECT connection_id FROM garmin_revokes WHERE code_hash = ?")
+      .get(sha256(code)) as { connection_id: string } | undefined;
+    let alias: string | null = null;
+    let alreadyRevoked = false;
+    if (row) {
+      const conn = db.raw
+        .prepare("SELECT id, revoked_at FROM platform_connections WHERE id = ?")
+        .get(row.connection_id) as { id: string; revoked_at: number | null } | undefined;
+      if (conn) {
+        alreadyRevoked = conn.revoked_at !== null;
+        const a = db.raw
+          .prepare(
+            `SELECT a.alias
+             FROM athlete_links l
+             JOIN platform_accounts pa ON pa.id = l.platform_account_id
+             JOIN athletes a ON a.id = l.athlete_id
+             WHERE l.source = 'garmin' AND pa.connection_id = ?`,
+          )
+          .get(row.connection_id) as { alias: string } | undefined;
+        alias = a ? a.alias : null;
+      }
+    }
+    reply.header("content-type", "text/html; charset=utf-8");
+    return garminRevokePage(alias, alreadyRevoked);
+  });
+
+  app.post("/garmin-revoke/:code", async (req, reply) => {
+    const { code } = req.params as { code: string };
+    const row = db.raw
+      .prepare("SELECT connection_id FROM garmin_revokes WHERE code_hash = ?")
+      .get(sha256(code)) as { connection_id: string } | undefined;
+    if (!row) {
+      return reply
+        .code(404)
+        .send({ error: "Ce lien de révocation est invalide (peut-être déjà utilisé)." });
+    }
+    const conn = db.raw
+      .prepare("SELECT id, revoked_at FROM platform_connections WHERE id = ?")
+      .get(row.connection_id) as { id: string; revoked_at: number | null } | undefined;
+    if (!conn) {
+      // Purgée (« Supprimer ») : l'accès est déjà coupé — idempotence.
+      return { ok: true, message: "L'accès a déjà été révoqué." };
+    }
+    if (conn.revoked_at !== null) {
+      // Idempotence : déjà révoqué.
+      return { ok: true, message: "L'accès a déjà été révoqué." };
+    }
+    // RÉVOCATION : la connexion PERSISTE (le compte reste visible ROUGE
+    // « Révoqué » dans l'UI) mais la `refresh_token` est JETÉE au repos
+    // (re-chiffrage vide) + le cache « live » est purgé → plus aucune donnée
+    // ne transite (Loi 25). Le « Supprimer » reste le purge total.
+    db.raw
+      .prepare("UPDATE platform_connections SET revoked_at = ?, credentials_ciphertext = ? WHERE id = ?")
+      .run(Date.now(), encryptCredentials({}, config.masterKey), row.connection_id);
+    clearLiveTokens(row.connection_id);
+    return {
+      ok: true,
+      message:
+        "L'accès à votre compte Garmin a été révoqué. La refresh_token est éliminée de HALex et plus aucune donnée ne transite.",
+    };
+  });
 
   app.get("/garmin-link/:code", async (req, reply) => {
     const { code } = req.params as { code: string };
@@ -392,7 +547,16 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
       .prepare("INSERT INTO athlete_links (id, athlete_id, source, platform_account_id, linked_at) VALUES (?, ?, 'garmin', ?, ?)")
       .run(randomUUID(), invite.athlete_id, acc.id, now);
     db.raw.prepare("UPDATE platform_accounts SET last_check_at = ?, last_check_ok = 1 WHERE id = ?").run(now, acc.id);
-    return { ok: true, message: `Compte Garmin connecté à la fiche ${athleteRow.alias}.` };
+    // Lien de RÉVOCATION (auto-service) : généré D'OFFICE à la connexion —
+    // l'athlète le garde (ou le coach le relaie) pour révoquer l'accès à SON
+    // compte Garmin sans repasser par le coach (même effet qu'un « Supprimer »
+    // côté données : refresh_token jetée au repos, plus rien ne transite).
+    const revokeCode = createRevokeLinkForConnection(connId);
+    return {
+      ok: true,
+      message: `Compte Garmin connecté à la fiche ${athleteRow.alias}.`,
+      revokeUrl: `/garmin-revoke/${revokeCode}`,
+    };
   });
 
   // Garde d'auth TOUJOURS active : il y a toujours au moins un admin.
@@ -592,6 +756,34 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
     } catch (e) {
       check = { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
+    // GARMIN SSO (e-mail + mot de passe) : la vérification d'office a abouti
+    // (le login a eu lieu) → JETER l'e-mail + le mot de passe et ne persister
+    // QUE la `refresh_token` DI (chiffrée) — IDENTIQUE au mode lien
+    // temporaire : plus aucun secret de niveau compte n'est tenu au repos,
+    // la session tient du rafraîchissement silencieux du DI (pas de
+    // re-login). `refresh_token` est la SEULE forme supportée AU REPOS (pas
+    // de retro-compat) : pas de `refresh_token` émise (anomalie DI) → la
+    // connexion est SUPPRIMÉE (comme un échec de vérification) — jamais de
+    // ligne `username`+`password` au repos.
+    if (
+      check.ok === true &&
+      body.source === "garmin" &&
+      !body.credentials.api_key &&
+      !!body.credentials.username &&
+      !!body.credentials.password
+    ) {
+      const email = body.credentials.username!;
+      const tokens: SsoTokens | undefined =
+        config.mock?.garmin === true
+          ? { accessToken: "mock-access-token", refreshToken: "mock-refresh-token", expiresAt: Date.now() + 7_200_000, clientId: "GARMIN_CONNECT_MOBILE_IOS_DI" }
+          : ssoSessionTokens(email);
+      if (tokens?.refreshToken) {
+        persistGarminRefreshOnly(db, config.masterKey, id, tokens, body.credentials.base_url ?? "");
+      } else {
+        db.raw.prepare("DELETE FROM platform_connections WHERE id = ?").run(id);
+        check = { ok: false, error: "Garmin : l'échange DI n'a pas émis de refresh_token — connexion refusée." };
+      }
+    }
     return { id, source: body.source, label: body.label, check };
   });
 
@@ -599,9 +791,15 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
     const me = authed(req)!;
     const { id } = req.params as { id: string };
     const conn = db.raw
-      .prepare("SELECT coach_id FROM platform_connections WHERE id = ?")
-      .get(id) as { coach_id: string } | undefined;
+      .prepare("SELECT coach_id, source, revoked_at FROM platform_connections WHERE id = ?")
+      .get(id) as { coach_id: string; source: string; revoked_at: number | null } | undefined;
     if (!conn || conn.coach_id !== me.coachId) throw new Error("Connexion introuvable.");
+    // Connexion RÉVOQUÉE (auto-service) : la `refresh_token` est jetée au
+    // repos → plus aucune donnée ne transite. Le « Vérifier maintenant » la
+    // saute (pas d'échec, pas d'appel réseau).
+    if (conn.revoked_at !== null) {
+      return { ok: true, source: conn.source, revoked: true, accounts: 0, syncedAt: conn.revoked_at };
+    }
     try {
       const creds = await resolveLiveCredentials(db, config.masterKey, id);
       const result = await sync.syncConnection(id, creds);
@@ -672,8 +870,11 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
                                                         'id', pa.id, 'link_id', l.id,
                                                         'connection_id', pa.connection_id,
                                                         'last_check_at', pa.last_check_at,
-                                                        'last_check_ok', pa.last_check_ok))
-                          FROM athlete_links l JOIN platform_accounts pa ON pa.id = l.platform_account_id
+                                                        'last_check_ok', pa.last_check_ok,
+                                                        'revoked', (pc.revoked_at IS NOT NULL)))
+                          FROM athlete_links l
+                          JOIN platform_accounts pa ON pa.id = l.platform_account_id
+                          JOIN platform_connections pc ON pc.id = pa.connection_id
                           WHERE l.athlete_id = a.id), '[]') AS linked_accounts
          FROM athletes a WHERE a.coach_id = ? ORDER BY a.opaque_code`,
       )
@@ -880,6 +1081,59 @@ document.getElementById("f").addEventListener("submit", async (ev) => {
     // ce qui donne `…/halex/garmin-link/<code>` (Caddy) ou `…/garmin-link/<code>`
     // (LAN direct à la racine) — comme les appels API relatifs (cf. api.ts).
     return { code, url: `/garmin-link/${code}`, expiresAt: now + ttlMs };
+  });
+
+  // Garmin SSO — lien de RÉVOCATION (auto-service) : 1 code par connexion
+  // VIVANTE. Le PLAINTEXT est affiché UNE fois (ici), seul le SHA-256 est
+  // stocké. Régénérer remplace l'ancien code (l'ancien est mort).
+  function createRevokeLinkForConnection(connId: string): string {
+    db.raw.prepare("DELETE FROM garmin_revokes WHERE connection_id = ?").run(connId);
+    const code = randomBytes(24).toString("base64url");
+    db.raw
+      .prepare(
+        "INSERT INTO garmin_revokes (id, connection_id, code_hash, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(randomUUID(), connId, sha256(code), Date.now());
+    return code;
+  }
+
+  // Garmin SSO — générer (côté coach) le lien de révocation de la fiche :
+  // l'athlète l'ouvre SANS session HALex et révoque l'accès à SON compte
+  // Garmin (même effet que « Supprimer »). SEUL le mode SSO (refresh_token)
+  // en porte un : la clé API se révoque par l'athlète dans SON compte Garmin.
+  app.post("/api/v1/athletes/:id/garmin-revoke", async (req, reply) => {
+    const me = authed(req)!;
+    const { id } = req.params as { id: string };
+    const owned = db.raw
+      .prepare("SELECT id FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string } | undefined;
+    if (!owned) return reply.code(404).send({ error: "Fiche introuvable." });
+    const link = db.raw
+      .prepare(
+        "SELECT pa.connection_id FROM athlete_links l JOIN platform_accounts pa ON pa.id = l.platform_account_id WHERE l.athlete_id = ? AND l.source = 'garmin'",
+      )
+      .get(id) as { connection_id: string } | undefined;
+    if (!link) {
+      return reply
+        .code(409)
+        .send({ error: "Cette fiche n'a pas de compte Garmin connecté — pas de lien de révocation." });
+    }
+    const connRow = db.raw
+      .prepare("SELECT revoked_at FROM platform_connections WHERE id = ?")
+      .get(link.connection_id) as { revoked_at: number | null } | undefined;
+    if (connRow?.revoked_at !== null) {
+      return reply
+        .code(409)
+        .send({ error: "Cette connexion Garmin est déjà révoquée — plus de lien à générer (le compte est ROUGE dans l'UI)." });
+    }
+    const creds = loadConnectionCredentials(db, config.masterKey, link.connection_id);
+    if (creds.api_key) {
+      return reply
+        .code(409)
+        .send({ error: "La connexion est en mode clé API — l'athlète révoque SA clé dans son compte Garmin (pas de lien de révocation ici)." });
+    }
+    const code = createRevokeLinkForConnection(link.connection_id);
+    return { code, url: `/garmin-revoke/${code}` };
   });
 
   // --- Gouvernance & confidentialité (SCOPÉ au coach de session) -----------

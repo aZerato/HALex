@@ -11,7 +11,7 @@ import type {
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
 import { isMockSource } from "../../config-loader.js";
 import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
-import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHeaders, type SsoEndpoints } from "./sso.js";
+import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHeaders, type SsoEndpoints, type SsoTokens } from "./sso.js";
 
 /**
  * Connecteur Garmin — **deux modes d'authentification** sur la même source :
@@ -25,17 +25,21 @@ import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHea
  * **Lecture SEULE** : pas de `planWorkout`/`passthroughCall`/`history`
  * (refus explicites).
  *
- * **MODE SSO (lecture + écriture) — NOUVEAU.** L'athlète fournit SON e-mail +
- * mot de passe Garmin (chiffrés au repos AES-256-GCM), rattachés à la fiche
- * `ATH-XXX` (1 mode par athlète : clé API OU SSO, pas les deux). Le flux
- * d'auth est le
+ * **MODE SSO (lecture + écriture).** Le coach saisit l'e-mail + le mot de
+ * passe Garmin de l'athlète à la CRÉATION (transit MÉMOIRE uniquement),
+ * rattachés à la fiche `ATH-XXX` (1 mode par athlète : clé API OU SSO, pas
+ * les deux). Le flux d'auth est le
  * **SSO mobile Garmin** (non-officiel, `src/connectors/garmin/sso.ts`) :
  * login mobile (cookies + anti-WAF) → `serviceTicketId` → échange DI
  * (`diauth.garmin.com/di-oauth2-service/oauth/token`, chaque `DI_CLIENT_ID` à
  * tour) → `access_token`/`refresh_token`.
- * La session est **en mémoire** (aucun token persisté ; re-login au
- * redémarrage ou sur 401). Les données/écritures vont sur
- * `https://connectapi.garmin.com/…` en `Authorization: Bearer <access_token>`.
+ * Après le 1er login abouti (la vérification d'office), l'e-mail + le mot de
+ * passe sont **JETÉS** : seule la `refresh_token` DI persiste (chiffrée
+ * AES-256-GCM) — **IDENTIQUE au mode lien temporaire** : la session tient du
+ * rafraîchissement silencieux du DI (pas de re-login, survit aux
+ * redémarrages), via `resolveLiveCredentials`. Les données/écritures vont
+ * sur `https://connectapi.garmin.com/…` en `Authorization: Bearer
+ * <access_token>`.
  *
  * **MODE SSO SANS MOT DE PASSE (lien temporaire) — NOUVEAU.** L'athlète saisit
  * ses credentials dans le lien temporaire (`/garmin-link/<code>`, généré par
@@ -46,11 +50,15 @@ import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHea
  * aux redémarrages. Résolu par `resolveLiveCredentials` (le SEUL point par
  * lequel les credentials atteignent le connecteur) — y compris le
  * re-chiffrement de la ligne quand le serveur ROTATIONNE le `refresh_token`.
- * Échec du refresh = fiche inerte jusqu'au prochain lien (pas de repli).
+ * Échec du refresh = fiche inerte jusqu'au re-création de la connexion
+ * (e-mail+mdp ou lien temporaire — pas de repli).
  *
  * Le **MODE est dérivé de la forme des credentials** : `api_key` présent →
- * lecture seule ; `username`+`password` (sans `api_key`) → SSO ;
- * `refresh_token` (sans `api_key`, sans `username`) → SSO sans mot de passe.
+ * lecture seule ; `username`+`password` (sans `api_key`) → SSO (e-mail+mdp —
+ * forme TRANSITOIRE de la création : après la vérification d'office aboutie,
+ * la ligne est RE-CHIFFRÉE sur `refresh_token` seul, jetés l'e-mail + le mdp) ;
+ * `refresh_token` (sans `api_key`, sans `username`) → SSO sans mot de passe
+ * (la forme persistée des DEUX modes SSO).
  *
  * **Écriture (mode SSO uniquement)** : `planWorkout` (template
  * `POST /workout-service/workout` + agenda `POST
@@ -316,9 +324,10 @@ function toRawWorkout(a: ActivityRow): RawWorkout {
  * Recherche d'activités par plage (offset `start` + `limit` ≤ 200).
  * `sortBy=startLocal` pour un tri stable. La fonction de requête est
  * injectée : le MODE CLÉ API passe `garminFetch` (JWT + Accept wildcard +
- * retry 429), le MODE SSO passe `personalRequest` (Bearer `access_token`,
- * re-login sur 401) — MÊME service `connectapi`, seul le transport d'auth
- * diffère (parité lecture, comme pour les métriques).
+ * retry 429), le MODE SSO passe `personalRequest` (Bearer `access_token` —
+ * session en mémoire à la création, ensuite refresh silencieux du DI) —
+ * MÊME service `connectapi`, seul le transport d'auth diffère (parité
+ * lecture, comme pour les métriques).
  */
 async function searchActivities(
   fetchFn: (path: string) => Promise<Response>,
@@ -381,7 +390,8 @@ async function fetchScheduledWorkouts(
  *
  * La fonction de requête (`fetchFn`) est injectée : le MODE CLÉ API passe
  * `garminFetch` (JWT + en-tête Accept wildcard + retry 429), le MODE SSO
- * passe `personalRequest` (Bearer `access_token`, re-login sur 401). Même
+ * passe `personalRequest` (Bearer `access_token` ; session en mémoire à la
+ * création, ensuite refresh silencieux du DI). Même
  * contrat de services (`connectapi`), seul le transport d'auth diffère.
  */
 async function fetchDailyMetrics(
@@ -479,9 +489,26 @@ function getSession(creds: GarminCreds): GarminSsoSession {
 }
 
 /**
- * Requête de données du MODE PERSONNEL : `Authorization: Bearer <access_token>`
- * (session SSO en mémoire). Sur un `401` métier : re-login (re-login) puis
- * une seule re-tente. Brouillon : pas de réseau (token factice).
+ * Tokens de la session SSO en mémoire d'un e-mail (après un login abouti) —
+ * l'app les persiste (seule la `refresh_token`) puis JETTE l'e-mail + le
+ * mot de passe : la connexion converge vers le mode lien temporaire (pas de
+ * re-login, la session tient du rafraîchissement silencieux du DI).
+ */
+export function ssoSessionTokens(email: string): SsoTokens | undefined {
+  return ssoSessions.get(email)?.currentTokens();
+}
+
+/**
+ * Requête de données du MODE PERSONNEL : `Authorization: Bearer <access_token>`.
+ * - credentials encore en `username`+`password` (forme TRANSITOIRE — la
+ *   création, avant le jet vers `refresh_token` ; ou une re-vérification) :
+ *   session SSO en mémoire — sur un `401` métier : re-login, une seule
+ *   re-tente ;
+ * - `refresh_token` (la forme persistée des DEUX modes SSO, après le 1er
+ *   login) : le token est résolu par `resolveLiveCredentials` (refresh
+ *   silencieux du DI — JAMAIS de login ici) ; un 401 = session expirée :
+ *   message lisible, pas de re-tente.
+ * Brouillon : pas de réseau (token factice).
  */
 async function personalRequest(
   creds: GarminCreds,
@@ -514,12 +541,14 @@ async function personalRequest(
     // impossible par conception — c'est le « lien temporaire » qui régénère).
     const token = creds.access_token;
     if (!token) {
-      throw new Error("Garmin : session expirée — le lien temporaire doit être régénéré.");
+      throw new Error(
+        "Garmin : session expirée — re-créez la connexion (e-mail + mot de passe OU lien temporaire).",
+      );
     }
     const res = await run(token);
     if (res.status === 401) {
       throw new Error(
-        "Garmin : le token SSO a été refusé (401) — session expirée ou révoquée ; régénérez le lien temporaire.",
+        "Garmin : le token SSO a été refusé (401) — session expirée ou révoquée ; re-créez la connexion (e-mail + mot de passe OU lien temporaire).",
       );
     }
     return res;
@@ -622,7 +651,7 @@ export const garminConnector: PlatformConnector = {
     },
     {
       name: "password",
-      label: "Mot de passe Garmin (mode SSO — chiffré au repos AES-256-GCM, jamais réaffiché)",
+      label: "Mot de passe Garmin (mode SSO — jeté après la vérification : seule la refresh_token persiste, chiffrée)",
       type: "password",
       required: false,
     },

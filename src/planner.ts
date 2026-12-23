@@ -77,12 +77,17 @@ export class Planner {
    * scopé, `platform_accounts` → `platform_connections` scopé).
    */
   private linkedAccounts(athleteId: string): LinkedAccount[] {
+    // Les connexions RÉVOQUÉES ne sont PAS lues (refresh_token jetée au
+    // repos → aucune donnée ne transite) : le compte reste lié (ROUGE dans
+    // l'UI) mais la lecture/écriture ne le tente pas (pas d'appel réseau,
+    // pas d'erreur).
     return this.db.raw
       .prepare(
         `SELECT l.source, l.platform_account_id, pa.connection_id, pa.external_id
          FROM athlete_links l
          JOIN platform_accounts pa ON pa.id = l.platform_account_id
-         WHERE l.athlete_id = ?`,
+         JOIN platform_connections pc ON pc.id = pa.connection_id
+         WHERE l.athlete_id = ? AND pc.revoked_at IS NULL`,
       )
       .all(athleteId) as LinkedAccount[];
   }

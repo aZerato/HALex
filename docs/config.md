@@ -36,15 +36,15 @@ Le connecteur Garmin s'authentifie par **trois modes exclusifs par athlète** (1
 
 1. L'athlète fournit son **e-mail** + son **mot de passe** Garmin (compte Garmin Connect) au coach, hors bande.
 2. Dans HALex, fiche athlète → « Garmin · SSO (e-mail + mdp) » : saisir les deux champs ; l'URL de base reste vide (valeur par défaut).
-3. Les credentials sont chiffrés au repos (AES-256-GCM, jamais réaffichés) ; la session SSO (`access_token`/`refresh_token`) est **en mémoire** (aucun token persisté, re-login au redémarrage).
+3. Le login aboutit (la passe unique de vérification) : ensuite l'e-mail + le mot de passe sont **JETÉS** (mémoire uniquement — ni tenus, ni réaffichés) et **seule la `refresh_token` DI persiste** (chiffrée AES-256-GCM) — la session tient du **rafraîchissement silencieux** du DI (pas de re-login, survit aux redémarrages), identique au mode lien.
 
-> ⚠️ Le mode SSO s'appuie sur le **SSO mobile Garmin non officiel** (fragile : Cloudflare, 2FA/MFA, captcha, `429` — aucun SLA) et implique de tenir le mot de passe Garmin de l'athlète : à réserver aux athlètes d'accord pour le suivi + planning Garmin, et à **révoquer** côté Garmin en cas de fin de relation. Voir `docs/features/garmin.md` §1ter.
+> ⚠️ Le mode SSO s'appuie sur le **SSO mobile Garmin non officiel** (fragile : Cloudflare, 2FA/MFA, captcha, `429` — aucun SLA) et fait **transiter** le mot de passe Garmin de l'athlète à la création (mémoire uniquement — **jeté** après la vérification : plus aucun secret de niveau compte tenu au repos, seule la `refresh_token` chiffrée) : à réserver aux athlètes d'accord pour le suivi + planning Garmin, et à **révoquer** (lien auto-service de la fiche, ou mdp Garmin changé côté plateforme) en cas de fin de relation. Voir `docs/features/garmin.md` §1ter.
 
 **Mode « SSO — sans mot de passe »** (lien temporaire, lecture + **écriture**/planification) :
 
 1. Dans HALex, fiche athlète → « Garmin SSO — lien temporaire » : le serveur génère un **code à usage unique** (TTL 30 min, 3 tentatives) ; le coach **copie l'URL** `…/garmin-link/<code>` (l'UI la résout contre l'URL de la page : le **préfixe** `/halex` d'un déploiement derrière Caddy est **inclus**) et l'envoie à l'athlète.
 2. L'athlète **ouvre le lien SANS session HALex** (la page ne montre que son pseudo `ATH-XXX`) et y saisit **SON** e-mail + mot de passe Garmin : le navigateur ne parle **jamais** à Garmin (TLS vers HALex).
 3. HALex exécute le flux SSO d'office puis **jette l'e-mail + le mot de passe** : **seule la `refresh_token` DI persiste** (chiffrée AES-256-GCM) — le refresh est **silencieux** (`grant_type=refresh_token`), sans re-login, et survit aux redémarrages. La fiche est liée automatiquement ; le lien est consommé.
-4. Fin de relation : l'athlète **change son mot de passe Garmin** (la `refresh_token` meurt, le refresh silencieux est refusé) ou le coach **Supprime** la connexion (purge de la `refresh_token` chiffrée).
+4. Fin de relation : l'athlète **révoque** via le **lien auto-service** généré par le coach (bouton « Révoquer… » de la fiche — la `refresh_token` est **jetée au repos**, le compte passe ROUGE dans l'UI, plus aucune donnée ne transite — `POST /garmin-revoke/<code>`) ou **change son mot de passe Garmin** (la `refresh_token` meurt, le refresh silencieux est refusé) ; le coach **Supprime** la connexion (purge total).
 
 > ⚠️ Même **SSO mobile non officiel** que le mode SSO (fragile : Cloudflare, 2FA/MFA, captcha, `429` — aucun SLA), mais HALex **ne tient plus** le mot de passe Garmin : si le refresh est refusé (mdp changé/révocation), il faut un **nouveau lien temporaire**. Voir `docs/features/garmin.md` §1quater.

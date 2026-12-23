@@ -63,6 +63,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   2. Lit les séances en direct via `fetchWorkouts` en conservant la `source`.
   3. Applique `privacy/filter.ts` (suppression de `external_workout_id`, des PII et des champs masqués par `field_exposure_policies`).
   4. Marque `planned: true` les séances futures (`date >= aujourd'hui`, calculé dynamiquement sans colonne en base).
+* **Connexion révoquée (auto-service) :** une connexion marquée `revoked_at` (l'athlète a révoqué l'accès à SON compte — `docs/features/garmin.md` § 1quinquies) **n'est pas lue** : la lecture LIVE revient **vide** (pas d'erreur, pas d'appel réseau) — le compte reste visible ROUGE dans l'UI Coach, plus aucune donnée ne transite.
 
 ### `halex_get_metrics`
 * **Description :** récupère les métriques quotidiennes / readiness d'un athlète par source.

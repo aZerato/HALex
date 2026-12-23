@@ -42,6 +42,7 @@
 * `credentials_ciphertext` — `TEXT NOT NULL` — identifiants chiffrés en AES-256-GCM
 * `last_sync_at` — `INTEGER` — horodatage de la dernière vérification
 * `last_sync_error` — `TEXT` — dernier message d'erreur (sans secret)
+* `revoked_at` — `INTEGER NULL` — **révocation auto-service** (Garmin SSO) : horodatage posé par l'**athlète** via `/garmin-revoke/<code>` ; `NULL` = non révoqué. La connexion **persiste** (compte visible ROUGE « Révoqué » dans l'UI) mais la `refresh_token` est **jetée au repos** (`credentials_ciphertext` re-chiffrée vide) + cache « live » purgé → plus aucune donnée ne transite (les lectures LIVE filtrent `revoked_at IS NULL` ; le sync saute la connexion). Cf. `docs/features/garmin.md` § 1quinquies.
 * `created_at` — `INTEGER`
 
 ### `platform_accounts` — Comptes externes découverts (Zone 1)
@@ -70,6 +71,13 @@
 * `created_at` / `expires_at` — `INTEGER` — TTL **30 min**
 * `consumed_at` — `INTEGER NULL` — `NULL` = actif ; horodatage de **consommation** (usage unique : une 2ᵉ POST sur un lien consommé est `404`)
 * Un lien valide le flux SSO d'office (e-mail + mot de passe saisis par l'**athlète** dans sa page publique, sans session) ; après la 1ʳᵉ connexion réussie, HALex **jette** l'e-mail + le mot de passe — seule la `refresh_token` DI persiste (chiffrée dans `platform_connections.credentials_ciphertext`, cf. `docs/features/garmin.md` § 1quater).
+
+### `garmin_revokes` — Liens de révocation auto-service (Zone 1)
+* `id` — `TEXT PK` (UUID)
+* `connection_id` — `FK` → `platform_connections.id` (`ON DELETE CASCADE`) — **1 code par connexion** (`UNIQUE`, index `uq_garmin_revokes_connection`) : régénérer **remplace** l'ancien
+* `code_hash` — `TEXT NOT NULL` — **SHA-256** du code (le code en clair n'est **jamais** stocké — affiché une fois à la génération, recherche par hachage)
+* `created_at` — `INTEGER`
+* L'**athlète** ouvre la page publique sans session (`/garmin-revoke/<code>`) et révoque l'accès à SON compte Garmin : la connexion est **marquée** `revoked_at` (pas de suppression — le compte reste ROUGE « Révoqué »), sa `refresh_token` est **jetée au repos** (re-chiffrage vide) et le cache « live » est purgé → **plus aucune donnée ne transite**. Idempotence : 2ᵉ POST = succès. Une fois révoquée, plus de lien à générer (`409`). Le « Supprimer » (purge total) cascade sur la table. Cf. `docs/features/garmin.md` § 1quinquies.
 
 ### Absence de tables `workouts` / `metrics` (lecture LIVE)
 Les séances et les métriques ne sont **pas persistées** en base : elles sont lues en direct par le pare-feu (`src/privacy/filter.ts`) lors de chaque requête Zone 2 (résolution du compte lié → déchiffrement des identifiants en Zone 1 → `fetchWorkouts` / `fetchMetrics` → application de la politique et épurement).

@@ -23,6 +23,14 @@ type LinkedAccount = {
   connection_id: string;
   last_check_at: number | null;
   last_check_ok: number | null;
+  /**
+   * Révocation auto-service (Garmin SSO) : l'athlète a révoqué l'accès à SON
+   * compte Garmin (`/garmin-revoke/<code>`). La connexion PERSISTE (le compte
+   * reste visible) mais la `refresh_token` est jetée au repos → plus aucune
+   * donnée ne transite. Affiché ROUGE « Révoqué » (prioritaire sur l'état de
+   * vérification).
+   */
+  revoked: number; // 1 = révoqué, 0 = non
 };
 type FilterMode = "all" | "linked" | "unlinked";
 type SourceFilter = "all" | "nolio" | "trainheroic" | "garmin";
@@ -66,13 +74,21 @@ function suggestAlias(name: string): string {
  * États : verte « Compte OK » / rouge « Compte absent » / grise « Non vérifié ».
  */
 function AccountCheck({ acc }: { acc: LinkedAccount }) {
-  const state = acc.last_check_ok === 1 ? "ok" : acc.last_check_ok === 0 ? "absent" : "none";
-  const dot = state === "ok" ? "bg-exposed" : state === "absent" ? "bg-signal" : "bg-ink-600";
-  const label = state === "ok" ? "Compte OK" : state === "absent" ? "Compte absent" : "Non vérifié";
-  const color = state === "ok" ? "text-exposed" : state === "absent" ? "text-signal" : "text-paper-faint";
-  const title = acc.last_check_at
-    ? "Dernière vérification : " + new Date(acc.last_check_at).toLocaleString("fr-CA")
-    : "Jamais vérifié";
+  // Révocation auto-service PRIORITAIRE : l'athlète a révoqué l'accès à SON
+  // compte Garmin — la connexion persiste mais la refresh_token est jetée
+  // au repos (plus aucune donnée ne transite). ROUGE, comme « absent ».
+  const revoked = acc.revoked === 1;
+  const state = revoked
+    ? "revoked"
+    : acc.last_check_ok === 1 ? "ok" : acc.last_check_ok === 0 ? "absent" : "none";
+  const dot = state === "ok" ? "bg-exposed" : state === "absent" || state === "revoked" ? "bg-signal" : "bg-ink-600";
+  const label = state === "ok" ? "Compte OK" : state === "absent" ? "Compte absent" : state === "revoked" ? "Révoqué" : "Non vérifié";
+  const color = state === "ok" ? "text-exposed" : state === "absent" || state === "revoked" ? "text-signal" : "text-paper-faint";
+  const title = revoked
+    ? "Révocation auto-service : la refresh_token est éliminée de HALex, plus aucune donnée ne transite."
+    : acc.last_check_at
+      ? "Dernière vérification : " + new Date(acc.last_check_at).toLocaleString("fr-CA")
+      : "Jamais vérifié";
   return (
     <span title={title} className={"font-mono text-[10px] tracking-[0.15em] uppercase " + color}>
       <span className={"inline-block h-2 w-2 rounded-full mr-1 align-middle " + dot} aria-hidden="true" />
@@ -124,6 +140,15 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteNote, setInviteNote] = useState("");
   const [inviteCopied, setInviteCopied] = useState(false);
+
+  // Garmin SSO — lien de RÉVOCATION (auto-service) : le coach génère un code
+  // par connexion vivante, l'athlète l'ouvre SANS session et révoque l'accès
+  // à SON compte Garmin (refresh_token jetée au repos, compte ROUGE dans l'UI,
+  // plus aucune donnée ne transite). Le coach COPIE l'URL et l'envoie.
+  const [revoke, setRevoke] = useState<AthleteRow | null>(null);
+  const [revokeUrl, setRevokeUrl] = useState("");
+  const [revokeBusy, setRevokeBusy] = useState(false);
+  const [revokeCopied, setRevokeCopied] = useState(false);
 
   // filtres du référentiel
   const [mode, setMode] = useState<FilterMode>("all");
@@ -368,10 +393,12 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   }
 
   /**
-   * Une étape : créer la connexion Garmin (credentials chiffrés AES-256-GCM)
-   * → vérification d'office (échange de token / login SSO = la passe unique)
-   * → liaison du compte unique à la fiche. En échec de vérification,
-   * la connexion orpheline (aucun compte à rattacher) est supprimée.
+   * Une étape : créer la connexion Garmin → vérification d'office (échange
+   * de token / login SSO = la passe unique) → liaison du compte unique à la
+   * fiche. En SSO, le serveur JETTE l'e-mail + le mdp après la vérification
+   * (seule la refresh_token persiste, chiffrée — identique au mode lien
+   * temporaire). En échec de vérification, la connexion orpheline (aucun
+   * compte à rattacher) est supprimée.
    */
   async function doAddGarmin() {
     const a = garmin;
@@ -472,6 +499,39 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
       .writeText(inviteUrl)
       .then(() => setInviteCopied(true))
       .catch(() => setInviteNote("Copie impossible — sélectionnez l'URL manuellement."));
+  }
+
+  /**
+   * Génère le lien de RÉVOCATION Garmin SSO (`POST /athletes/:id/garmin-revoke`)
+   * : 1 code par connexion vivante, l'athlète l'ouvre SANS session et révoque
+   * l'accès à SON compte Garmin (refresh_token jetée au repos, compte ROUGE
+   * dans l'UI, plus aucune donnée ne transite). Le coach COPIE l'URL et
+   * l'envoie. Résolu RELATIF à la base de la page (même règle que le lien
+   * temporaire : `new URL(path, document.baseURI)`).
+   */
+  async function openGarminRevoke(a: AthleteRow) {
+    setRevoke(a);
+    setRevokeUrl("");
+    setRevokeCopied(false);
+    setRevokeBusy(true);
+    setError("");
+    try {
+      const r = await api.post<{ code: string; url: string }>(`/api/v1/athletes/${a.id}/garmin-revoke`, {});
+      setRevokeUrl(new URL(r.url.replace(/^\//, ""), document.baseURI).href);
+    } catch (e) {
+      setError((e as Error).message);
+      setRevoke(null);
+    } finally {
+      setRevokeBusy(false);
+    }
+  }
+
+  function copyRevokeUrl() {
+    if (!revokeUrl) return;
+    navigator.clipboard
+      .writeText(revokeUrl)
+      .then(() => setRevokeCopied(true))
+      .catch(() => {});
   }
 
   const filtered = athletes.filter((a) => {
@@ -628,13 +688,24 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                               <div className="flex items-center gap-3">
                                 <AccountCheck acc={acc} />
                                 {acc.source === "garmin" ? (
-                                  <button
-                                    onClick={() => setConfirmDeleteConn({ connectionId: acc.connection_id, label: acc.name })}
-                                    title="Supprimer la connexion Garmin de cette fiche (identifiants chiffrés + compte + liaison purgés de HALex — aucune écriture plateforme)"
-                                    className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
-                                  >
-                                    Supprimer
-                                  </button>
+                                  <>
+                                    {acc.revoked !== 1 && (
+                                      <button
+                                        onClick={() => void openGarminRevoke(a)}
+                                        title="Générer le lien de révocation (auto-service) : l'athlète l'ouvre sans session et révoque l'accès à SON compte Garmin (refresh_token jetée au repos, compte ROUGE, plus rien ne transite)"
+                                        className="font-mono text-[10px] tracking-[0.12em] uppercase text-exposed/70 hover:text-exposed transition-colors"
+                                      >
+                                        Révoquer…
+                                      </button>
+                                    )}
+                                    <button
+                                      onClick={() => setConfirmDeleteConn({ connectionId: acc.connection_id, label: acc.name })}
+                                      title="Supprimer la connexion Garmin de cette fiche (identifiants chiffrés + compte + liaison purgés de HALex — aucune écriture plateforme)"
+                                      className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                                    >
+                                      Supprimer
+                                    </button>
+                                  </>
                                 ) : (
                                   <button
                                     onClick={() => setConfirmUnlink({ athlete: a, acc })}
@@ -879,8 +950,9 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
               <>
                 E-mail + mot de passe Garmin
                 <span className="text-signal"> de l'athlète</span> (mode SSO,
-                lecture + écriture) — chiffrés au repos AES-256-GCM, jamais
-                réaffichés.
+                lecture + écriture) — tenus en mémoire le temps de la
+                vérification, puis JETÉS : seule la refresh_token persiste
+                (chiffrée), comme le mode lien temporaire.
                 <br />
                 1 mode par athlète : clé API et SSO sont mutuellement
                 exclusifs.
@@ -910,7 +982,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
               </Field>
             ) : (
               <>
-                <Field label="E-mail Garmin" hint="Jamais réaffiché">
+                <Field label="E-mail Garmin" hint="Jeté après la vérification (mémoire uniquement)">
                   <input
                     className={inputClass}
                     value={garminUser}
@@ -920,7 +992,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                 </Field>
                 <Field
                   label="Mot de passe Garmin"
-                  hint="Chiffré au repos (AES-256-GCM), jamais réaffiché"
+                  hint="Jeté après la vérification (mémoire uniquement) — seule la refresh_token persiste, chiffrée"
                 >
                   <input
                     className={inputClass}
@@ -1017,6 +1089,49 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                 </Btn>
                 <Btn onClick={copyInviteUrl}>{inviteCopied ? "Copié" : "Copier le lien"}</Btn>
               </>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale : lien de RÉVOCATION Garmin SSO (auto-service). Le coach
+          génère le lien (1 par connexion vivante) et l'envoie à l'athlète,
+          qui l'ouvre SANS session pour révoquer l'accès à SON compte Garmin.
+          La refresh_token est jetée au repos, le compte passe ROUGE dans
+          l'UI, plus aucune donnée ne transite (Loi 25). */}
+      {revoke && (
+        <Modal title={`Garmin — lien de révocation · ${revoke.alias}`} onClose={() => setRevoke(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
+            Envoyez ce lien à l'athlète : il l'ouvre (sans session HALex) et
+            révoque l'accès à <span className="text-signal">SON</span> compte
+            Garmin. Effet : la <span className="text-signal">refresh_token</span>{" "}
+            est éliminée de HALex, le compte passe <span className="text-signal">ROUGE</span> dans
+            l'UI et plus aucune donnée ne transite.
+          </p>
+          {revokeBusy ? (
+            <div className="mb-4 flex items-center gap-3 border hairline bg-ink-800 px-3 py-2">
+              <Spinner size={14} />
+              <p className="font-mono text-[10px] tracking-[0.15em] uppercase animate-pulse">
+                Génération du lien…
+              </p>
+            </div>
+          ) : revokeUrl ? (
+            <>
+              <Field label="Lien de révocation">
+                <input className={inputClass} readOnly value={revokeUrl} onFocus={(e) => e.target.select()} />
+              </Field>
+              <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
+                1 lien par connexion vivante : le régénérer remplace l'ancien
+                (l'ancien est mort). L'athlète n'a besoin d'aucun compte HALex.
+              </p>
+            </>
+          ) : null}
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setRevoke(null)}>
+              Fermer
+            </Btn>
+            {revokeUrl && (
+              <Btn onClick={copyRevokeUrl}>{revokeCopied ? "Copié" : "Copier le lien"}</Btn>
             )}
           </div>
         </Modal>
