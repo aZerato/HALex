@@ -58,12 +58,12 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   * `startDate` (`YYYY-MM-DD`)
   * `endDate` (`YYYY-MM-DD`)
   * `summaryOnly` (`boolean`, défaut `true` — omet le détail série par série pour économiser le contexte LLM)
-* **Traitement (lecture LIVE, sans synchronisation préalable) :**
+* **Traitement (lecture en direct, sans synchronisation préalable) :**
   1. Résout `ATH-042` et ses comptes liés en Zone 1.
   2. Lit les séances en direct via `fetchWorkouts` en conservant la `source`.
   3. Applique `privacy/filter.ts` (suppression de `external_workout_id`, des PII et des champs masqués par `field_exposure_policies`).
   4. Marque `planned: true` les séances futures (`date >= aujourd'hui`, calculé dynamiquement sans colonne en base).
-* **Connexion révoquée (auto-service) :** une connexion marquée `revoked_at` (l'athlète a révoqué l'accès à SON compte — `docs/features/garmin.md` § 1quinquies) **n'est pas lue** : la lecture LIVE revient **vide** (pas d'erreur, pas d'appel réseau) — le compte reste visible ROUGE dans l'UI Coach, plus aucune donnée ne transite.
+* **Connexion révoquée (auto-service) :** une connexion marquée `revoked_at` (l'athlète a révoqué l'accès à SON compte — [garmin.md](garmin.md) § 1quinquies) **n'est pas lue** : la lecture en direct revient **vide** (pas d'erreur, pas d'appel réseau) — le compte reste au statut « Révoqué » dans l'UI Coach, plus aucune donnée ne transite.
 
 ### `halex_get_metrics`
 * **Description :** récupère les métriques quotidiennes / readiness d'un athlète par source.
@@ -71,7 +71,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   * `athleteId` (`string`, ex. `"ATH-042"`)
   * `source` (`string`, optionnel, défaut `"all"`)
   * `days` (`number`, défaut `14`, max `90`)
-* **Traitement (lecture LIVE) :** ne retourne que les clés autorisées dans `field_exposure_policies`. Si aucun champ métrique n'est activé, retourne une liste vide accompagnée d'une note distinguant « masquées par la politique » et « aucune valeur retournée par la plateforme ».
+* **Traitement (lecture en direct) :** ne retourne que les clés autorisées dans `field_exposure_policies`. Si aucun champ métrique n'est activé, retourne une liste vide accompagnée d'une note distinguant « masquées par la politique » et « aucune valeur retournée par la plateforme ».
 
 ### `halex_get_training_history`
 * **Description :** lit en direct l'historique d'entraînement complet d'un compte TrainHeroic lié, au-delà de la fenêtre de `halex_get_workouts`.
@@ -80,7 +80,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   * `records` : records personnels (working max + PR / 1RM des levées principales) ;
   * `analytics` : rapport par athlète — `metric` requis (`readiness-athlete`, `training-summary-athlete`, `lift-1rm-history`, `working-max-history`).
 * **Entrées :** `athleteId`, `source` (`"trainheroic"`), `kind`, ainsi que selon la forme : `startDate`/`endDate` (optionnels), `exerciseId`, `metric`, `date`/`dateStart`/`dateEnd`.
-* **Traitement (`src/history.ts`, scopé par coach) :** résolution Zone 1 → lecture LIVE SDK → façonnage par liste blanche (aucun ID externe ni nom réel) → politique par champ (`workouts.comments` pour les notes libres, `workouts.detail` pour le détail série par série) → épuration finale via `src/privacy/scrub.ts`.
+* **Traitement (`src/history.ts`, scopé par coach) :** résolution Zone 1 → lecture en direct via le SDK → façonnage par liste blanche (aucun ID externe ni nom réel) → politique par champ (`workouts.comments` pour les notes libres, `workouts.detail` pour le détail série par série) → épuration finale via `src/privacy/scrub.ts`.
 * **Sortie :** `{ athleteId, alias, source, kind, ... }` ou une note explicite (source sans historique, compte non lié, fenêtre vide).
 * **Refus explicite :** source sans historique (ex. Nolio), code opaque inconnu, ou athlète sans compte TrainHeroic lié.
 
@@ -89,19 +89,25 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
 * **Entrées :** `athleteId` (`string`).
 
 ### `halex_search_exercises`
-* **Description :** recherche floue dans la bibliothèque d'exercices du compte TrainHeroic lié (incluant les exercices ajoutés par le coach) pour associer un nom à un `exerciseId` avant une planification structurée.
-* **Entrées :** `athleteId` (`string`), `query` (`string`), `limit` (`number`, défaut `10`, max `25`).
-* **Sortie :** `{ athleteId, alias, matches: [{ exerciseId, title, units, hasVideo }] }` (`units` positionnelles, ex. `["reps", "lb"]`). `hasVideo` (`boolean`) est `true` si l'exercice porte une vidéo de démonstration (champ `video_url` de la ligne de bibliothèque TrainHeroic). Les résultats sont classés **« version avec vidéo d'abord »** (tri stable) : un même exercice présent en standard (vidéo) ET en custom (sans vidéo) est proposé dans sa version avec vidéo en premier — c'est celle qu'il faut retenir comme `exerciseId`.
-* **Refus explicite :** code opaque inconnu ou absence de compte TrainHeroic lié.
+* **Description :** recherche floue dans la **bibliothèque d'exercices de la source demandée** pour associer un nom (ou un groupe musculaire) à la **référence de la source** avant une planification structurée.
+* **Entrées :** `athleteId` (`string`), `source` (`"trainheroic"` défaut / `"garmin"` / `"nolio"`), `query` (`string`), `limit` (`number`, défaut `10`, max `25`).
+* **Référence de source (spécifique à la source, les 3 sources ne partagent pas un id commun) :**
+  * **TrainHeroic** (`source: "trainheroic"`, défaut) : `exerciseId` (numérique) — la bibliothèque du compte (y compris les exercices ajoutés par le coach). `units` (positionnelles, ex. `["reps", "lb"]`) + `hasVideo` (`true` si vidéo de démo) ; tri « version avec vidéo d'abord » (c'est celle à retenir).
+  * **Garmin** (`source: "garmin"`) : `garminExercise: { category, exerciseName }` — les clés du **catalogue embarqué** (fichier statique du connecteur, zéro réseau). + `muscles` (libellés FR), `isBodyWeight`, `counterpart?`. Recherche par **nom ET groupe musculaire** (« quadriceps », « pectoraux », …).
+  * **Nolio** (`source: "nolio"`) : `nolioExerciseId` (`exf_…`) — le catalogue `GET /library/exercises/` du compte. Recherche par **nom uniquement** (Nolio n'expose pas de groupes musculaires).
+* **Sortie :** `{ athleteId, alias, matches: [{ title, <référence de source>, … }] }`.
+* **Refus explicite :** code opaque inconnu, ou absence de compte de la source liée.
 
 ### `halex_plan_workout` (écriture documentée)
 * **Description :** planifie une séance sur les plateformes liées de l'athlète désigné.
 * **Deux formes :**
-  * **TEXTE** (sans `exercises`) : `sportName` + durée/distance/RPE/description. `sportName` est requis sur Nolio (résolu vers `spt_…`) et optionnel sur TrainHeroic.
-  * **STRUCTURÉE** (avec `exercises`) : TrainHeroic uniquement — exercices de la bibliothèque (`exerciseId`), séries, RPE et `superset` (même libellé = un bloc). Les SLOTS d'une série sont **positionnels** : le slot primaire porte `reps` (répétitions, unité « reps ») **ou** `primary` + `primaryUnit` (**temps** « sec » / **distance** « m »/« mi »/… — cf. `units` de `halex_search_exercises` ; `reps`/`primary` **mutuellement exclusifs**, `primaryUnit` **requis** avec `primary`) ; le slot secondaire porte `weight` (« lb » par défaut) — scalaire ou par série pour chacun. Refusé sur Nolio.
+  * **forme texte** (sans `exercises`) : `sportName` + durée/distance/RPE/description. `sportName` est requis sur Nolio (résolu vers `spt_…`) et optionnel sur TrainHeroic.
+  * **forme structurée** (avec `exercises`) : **TrainHeroic, Garmin et Nolio**. Chaque exercice porte sa **référence de source** (cf. `halex_search_exercises`) : `exerciseId` (TH) / `garminExercise` (Garmin) / `nolioExerciseId` (Nolio) — **exclusif** (un seul par exercice). Séries, RPE, `superset` (TH), `rest` (Garmin/Nolio, secondes). Les **slots** d'une série sont **positionnels** : le slot primaire porte `reps` (répétitions, unité « reps ») **ou** `primary` + `primaryUnit` (**temps** « sec » / **distance** « m »/« mi »/… — `reps`/`primary` **mutuellement exclusifs**, `primaryUnit` **requis** avec `primary`) ; le slot secondaire porte `weight` (« lb » par défaut TH, « kg » Garmin/Nolio) — scalaire ou par série.
 * **Entrées :** `athleteId`, `source` (`"nolio" | "trainheroic" | "garmin" | "all"`, défaut `"all"`), `name`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`, optionnel), `sportName`, `durationMin`, `distanceKm`, `rpe` (0–10), `description`, `exercises` (optionnel), `dryRun` (optionnel).
-* **Garmin :** portée par le **mode SSO** de la fiche (e-mail + mot de passe, **ou** SSO « sans mot de passe » via lien temporaire — lecture + écriture) : la séance est publiée en template puis ajoutée à l'agenda (`POST /workout-service/workout` puis `/schedule/{id}`). Pour une fiche au **mode clé API** (100 % GET), `results[]` porte la ligne de **refus explicite** (« la clé API est en lecture seule ») — sans bloquer les autres sources. La forme STRUCTURÉE (`exercises`) est refusée sur Garmin (seule la forme TEXTE — nom + sport + durée/distance — est portée). `dryRun` est honoré : l'API Garmin n'ayant pas de `dry_run` natif, la validation se fait côté HALex (preview du template + agenda, **rien d'écrit**).
-* **Traitement (`src/planner.ts`) :** résolution opaque → comptes liés et déchiffrement en Zone 1 → `planWorkout` (validation des unités contre la bibliothèque avant écriture pour le mode structuré TH). Avec `dryRun: true`, valide sans rien écrire et renvoie un aperçu (`preview`, plus `advisories` pour TH structuré).
+* **TrainHeroic :** `exerciseId` requis par exercice ; validation des unités contre la bibliothèque avant écriture.
+* **Garmin :** portée par le **mode SSO** de la fiche (e-mail + mot de passe, **ou** SSO « sans mot de passe » — lecture + écriture) : le **template de force** (musculation) est validé contre le **catalogue embarqué** avant écriture (échec = rien d'écrit), puis publié + ajouté à l'agenda (`POST /workout-service/workout` puis `/schedule/{id}`). Sport `strength_training`. Pour une fiche au **mode clé API** (100 % GET), `results[]` porte la ligne de **refus explicite** (« la clé API est en lecture seule ») — sans bloquer les autres sources. `dryRun` est honoré **côté HALex** (l'API n'a pas de `dry_run` natif) : `preview` + `advisories`, **rien d'écrit**.
+* **Nolio :** `nolioExerciseId` (`exf_…`) requis par exercice + `sportName` (résolu vers `spt_…`) ; validation des ids contre le **catalogue** `GET /library/exercises/` avant écriture (échec = rien d'écrit). Corps `workout: [{ kind: "exercise", exercise, sets, reps, … }]`. `dryRun` = **`dry_run: true` natif** (l'API valide le corps sans l'écrire) : `preview` + `advisories`.
+* **Traitement (`src/planner.ts`) :** résolution opaque → comptes liés et déchiffrement en Zone 1 → `planWorkout` (validation contre le catalogue/bibliothèque avant écriture pour le structuré — TH/Garmin/Nolio). Avec `dryRun: true`, valide sans rien écrire et renvoie `preview` (+ `advisories` pour le structuré).
 * **Sortie :** `{ athleteId, alias, results: [{ source, ok, message, dryRun?, preview?, advisories? }] }`. Une source en échec ne bloque pas les autres.
 
 ### `halex_platform_call` (passthrough natif — écriture documentée)
@@ -142,7 +148,7 @@ En HTTP, `/mcp` exige toujours `Authorization: Bearer <clé>` sur toutes les tra
 
 ### Configuration côté Claude
 
-URL publique : `https://<domaine>/halex/mcp` (préfixe `/halex` retiré par Caddy, TLS géré par Caddy ; voir `docs/architecture.md` §6).
+URL publique : `https://<domaine>/halex/mcp` (préfixe `/halex` retiré par Caddy, TLS géré par Caddy ; voir [architecture.md](../architecture.md) §6).
 
 **claude.ai (web)** — *bêta selon l'organisation* : *Customize → Connectors → Add custom connector* → **No sign-in** → section **Request headers** : `Authorization` = `Bearer <clé>`.
 

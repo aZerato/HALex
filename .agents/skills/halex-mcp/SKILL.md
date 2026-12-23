@@ -50,7 +50,8 @@ et ne les obtiendra pas.
 ## Avant ÉCRITURE (obligatoire)
 
 1. `halex_plan_workout` avec **`dryRun: true`** — chaque `results[]` porte
-   `preview` (et `advisories` pour le structuré TrainHeroic).
+   `preview` (et `advisories` pour la planification **STRUCTURÉE** —
+   TrainHeroic, Garmin ou Nolio).
 2. **Présenter la preview au coach et obtenir sa confirmation explicite**
    avant de resoumettre la MÊME requête sans `dryRun`.
 3. « Montre d'abord ce que ça créerait » = le dry-run : le soumettre, ne rien
@@ -76,10 +77,13 @@ et ne les obtiendra pas.
 
 - **TEXTE** (pas d'`exercises`) : « ajoute une sortie de 10 km pour X » →
   `halex_plan_workout(..., name, date, sportName, distanceKm/durationMin, rpe?)`.
-  `sportName` requis sur Nolio, optionnel sur TrainHeroic, ignoré pour une
-  planification STRUCTURÉE.
-- **STRUCTURÉE** (`exercises`) : TrainHeroic uniquement — lire
-  `references/trainheroic.md` (bibliothèque → `exerciseId` → reps/temps/poids).
+  `sportName` requis sur Nolio (TEXTE **et** STRUCTURÉE), optionnel sur
+  TrainHeroic, ignoré pour une STRUCTURÉE Garmin.
+- **STRUCTURÉE** (`exercises`) : **TrainHeroic / Garmin / Nolio** — chaque
+  exercice porte sa référence de source (via `halex_search_exercises` avec la
+  bonne `source`) : `exerciseId` (TH) / `garminExercise` (Garmin) /
+  `nolioExerciseId` (Nolio) — validée contre le catalogue AVANT écriture. Lire
+  `references/trainheroic.md` / `garmin.md` / `nolio.md`.
 - **Date :** `date` (YYYY-MM-DD) est requis. « jeudi » → résoudre la vraie date ;
   si ambigu (cette semaine / la semaine prochaine), confirmer.
 - **Garde-fous par plateforme** (ce qui est accepté, refusé, le passthrough) :

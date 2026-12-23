@@ -29,18 +29,29 @@ Seul le **mode SSO** écrit.
 ## Planification (`halex_plan_workout`)
 
 - **Mode SSO uniquement** — refus explicite sur clé API.
-- **Forme TEXTE uniquement** : `name` + `sportName` + `durationMin`
-  (± `distanceKm`/`rpe`/`description`). La forme **STRUCTURÉE**
-  (`exercises`) est **refusée** — seule la forme TEXTE (nom + sport +
-  durée/distance) est portée.
-- `sportName` est résolu vers le type de sport Garmin : « Course »/running,
-  « Cyclisme »/cycling, « Natation », « Muscu »/force, « Cardio », « Yoga »,
-  « Pilates », « HIIT », « Multi », « Mobilité » (sinon `other`). Sans
-  `sportName` → `cardio_training`.
+- **Deux formes :**
+  - **TEXTE** (sans `exercises`) : `name` + `sportName` + `durationMin`
+    (± `distanceKm`/`rpe`/`description`). `sportName` résolu vers le type de
+    sport Garmin (Course/Cyclisme/Natation/Muscu-Force/Cardio/Yoga/Pilates/
+    HIIT/Multi/Mobilité, sinon `other` ; sans `sportName` → `cardio_training`).
+  - **STRUCTURÉE** (force, avec `exercises`) : chaque exercice porte
+    `garminExercise: { category, exerciseName }` (résolu par
+    `halex_search_exercises` source `garmin`) + `reps` (ou `primary`+`primaryUnit`)
+    + `sets`/`weight`/`rest`. **Validée contre le catalogue EMBARQUÉ** AVANT
+    écriture (échec = rien d'écrit) ; sport `strength_training`.
 - Le `date` (YYYY-MM-DD) est requis : c'est la date à laquelle la séance
   atterrit dans l'agenda.
 - **`dryRun: true`** : HALex construit la preview **côté HALex** (l'API Garmin
-  n'a pas de `dry_run` natif) — rien d'écrit. Montrer, confirmer, resoumettre.
+  n'a pas de `dry_run` natif) — `preview` + `advisories` (structurée), rien
+  d'écrit. Montrer, confirmer, resoumettre.
+
+## Bibliothèque (`halex_search_exercises`, source `garmin`)
+
+- **Catalogue EMBARQUÉ** (statique, zéro réseau — même surface clé API et SSO) :
+  recherche par **nom ET groupe musculaire** (« quadriceps », « pectoraux », …).
+- Renvoie `{ title, garminExercise: { category, exerciseName }, muscles,
+  isBodyWeight, counterpart? }`. C'est le `garminExercise` qu'on pose dans
+  `halex_plan_workout` (`exercises`).
 
 ## Passthrough (`halex_platform_call`)
 
@@ -68,13 +79,25 @@ retourne les sorties **réalisées** (passées) **et** les **séances planifiée
 endurance", date, sportName: "Course", durationMin: 55)`, **`dryRun: true`**
 d'abord (preview du template + agenda, rien d'écrit), confirmer, resoumettre.
 
+**Planification SSO (STRUCTURÉE / force) :** « programme 3×8 squat à 60 kg
+pour Faucon » → d'abord `halex_search_exercises(athleteId, source: "garmin",
+query: "squat")` (→ `garminExercise: { category, exerciseName }`), confirmer,
+puis `halex_plan_workout(athleteId, source: "garmin", name: "Squat 3×8", date,
+exercises: [{ garminExercise, sets: 3, reps: 8, weight: 60, weightUnit: "kg" }])`,
+**`dryRun: true`** d'abord (→ `preview` + `advisories`, rien d'écrit),
+confirmer, resoumettre.
+
 **Passthrough SSO :** une lecture/écriture hors périmètre structuré sur le
 compte rattaché → `halex_platform_call(source: "garmin", athleteId: <ATH-XXX>,
 method, path)`.
 
 **Ce qu'il ne faut PAS faire :**
 - Planifier sur une fiche au **mode clé API** → refus ; le SSO est requis.
-- Envoyer `exercises` (STRUCTURÉE) sur Garmin → refus ; forme TEXTE uniquement.
+- Poser une `garminExercise` **inconnue du catalogue** → refus (validée AVANT
+  écriture — rien d'écrit) ; résolvez-la par `halex_search_exercises` source
+  `garmin` d'abord.
+- Envoyer `reps` **et** `primary` sur le même exercice → refus (mutuellement
+  exclusifs).
 - Construire un passthrough **sans `athleteId`** → refus (pas de compte
   propre Garmin).
 - Traiter le refus « clé API en lecture seule » comme une erreur → c'est le

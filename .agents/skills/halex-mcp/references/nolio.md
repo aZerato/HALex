@@ -1,7 +1,7 @@
 # Nolio — garde-fous & exemples
 
-Nolio est une source de **course / cardio** (sports GPS). La planification y est
-en forme **TEXTE** (pas d'exercices structurés). C'est la source qui porte le
+Nolio est une source de **course / cardio** (sports GPS) — et de **force**
+(structurée, via la bibliothèque `exf_…`). C'est la source qui porte le
 **passthrough** vers l'API v2 complète.
 
 ## Lecture
@@ -17,13 +17,28 @@ en forme **TEXTE** (pas d'exercices structurés). C'est la source qui porte le
 
 ## Planification (`halex_plan_workout`)
 
-- **Forme TEXTE uniquement.** `sportName` est **requis** (résolu vers l'id
-  opaque du sport, ex. « Course », « Cyclisme »). Une demande sans `sportName`
+- `sportName` est **requis** (TEXTE **et** STRUCTURÉE) — résolu vers l'id
+  opaque du sport (ex. « Course », « Cyclisme »). Une demande sans `sportName`
   est refusée.
-- La forme **STRUCTURÉE** (`exercises`) est **refusée** sur Nolio — le message
-  le dit. Ne pas l'essayer : passer par `halex_platform_call` si besoin
-  (ci-dessous).
-- `distanceKm` / `durationMin` / `rpe` / `description` portent le contenu.
+- **TEXTE** (sans `exercises`) : `distanceKm` / `durationMin` / `rpe` /
+  `description` portent le contenu.
+- **STRUCTURÉE** (force, avec `exercises`) : chaque exercice porte
+  `nolioExerciseId` (`exf_…`, résolu par `halex_search_exercises` source
+  `nolio`) + `reps` (ou `primary`+`primaryUnit`) + `sets`/`weight`/`rest`.
+  Corps `workout: [{ kind: "exercise", exercise, sets, reps, … }]`.
+  **Validée contre le catalogue** `GET /library/exercises/` AVANT écriture
+  (échec = rien d'écrit).
+- **`dryRun: true`** = **`dry_run: true` natif** — l'API valide le corps SANS
+  l'écrire. `preview` + `advisories` (structurée). Montrer, confirmer,
+  resoumettre.
+
+## Bibliothèque (`halex_search_exercises`, source `nolio`)
+
+- **Catalogue** `GET /library/exercises/` du compte (ids `exf_…`).
+- Recherche par **nom uniquement** (Nolio n'expose PAS de groupes
+  musculaires — seulement Work/Load/Tempo/Laterality).
+- Renvoie `{ title, nolioExerciseId }`. C'est le `nolioExerciseId` qu'on pose
+  dans `halex_plan_workout` (`exercises`).
 
 ## Passthrough (`halex_platform_call`) — le vrai levier Nolio
 
@@ -59,9 +74,20 @@ athleteId, method: "POST", path: "/planned/trainings/", body: { name,
 date_start, sport, workout: [...] })`, **`dry_run: true`** d'abord, confirmer,
 puis soumettre sans `dry_run`.
 
+**Planification STRUCTURÉE (force) :** « programme 3×8 squat à 60 kg pour
+Faucon » → d'abord `halex_search_exercises(athleteId, source: "nolio",
+query: "squat")` (→ `nolioExerciseId`), confirmer, puis
+`halex_plan_workout(athleteId, source: "nolio", name: "Squat 3×8", date,
+sportName: "Force", exercises: [{ nolioExerciseId, sets: 3, reps: 8, weight: 60,
+weightUnit: "kg" }])`, **`dryRun: true`** d'abord (→ `preview` + `advisories`),
+confirmer, resoumettre.
+
 **Ce qu'il ne faut PAS faire :**
-- Appeler `exercises` dans `halex_plan_workout` sur Nolio → refus ; le
-  passthrough est le bon chemin pour du structuré.
-- Omettre `sportName` sur une planification TEXTE → refus.
+- Poser un `nolioExerciseId` **inconnu du catalogue** → refus (validé AVANT
+  écriture — rien d'écrit) ; résolvez-le par `halex_search_exercises` source
+  `nolio` d'abord.
+- Envoyer `reps` **et** `primary` sur le même exercice → refus (mutuellement
+  exclusifs).
+- Omettre `sportName` (TEXTE **ou** STRUCTURÉE) → refus.
 - Traiter le refus « source sans historique » comme une erreur → c'est
   attendu sur Nolio.
