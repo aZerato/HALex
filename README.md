@@ -110,7 +110,7 @@ API Key:
 
 (How to get your API key [here](https://developer.garmin.com/gc-developer-program/personal/personal-api))
 
-SSO (username / password) = ideal for your account:
+SSO (username / password) = ideal for your account (keep only the refresh_token):
 
 ![halex link Garmin username / password to an alias](./docs/img/halex-add-plateform-garmin-sso.png)
 
