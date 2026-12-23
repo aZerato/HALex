@@ -20,7 +20,11 @@
 **Plateformes compatibles**
 - [Nolio](https://www.nolio.io/) — utilise une clé d'API (voir [ici](./docs/config.md#nolio)) = (lecture/écriture)
 - [TrainHeroic](https://www.trainheroic.com/) — utilise vos identifiants (nom d'utilisateur / mot de passe) = (lecture/écriture)
-- [Garmin](https://connect.garmin.com/) — clé d'API personnelle pour vos athlètes (voir [ici](https://developer.garmin.com/gc-developer-program/personal/personal-api)) = (lecture) // un mode utilisant vos identifiants (nom d'utilisateur / mot de passe) pour votre **PROPRE** compte = (lecture/écriture) // lien temporaire qui invite votre athlète à se connecter avec son compte (nom d'utilisateur / mot de passe) mais seulement le refresh_token est conservé.
+- [Garmin](https://connect.garmin.com/) — plusieurs moyens :
+    - clé d'API personnelle pour vos athlètes (voir [ici](https://developer.garmin.com/gc-developer-program/personal/personal-api)) = (lecture) 
+    - un mode utilisant vos identifiants (nom d'utilisateur / mot de passe) pour votre **PROPRE** compte = (lecture/écriture) mais seulement le refresh_token est conservé
+    - lien temporaire qui invite votre athlète à se connecter avec son compte (nom d'utilisateur / mot de passe) mais seulement le refresh_token est conservé = (lecture/écriture)
+        - Un lien est disponible dés que l'athlète synchronise son compte pour revoquer a tout moment son refresh_token
 
 **MCP / API** : lecture/écriture **ciblée** (planification, passthrough) — chaque réponse passe par le filtre de confidentialité.
 

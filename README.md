@@ -20,7 +20,11 @@
 **Supported platforms**
 - [Nolio](https://www.nolio.io/) — uses an API key (see [here](./docs/config.md#nolio)) = (read/write)
 - [TrainHeroic](https://www.trainheroic.com/) — uses your credentials (username / password) = (read/write)
-- [Garmin](https://connect.garmin.com/) — personal API key for your athletes (see [here](https://developer.garmin.com/gc-developer-program/personal/personal-api)) = (read) and a credential-based mode (username / password) for your **OWN** account = (read/write)
+- [Garmin](https://connect.garmin.com/) — multiple mode :
+    - personal API key for your athletes (see [here](https://developer.garmin.com/gc-developer-program/personal/personal-api)) = (read) 
+    - credential-based mode (username / password) for your **OWN** account (only the refresh_token is encrypted and saved) = (read/write) 
+    - via a tempory link (username / password) (only the refresh_token is encrypted and saved) = (read/write)
+        - A revoke link is given to the athlete to revoke the refresh_token
 
 **MCP / API**: **targeted** read/write (planning, passthrough) — every response goes through the privacy filter.
 
