@@ -436,10 +436,16 @@ describe("connecteur Garmin — Personal API (émulation locale)", () => {
     await expect(connector.listAccounts(bad)).rejects.toThrow(/Garmin/);
   });
 
-  it("mode CLÉ API : lecture seule — refus explicites (pas de history ni de bibliothèque)", async () => {
-    // `history` / `searchLibrary` restent inimplémentés (aucun mode ne les porte).
+  it("mode CLÉ API : lecture seule — refus explicites (pas de history)", async () => {
+    // `history` reste inimplémenté ; `searchLibrary` est porté par les DEUX
+    // modes (catalogue EMBARQUÉ — zéro réseau, pas de session requise).
     expect(connector.history).toBeUndefined();
-    expect(connector.searchLibrary).toBeUndefined();
+    expect(connector.searchLibrary).toBeDefined();
+    // La bibliothèque répond EN MODE CLÉ API sans aucune session :
+    const rows = await connector.searchLibrary!(creds(), "squat", 5);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows[0]!.title).toBe("Squat");
+    expect(rows[0]!.garminExercise).toEqual({ category: "BANDED_EXERCISES", exerciseName: "SQUAT" });
     // En mode CLÉ API, l'écriture est REFUSÉE (pas supprimée) : un refus lisible.
     const res = await connector.planWorkout!(creds(), SELF, { name: "X", date: "2026-11-20" });
     expect(res.ok).toBe(false);

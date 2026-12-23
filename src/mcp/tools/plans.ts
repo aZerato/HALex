@@ -14,16 +14,18 @@ import { json, err } from "../format.js";
  *   - TEXTE (pas d'`exercises`) : sport/distance/RPE/durée — Nolio, bloc
  *     texte TrainHeroic, ou Garmin (mode SSO de la fiche : template publié
  *     puis ajouté à l'agenda du compte rattaché). `sportName` requis pour
- *     Nolio.
- *   - STRUCTURÉE (`exercises`) : TrainHeroic uniquement — exercices de la
- *     BIBLIOTHÈQUE (`halex_search_exercises`) avec séries/reps/poids/RPE/
- *     supersets, publiée dans le calendrier de l'athlète. Refusée sur
- *     Nolio et Garmin.
+ *     Nolio (TEXTE **et** STRUCTURÉE).
+ *   - STRUCTURÉE (`exercises`) : TrainHeroic, Garmin et Nolio — exercices de
+ *     la BIBLIOTHÈQUE (`halex_search_exercises`) avec séries/reps/poids/RPE,
+ *     chacun portant sa **référence de source** (`exerciseId` /
+ *     `garminExercise` / `nolioExerciseId`), **validée contre le
+ *     catalogue/bibliothèque AVANT écriture** (échec = rien d'écrit).
  *
  * Dry-run (`dryRun: true`) : valide la demande et renvoie la preview de ce
  * qui serait créé, SANS rien écrire — symétrique des sources (Nolio :
- * `dry_run` de l'API ; TrainHeroic : validation des unités contre la
- * bibliothèque, sans publication ; Garmin : preview construite côté HALex,
+ * `dry_run` de l'API — le corps est validé sans être créé ; TrainHeroic :
+ * validation des unités contre la bibliothèque, sans publication ; Garmin :
+ * validation contre le catalogue EMBARQUÉ, preview construite côté HALex,
  * l'API n'a pas de `dry_run` natif).
  */
 export function registerPlanTools(server: McpServer, planner: Planner): void {
@@ -38,18 +40,21 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         "d'entraînement publié puis ajouté à l'agenda du compte rattaché). " +
         "Deux formes : (1) TEXTE — `sportName` (+ distance/durée/RPE/description) : " +
         "« ajoute une sortie de 10 km pour Faucon » ; (2) STRUCTURÉE — `exercises` " +
-        "(TrainHeroic uniquement) : exercices de la BIBLIOTHÈQUE avec séries/reps/" +
-        "temps/distance/poids par série/RPE/supersets — le slot primaire porte " +
-        "`reps` OU `primary` + `primaryUnit` (« sec » / « m » / « mi »/…, cf. " +
-        "`units` de `halex_search_exercises`), le slot secondaire `weight` " +
-        "(refusée sur Garmin et Nolio). Garmin : " +
-        "portée par le mode SSO de la fiche (clé API = lecture seule → refus " +
-        "explicite dans `results[]`). " +
-        "Workflow attendu : `halex_search_exercises` " +
-        "pour « faire le lien » nom → exerciseId, proposer au coach, soumettre après " +
-        "validation. `dryRun: true` valide la demande SANS rien écrire (chaque `results[]` " +
-        "porte `dryRun: true`, `preview` et, pour le structuré TrainHeroic, `advisories` — " +
-        "Garmin : preview construite côté HALex, l'API n'a pas de `dry_run` natif). " +
+        "(TrainHeroic, Garmin et Nolio) : exercices de la BIBLIOTHÈQUE avec " +
+        "séries/reps/temps/distance/poids par série/RPE, chacun portant sa " +
+        "RÉFÉRENCE DE SOURCE (`exerciseId` / `garminExercise` / `nolioExerciseId`) — " +
+        "le slot primaire porte `reps` OU `primary` + `primaryUnit` (« sec » / « m » / " +
+        "« mi »/…, cf. `units` de `halex_search_exercises`), le slot secondaire `weight` " +
+        "(« kg » Garmin, défaut « lb » TrainHeroic). `sportName` requis sur Nolio (TEXTE " +
+        "**et** STRUCTURÉE). Chaque exercice est **validé contre le catalogue/bibliothèque " +
+        "AVANT écriture** (échec = rien d'écrit). Garmin : portée par le mode SSO de la " +
+        "fiche (clé API = lecture seule → refus explicite dans `results[]`) — STRUCTURÉE " +
+        "= template de FORCE (sport `strength_training`). " +
+        "Workflow attendu : `halex_search_exercises` (avec la `source` correcte) pour « faire " +
+        "le lien » nom → référence de source, proposer au coach, soumettre après validation. " +
+        "`dryRun: true` valide la demande SANS rien écrire (chaque `results[]` porte " +
+        "`dryRun: true`, `preview` et, pour la STRUCTURÉE, `advisories` — Nolio : `dry_run` " +
+        "de l'API ; Garmin : preview construite côté HALex, l'API n'a pas de `dry_run` natif). " +
         "Renvoie uniquement le code opaque, le pseudo et le récapitulatif — jamais " +
         "d'identifiant externe.",
       inputSchema: {
@@ -57,7 +62,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         source: z.enum(["nolio", "trainheroic", "garmin", "all"]).default("all").describe("Plateforme cible (défaut : toutes les sources liées)"),
         name: z.string().min(1).describe("Titre de la séance, ex. « Sortie 10 km endurance »"),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu"),
-        sportName: z.string().min(1).optional().describe("Sport du catalogue de la plateforme, ex. « Course » / « Cyclisme » — REQUIS pour la planification TEXTE sur Nolio ; ignoré pour une planification STRUCTURÉE (`exercises`), et optionnel pour un bloc texte TrainHeroic"),
+        sportName: z.string().min(1).optional().describe("Sport du catalogue de la plateforme, ex. « Course » / « Cyclisme » — REQUIS sur Nolio (TEXTE **et** STRUCTURÉE, résolu vers l'id du sport) ; ignoré pour une STRUCTURÉE Garmin (le sport est dérivé du template) ; optionnel pour un bloc texte TrainHeroic"),
         time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional().describe("Heure de départ HH:MM"),
         durationMin: z.number().int().min(5).max(720).optional().describe("Durée en minutes"),
         distanceKm: z.number().min(0.1).max(400).optional().describe("Distance en km"),
@@ -66,7 +71,12 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         exercises: z
           .array(
             z.object({
-              exerciseId: z.number().int().describe("Id de la bibliothèque (résultat de `halex_search_exercises`)"),
+              exerciseId: z.number().int().optional().describe("Id de la bibliothèque **TrainHeroic** (résultat de `halex_search_exercises`)"),
+              garminExercise: z
+                .object({ category: z.string().min(1), exerciseName: z.string().min(1) })
+                .optional()
+                .describe("Référence **Garmin** : les clés `{ category, exerciseName }` du catalogue embarqué (résultat de `halex_search_exercises` source `garmin`)"),
+              nolioExerciseId: z.string().optional().describe("Référence **Nolio** : l'id `exf_…` de l'exercice (résultat de `halex_search_exercises` source `nolio`)"),
               sets: z.number().int().min(1).max(10).optional().describe("Nombre de séries (1-10)"),
               reps: z
                 .union([z.number().int().min(0), z.array(z.number().int().min(0)).min(1).max(10)])
@@ -76,7 +86,8 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
                 .union([z.number().min(0), z.array(z.number().min(0)).min(1).max(10)])
                 .optional()
                 .describe("Charge : scalaire ou par série, ex. [100, 102.5, 105]"),
-              weightUnit: z.string().optional().describe("Unité de la charge (« kg » / « lb ») — voir `units` de `halex_search_exercises` ; défaut « lb »"),
+              weightUnit: z.string().optional().describe("Unité de la charge (« kg » / « lb ») — voir `units` de `halex_search_exercises` ; défaut « lb » (TrainHeroic), « kg » (Garmin — l'API stocke en kilogrammes — et Nolio)"),
+              rest: z.number().int().min(0).max(3600).optional().describe("Repos entre les séries, en secondes (porté par Garmin — défaut 90 s — et Nolio ; ignoré par TrainHeroic)"),
               primary: z
                 .union([z.number().min(0), z.array(z.number().min(0)).min(1).max(10)])
                 .optional()
@@ -93,15 +104,16 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
           )
           .min(1)
           .optional()
-          .describe("Planification STRUCTURÉE (bibliothèque TrainHeroic uniquement) — à l'absence : planification TEXTE. Les `exerciseId` viennent de `halex_search_exercises`"),
+          .describe("Planification STRUCTURÉE — la référence de source vient de `halex_search_exercises` : `exerciseId` (TrainHeroic) / `garminExercise` (Garmin : category + exerciseName) / `nolioExerciseId` (Nolio : exf_…). À l'absence : planification TEXTE"),
         dryRun: z
           .boolean()
           .optional()
           .describe(
-            "Dry-run : valide la planification et renvoie la preview de ce qui serait créé, SANS rien écrire " +
-              "(Nolio : dry_run de l'API — le corps est validé sans être créé ; TrainHeroic : les unités sont validées " +
-              "contre la bibliothèque, sans publication). Symétrique des deux sources ; `results[].preview` porte le " +
-              "récapitulatif, `results[].advisories` les avertissements de validation (TrainHeroic structuré).",
+            "Dry-run : valide la planification et renvoie la preview de ce qui serait créé, SANS rien écrire — " +
+              "symétrique des trois sources (Nolio : dry_run de l'API — le corps est validé sans être créé ; TrainHeroic : " +
+              "les unités sont validées contre la bibliothèque, sans publication ; Garmin : le template FORCE est validé " +
+              "contre le catalogue EMBARQUÉ, preview construite côté HALex — l'API n'a pas de dry_run natif). " +
+              "`results[].preview` porte le récapitulatif, `results[].advisories` les avertissements de validation (STRUCTURÉE).",
           ),
       },
     },
@@ -109,6 +121,13 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
       // Validation croisée des slots d'exercice (le schéma porte les champs ;
       // les règles EXCLUSION/REQUIS sont ici — message lisible avant Zone 1).
       for (const e of input.exercises ?? []) {
+        const refs = (e.exerciseId != null ? 1 : 0) + (e.garminExercise ? 1 : 0) + (e.nolioExerciseId ? 1 : 0);
+        if (refs === 0) {
+          return err("Chaque exercice STRUCTURÉ doit porter sa référence de source : `exerciseId` (TrainHeroic) OU `garminExercise` (Garmin : category + exerciseName) OU `nolioExerciseId` (Nolio : exf_…) — cf. halex_search_exercises.");
+        }
+        if (refs > 1) {
+          return err("Chaque exercice STRUCTURÉ porte UNE SEULE référence de source (`exerciseId` OU `garminExercise` OU `nolioExerciseId`) — pas de mélange (cf. halex_search_exercises).");
+        }
         if (e.reps != null && e.primary != null) {
           return err("reps et primary sont mutuellement exclusifs (un seul slot primaire) — pour du temps/distance, n'envoyez que primary + primaryUnit.");
         }

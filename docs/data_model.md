@@ -42,7 +42,7 @@
 * `credentials_ciphertext` — `TEXT NOT NULL` — identifiants chiffrés en AES-256-GCM
 * `last_sync_at` — `INTEGER` — horodatage de la dernière vérification
 * `last_sync_error` — `TEXT` — dernier message d'erreur (sans secret)
-* `revoked_at` — `INTEGER NULL` — **révocation auto-service** (Garmin SSO) : horodatage posé par l'**athlète** via `/garmin-revoke/<code>` ; `NULL` = non révoqué. La connexion **persiste** (compte visible ROUGE « Révoqué » dans l'UI) mais la `refresh_token` est **jetée au repos** (`credentials_ciphertext` re-chiffrée vide) + cache « live » purgé → plus aucune donnée ne transite (les lectures LIVE filtrent `revoked_at IS NULL` ; le sync saute la connexion). Cf. `docs/features/garmin.md` § 1quinquies.
+* `revoked_at` — `INTEGER NULL` — **révocation auto-service** (Garmin SSO) : horodatage posé par l'**athlète** via `/garmin-revoke/<code>` ; `NULL` = non révoqué. La connexion **persiste** (compte au statut « Révoqué » dans l'UI) mais la `refresh_token` est **supprimée définitivement au repos** (le champ chiffré est ré-encodé vide) et le cache « live » est purgé → plus aucune donnée ne transite (les lectures en direct filtrent `revoked_at IS NULL` ; le sync saute la connexion). Cf. [garmin.md](features/garmin.md) § 1quinquies.
 * `created_at` — `INTEGER`
 
 ### `platform_accounts` — Comptes externes découverts (Zone 1)
@@ -70,16 +70,16 @@
 * `attempts` — `INTEGER NOT NULL` (défaut `0`) — 3 échecs de credentials = lien **verrouillé**
 * `created_at` / `expires_at` — `INTEGER` — TTL **30 min**
 * `consumed_at` — `INTEGER NULL` — `NULL` = actif ; horodatage de **consommation** (usage unique : une 2ᵉ POST sur un lien consommé est `404`)
-* Un lien valide le flux SSO d'office (e-mail + mot de passe saisis par l'**athlète** dans sa page publique, sans session) ; après la 1ʳᵉ connexion réussie, HALex **jette** l'e-mail + le mot de passe — seule la `refresh_token` DI persiste (chiffrée dans `platform_connections.credentials_ciphertext`, cf. `docs/features/garmin.md` § 1quater).
+* Un lien valide le flux SSO d'office (e-mail + mot de passe saisis par l'**athlète** dans sa page publique, sans session) ; après la 1ʳᵉ connexion réussie, HALex **jette** l'e-mail + le mot de passe — seule la `refresh_token` DI persiste (chiffrée dans `platform_connections.credentials_ciphertext`, cf. [garmin.md](features/garmin.md) § 1quater).
 
 ### `garmin_revokes` — Liens de révocation auto-service (Zone 1)
 * `id` — `TEXT PK` (UUID)
 * `connection_id` — `FK` → `platform_connections.id` (`ON DELETE CASCADE`) — **1 code par connexion** (`UNIQUE`, index `uq_garmin_revokes_connection`) : régénérer **remplace** l'ancien
 * `code_hash` — `TEXT NOT NULL` — **SHA-256** du code (le code en clair n'est **jamais** stocké — affiché une fois à la génération, recherche par hachage)
 * `created_at` — `INTEGER`
-* L'**athlète** ouvre la page publique sans session (`/garmin-revoke/<code>`) et révoque l'accès à SON compte Garmin : la connexion est **marquée** `revoked_at` (pas de suppression — le compte reste ROUGE « Révoqué »), sa `refresh_token` est **jetée au repos** (re-chiffrage vide) et le cache « live » est purgé → **plus aucune donnée ne transite**. Idempotence : 2ᵉ POST = succès. Une fois révoquée, plus de lien à générer (`409`). Le « Supprimer » (purge total) cascade sur la table. Cf. `docs/features/garmin.md` § 1quinquies.
+* L'**athlète** ouvre la page publique sans session (`/garmin-revoke/<code>`) et révoque l'accès à SON compte Garmin : la connexion est **marquée** `revoked_at` (pas de suppression — compte au statut « Révoqué »), sa `refresh_token` est **supprimée définitivement au repos** et le cache « live » est purgé → **plus aucune donnée ne transite**. Idempotence : 2ᵉ POST = succès ; une fois révoquée, plus de lien à générer (`409`). Le « Supprimer » (purge total) cascade sur la table. Cf. [garmin.md](features/garmin.md) § 1quinquies.
 
-### Absence de tables `workouts` / `metrics` (lecture LIVE)
+### Absence de tables `workouts` / `metrics` (lecture en direct)
 Les séances et les métriques ne sont **pas persistées** en base : elles sont lues en direct par le pare-feu (`src/privacy/filter.ts`) lors de chaque requête Zone 2 (résolution du compte lié → déchiffrement des identifiants en Zone 1 → `fetchWorkouts` / `fetchMetrics` → application de la politique et épurement).
 
 ### `field_exposure_policies` — Gouvernance champ par champ
@@ -134,12 +134,12 @@ Les manifestes sont définis dans `src/connectors/nolio/connector.ts`, `src/conn
 
 ---
 
-## 4. Flux de Vérification et Lecture LIVE
+## 4. Flux de Vérification et Lecture en direct
 
 1. `POST /api/v1/connections` — chiffre (AES-256-GCM) et enregistre les identifiants dans `platform_connections`.
 2. `POST /api/v1/connections/:id/sync` — `SyncOrchestrator` (`src/sync/orchestrator.ts`) déchiffre les identifiants en Zone 1 et met à jour les comptes découverts dans `platform_accounts` (sans copier de séances ni de métriques). Toute erreur (réseau, auth, quota) est consignée dans `last_sync_error`.
 3. `POST /api/v1/athletes/:id/links` — rattache un compte externe à `ATH-XXX` (l'index unique empêche qu'un même compte soit lié à plusieurs athlètes).
-4. **Lecture LIVE (MCP / API)** — le pare-feu interroge directement la plateforme pour le compte lié, sans copie locale ni synchronisation préalable. Chaque requête entraîne donc un appel réseau vers la plateforme.
+4. **Lecture en direct (MCP / API)** — le pare-feu interroge directement la plateforme pour le compte lié, sans copie locale ni synchronisation préalable. Chaque requête entraîne donc un appel réseau vers la plateforme.
 
 ---
 

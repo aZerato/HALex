@@ -180,7 +180,7 @@ async function structuredBlocks(library: ExerciseLibrary, plan: PlanInput): Prom
   const order: string[] = [];
   const groups = new Map<string, PlannedExercise[]>();
   for (const e of plan.exercises ?? []) {
-    const key = e.superset?.trim() ? "s:" + e.superset.trim() : "e:" + e.exerciseId;
+    const key = e.superset?.trim() ? "s:" + e.superset.trim() : "e:" + e.exerciseId!;
     if (!groups.has(key)) {
       groups.set(key, []);
       order.push(key);
@@ -192,7 +192,7 @@ async function structuredBlocks(library: ExerciseLibrary, plan: PlanInput): Prom
     const exs = groups.get(key)!;
     const label = key.startsWith("s:") ? key.slice(2) : undefined;
     const first = exs[0]!;
-    const title = first.blockTitle?.trim() || label || (await exerciseTitle(library, first.exerciseId));
+    const title = first.blockTitle?.trim() || label || (await exerciseTitle(library, first.exerciseId!));
     const instruction = first.blockInstruction?.trim() || undefined;
     blocks.push({ title, instruction, exercises: exs.map(toExerciseSpec) });
   }
@@ -220,7 +220,8 @@ async function exerciseTitle(library: ExerciseLibrary, id: number): Promise<stri
  * ambiguïtés lèvent AVANT écriture).
  */
 export function toExerciseSpec(e: PlannedExercise): ExerciseSpec {
-  const spec: ExerciseSpec = { id: e.exerciseId };
+  // `exerciseId` garanti par la validation de `planWorkout` (STRUCTURÉE TH).
+  const spec: ExerciseSpec = { id: e.exerciseId! };
   if (e.sets != null) spec.sets = e.sets;
   // Slot primaire : `reps` (répétitions) OU `primary` (temps/distance/…) —
   // pas les deux (un seul slot primaire par série).
@@ -490,6 +491,23 @@ export const trainHeroicConnector: PlatformConnector = {
   ): Promise<PlanResult> {
     const creds = credsSchema.parse(credsRaw);
     const structured = (plan.exercises ?? []).length > 0;
+    // STRUCTURÉE TH : chaque exercice doit porter l'`exerciseId` (résolu par
+    // halex_search_exercises) — refus lisible AVANT écriture (dry-run, brouillon
+    // ou réel).
+    if (structured) {
+      const exs = plan.exercises ?? [];
+      for (let i = 0; i < exs.length; i++) {
+        if (exs[i]!.exerciseId == null) {
+          return {
+            ok: false,
+            dryRun: plan.dryRun,
+            date: plan.date,
+            name: plan.name,
+            message: `TrainHeroic : exercice n°${i + 1} sans « exerciseId » (résolu par halex_search_exercises).`,
+          };
+        }
+      }
+    }
     if (isMockBase()) {
       if (plan.dryRun) {
         // DRY-RUN brouillon : rien n'est écrit dans l'état partagé (la

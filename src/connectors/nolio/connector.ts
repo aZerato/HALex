@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type {
+  ExerciseMatch,
   FieldManifestEntry,
   PassthroughRequest,
   PassthroughResponse,
@@ -221,6 +222,16 @@ interface SportRow {
   name: string;
   slug?: string;
 }
+/**
+ * Exercice du CATALOGUE Nolio (`GET /library/exercises/`) : l'id opaque
+ * `exf_…` + le nom. Nolio n'expose PAS de groupes musculaires (seuls
+ * Work/Load/Tempo/Laterality) : la recherche est par NOM uniquement.
+ */
+interface NolioExerciseRow {
+  id: string;
+  name: string;
+  slug?: string;
+}
 
 /**
  * Correspondance des `item` `mti_…` vers nos clés canoniques.
@@ -243,7 +254,24 @@ function canonicalKeyFor(item: { key?: string; name: string }): string | null {
  * externe, uniquement le récapitulatif de la demande. Symétrique mock/réel
  * (la preview porte le même contenu dans les deux branches).
  */
-function nolioPlanPreview(plan: PlanInput): string {
+function nolioPlanPreview(plan: PlanInput, structured: boolean): string {
+  if (structured) {
+    const parts: string[] = [];
+    for (const e of plan.exercises ?? []) {
+      const sets = e.sets ?? 1;
+      const timed = e.primary != null;
+      const primary = timed ? (Array.isArray(e.primary) ? (e.primary[e.primary.length - 1] as number) : (e.primary as number)) : null;
+      const reps = !timed && e.reps != null ? (Array.isArray(e.reps) ? (e.reps[e.reps.length - 1] as number) : (e.reps as number)) : null;
+      const end = timed ? `${primary} ${e.primaryUnit ?? ""}`.trim() : `${reps} reps`;
+      let s = `${sets} × ${end}`;
+      if (e.weight != null) {
+        const w = Array.isArray(e.weight) ? (e.weight[e.weight.length - 1] as number) : (e.weight as number);
+        s += ` @ ${w} ${e.weightUnit ?? "kg"}`;
+      }
+      parts.push(s);
+    }
+    return `Séance « ${plan.name} » — Nolio, ${plan.date} — STRUCTURÉE (force), sport « ${plan.sportName} », ${parts.length} exercice(s) : ${parts.join(" ; ")}.`;
+  }
   const parts: string[] = [`sport « ${plan.sportName} »`];
   if (plan.time) parts.push(`départ ${plan.time}`);
   if (plan.durationMin != null) parts.push(`${plan.durationMin} min`);
@@ -251,6 +279,107 @@ function nolioPlanPreview(plan: PlanInput): string {
   if (plan.rpe != null) parts.push(`RPE ${plan.rpe}`);
   if (plan.description?.trim()) parts.push(`note : « ${plan.description.trim()} »`);
   return `Séance « ${plan.name} » — Nolio, ${plan.date} — ${parts.join(", ")}.`;
+}
+
+/**
+ * CATALOGUE BROUILLON Nolio (deterministe, zéro reseau) — miroir du
+ * `GET /library/exercises/` réel pour `searchLibrary` et la validation
+ * STRUCTURÉE en brouillon.
+ */
+const MOCK_NOLIO_LIBRARY: NolioExerciseRow[] = [
+  { id: "exf_squat", name: "Squat" },
+  { id: "exf_goblet_squat", name: "Goblet Squat" },
+  { id: "exf_deadlift", name: "Deadlift" },
+  { id: "exf_bench_press", name: "Bench Press" },
+  { id: "exf_overhead_press", name: "Overhead Press" },
+  { id: "exf_lat_pulldown", name: "Lat Pulldown" },
+  { id: "exf_dumbbell_curl", name: "Dumbbell Curl" },
+  { id: "exf_plank", name: "Plank" },
+  { id: "exf_running", name: "Running" },
+];
+
+/** Recherche brouillon Nolio : toutes les tokens doivent être dans le nom. */
+function nolioMockSearch(query: string, limit: number): ExerciseMatch[] {
+  const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return MOCK_NOLIO_LIBRARY.filter((e) => tokens.every((t) => e.name.toLowerCase().includes(t)))
+    .slice(0, limit)
+    .map((e) => ({ title: e.name, nolioExerciseId: e.id }));
+}
+
+/**
+ * Validation STRUCTURÉE Nolio contre le catalogue (le `exf_…` doit exister) —
+ * échec = rien d'écrit. Chaque exercice doit : porter `nolioExerciseId`,
+ * exister au catalogue, et porter `reps` OU `primary`+`primaryUnit`
+ * (pas d'exercice sans terminaison). Renvoie `null` si OK, sinon message.
+ */
+function validateNolioStrengthPlan(plan: PlanInput, byId: Map<string, NolioExerciseRow>): string | null {
+  const exs = plan.exercises ?? [];
+  if (exs.length === 0) return "Nolio : planification STRUCTURÉE vide (aucun exercice).";
+  for (let i = 0; i < exs.length; i++) {
+    const e = exs[i]!;
+    if (!e.nolioExerciseId) {
+      return `Nolio : exercice n°${i + 1} sans « nolioExerciseId » (l'id exf_… du catalogue, via halex_search_exercises).`;
+    }
+    if (!byId.has(e.nolioExerciseId)) {
+      return `Nolio : exercice n°${i + 1} inconnu du catalogue (${e.nolioExerciseId}) — vérifiez l'id via halex_search_exercises.`;
+    }
+    const hasReps = e.reps != null;
+    const hasPrimary = e.primary != null;
+    if (hasReps && hasPrimary) return `Nolio : exercice n°${i + 1} : « reps » et « primary » sont mutuellement exclusifs.`;
+    if (!hasReps && !hasPrimary) return `Nolio : exercice n°${i + 1} sans « reps » ni « primary » (un exercice doit être en répétitions OU en temps).`;
+    if (hasPrimary && !(e.primaryUnit ?? "").trim()) return `Nolio : exercice n°${i + 1} : « primaryUnit » requis avec « primary ».`;
+  }
+  return null;
+}
+
+/**
+ * `plan.exercises` → structure `workout` Nolio (array de blocs `kind:
+ * "exercise"`). Un seul bloc par exercice ; les tableaux par série
+ * (`weight`/`reps`) sont aplatis sur la valeur de TRAVAIL (dernière) — la
+ * structure Nolio n'a pas de progression par série dans un bloc.
+ */
+function buildNolioWorkout(plan: PlanInput): Record<string, unknown>[] {
+  const blocks: Record<string, unknown>[] = [];
+  for (const e of plan.exercises ?? []) {
+    const block: Record<string, unknown> = { kind: "exercise", exercise: e.nolioExerciseId };
+    if (e.sets != null) block.sets = e.sets;
+    const timed = e.primary != null;
+    if (!timed && e.reps != null) block.reps = Array.isArray(e.reps) ? (e.reps[e.reps.length - 1] as number) : (e.reps as number);
+    if (timed) {
+      block.primary = Array.isArray(e.primary) ? (e.primary[e.primary.length - 1] as number) : (e.primary as number);
+      block.primaryUnit = e.primaryUnit;
+    }
+    if (e.weight != null) {
+      block.weight = Array.isArray(e.weight) ? (e.weight[e.weight.length - 1] as number) : (e.weight as number);
+      block.weightUnit = e.weightUnit ?? "kg";
+    }
+    if (e.rest != null) block.rest = e.rest;
+    if (e.rpe != null) block.rpe = e.rpe;
+    blocks.push(block);
+  }
+  return blocks;
+}
+
+/**
+ * Notes/avertissements de validation STRUCTURÉE Nolio (dry-run) : ce que le
+ * corps Nolio porte réellement vs. la demande (aplattit les tableaux par
+ * série). Jamais d'identifiant.
+ */
+function nolioStructuredAdvisories(plan: PlanInput): { notes: string[]; warnings: string[] } {
+  const notes: string[] = [];
+  const warnings: string[] = [];
+  for (const e of plan.exercises ?? []) {
+    if (Array.isArray(e.weight) && e.weight.length > 1) {
+      notes.push("Charge par série : seule la valeur de travail (dernière) est portée dans le bloc Nolio (pas de progression par série).");
+    }
+    if (Array.isArray(e.reps) && e.reps.length > 1) {
+      notes.push("Répétitions par série : seul le nombre de travail (dernier) est porté dans le bloc Nolio.");
+    }
+    if (e.rpe != null) {
+      notes.push("RPE par exercice : porté dans le bloc Nolio (le RPE de séance est ignoré).");
+    }
+  }
+  return { notes, warnings };
 }
 
 export const nolioConnector: PlatformConnector = {
@@ -376,36 +505,68 @@ export const nolioConnector: PlatformConnector = {
       .map(([date, valuesMap]) => ({ date, values: valuesMap }));
   },
 
+  /**
+   * BIBLIOTHÈQUE d'exercices Nolio (`GET /library/exercises/`) — la surface
+   * de `halex_search_exercises` (source `nolio`) : l'agent « fait le lien »
+   * nom → `exf_…` avant la planification STRUCTURÉE (validée contre ce
+   * catalogue). Nolio n'expose PAS de groupes musculaires : recherche par
+   * NOM uniquement. Brouillon : catalogue déterministe (zéro réseau).
+   */
+  async searchLibrary(credsRaw: Record<string, string>, query: string, limit: number): Promise<ExerciseMatch[]> {
+    const creds = nolioCredsSchema.parse(credsRaw);
+    if (isMockBase()) {
+      return nolioMockSearch(query, limit);
+    }
+    const rows = await listAll<NolioExerciseRow>(creds, "/library/exercises/");
+    const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return rows
+      .filter((e) => tokens.every((t) => e.name.toLowerCase().includes(t)))
+      .slice(0, limit)
+      .map((e) => ({ title: e.name, nolioExerciseId: e.id }));
+  },
+
   async planWorkout(
     credsRaw: Record<string, string>,
     account: PlatformAccountRef,
     plan: PlanInput,
   ): Promise<PlanResult> {
     const creds = nolioCredsSchema.parse(credsRaw);
-    // Nolio n'a PAS de bibliothèque d'exercices : la planification STRUCTURÉE
-    // (`exercises`) est refusée sans ambiguïté — la planification Nolio est
-    // TEXTE (sport du catalogue + distance/RPE/durée).
-    if ((plan.exercises ?? []).length > 0) {
-      return {
-        ok: false,
-        dryRun: plan.dryRun,
-        date: plan.date,
-        name: plan.name,
-        message:
-          "Nolio : la planification STRUCTURÉE (bibliothèque d'exercices) n'est pas implémentée — " +
-          "passez une planification TEXTE (`sportName`) ou visez `source: \"trainheroic\"`.",
-      };
+    const structured = (plan.exercises ?? []).length > 0;
+    // STRUCTURÉE : chaque exercice doit porter `nolioExerciseId` (résolu par
+    // halex_search_exercises) — refus lisible AVANT écriture (dry-run,
+    // brouillon ou réel).
+    if (structured) {
+      const exs = plan.exercises ?? [];
+      for (let i = 0; i < exs.length; i++) {
+        if (!exs[i]!.nolioExerciseId) {
+          return {
+            ok: false,
+            dryRun: plan.dryRun,
+            date: plan.date,
+            name: plan.name,
+            message: `Nolio : exercice n°${i + 1} sans « nolioExerciseId » (l'id exf_… du catalogue, via halex_search_exercises).`,
+          };
+        }
+      }
     }
+    // Nolio est une API à SPORT : `sportName` est requis (TEXTE et STRUCTURÉE).
     if (!plan.sportName) {
       return {
         ok: false,
         dryRun: plan.dryRun,
         date: plan.date,
         name: plan.name,
-        message: "Planification Nolio (TEXTE) : `sportName` requis (sport du catalogue Nolio).",
+        message: "Planification Nolio : « sportName » requis (sport du catalogue Nolio).",
       };
     }
     if (isMockBase()) {
+      // STRUCTURÉE brouillon : validation contre le catalogue brouillon
+      // (échec = rien d'écrit), même en dry-run.
+      if (structured) {
+        const byId = new Map(MOCK_NOLIO_LIBRARY.map((e) => [e.id, e]));
+        const v = validateNolioStrengthPlan(plan, byId);
+        if (v) return { ok: false, dryRun: plan.dryRun, date: plan.date, name: plan.name, message: v };
+      }
       if (plan.dryRun) {
         // DRY-RUN brouillon : rien n'est écrit dans l'état partagé (la
         // preview est la même que sur l'API réelle).
@@ -414,8 +575,9 @@ export const nolioConnector: PlatformConnector = {
           dryRun: true,
           date: plan.date,
           name: plan.name,
-          message: `Dry-run Nolio : le corps est validé, rien d'écrit.`,
-          preview: nolioPlanPreview(plan),
+          message: `Dry-run Nolio : validation OK, rien d'écrit.`,
+          preview: nolioPlanPreview(plan, structured),
+          ...(structured ? { advisories: nolioStructuredAdvisories(plan) } : {}),
         };
       }
       // Écriture brouillon : la séance entre dans l'état partagé — visible
@@ -429,6 +591,16 @@ export const nolioConnector: PlatformConnector = {
         name: plan.name,
         message: `Séance ajoutée au brouillon Nolio pour le ${plan.date} (visible à la lecture LIVE suivante).`,
       };
+    }
+    // STRUCTURÉE réelle : validation des `exf_…` contre le catalogue AVANT
+    // tout (échec = rien d'écrit).
+    let workout: Record<string, unknown>[] | undefined;
+    if (structured) {
+      const catalog = await listAll<NolioExerciseRow>(creds, "/library/exercises/");
+      const byId = new Map(catalog.map((e) => [e.id, e]));
+      const v = validateNolioStrengthPlan(plan, byId);
+      if (v) return { ok: false, dryRun: plan.dryRun, date: plan.date, name: plan.name, message: v };
+      workout = buildNolioWorkout(plan);
     }
     const sport = await resolveSport(creds, plan.sportName);
     if (!sport) {
@@ -444,6 +616,7 @@ export const nolioConnector: PlatformConnector = {
     if (plan.durationMin) body.duration = { value: plan.durationMin, unit: "min" };
     if (plan.distanceKm) body.distance = { value: plan.distanceKm, unit: "km" };
     if (plan.rpe != null) body.rpe = plan.rpe;
+    if (workout) body.workout = workout;
     // Le compte propre n'est nommé ni par `athletes` ni par `group`.
     if (account.externalId !== "self") body.athletes = [account.externalId];
     if (plan.dryRun) {
@@ -460,7 +633,8 @@ export const nolioConnector: PlatformConnector = {
         date: plan.date,
         name: plan.name,
         message: `Dry-run Nolio : le corps est validé par l'API, rien d'écrit.`,
-        preview: nolioPlanPreview(plan),
+        preview: nolioPlanPreview(plan, structured),
+        ...(structured ? { advisories: nolioStructuredAdvisories(plan) } : {}),
       };
     }
     const res = await nolioFetch(creds, "/planned/trainings/", {

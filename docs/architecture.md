@@ -22,11 +22,11 @@
 │  ZONE 1 : CŒUR PRIVÉ HALex (Local / Auto-hébergé)               │
 │  • Coffre-fort des connexions par plateforme                    │
 │  • Référentiel privé : Nom réel <-> ATH-042 (Pseudo) <-> Comptes│
-│  • Lecture LIVE des séances/métriques (pas de copie locale)     │
+│  • Lecture en direct des séances/métriques (pas de copie locale) │
 │  • Registre de gouvernance champ par champ (Opt-in + Warning)   │
 └───────────────────────────────┬─────────────────────────────────┘
                                 │
-                    [ Privacy Firewall / Filter ]
+                    [ Pare-feu de confidentialité ]
           (Supprime PII, GPS, IDs externes & champs masqués)
                                 │
                                 ▼
@@ -76,11 +76,18 @@ halex/
 ├── AGENTS.md
 ├── docs/
 │   ├── architecture.md
+│   ├── config.md                 # Obtention des credentials plateformes
 │   ├── data_model.md
+│   ├── deploy.md                 # Déploiement (Docker + Caddy)
+│   ├── dev.md
+│   ├── env.md                    # Variables d'environnement (source unique)
 │   └── features/
+│       ├── coach_ui.md           # Espace Coach (connexions, liaison, gouvernance)
 │       ├── confidentiality_proxy.md  # Contrat PlatformConnector + pare-feu
-│       ├── coach_ui.md               # Espace Coach (connexions, liaison, gouvernance)
-│       └── mcp.md                    # Serveur MCP & API anonymisée (Zone 2)
+│       ├── garmin.md             # Garmin : 3 modes d'auth, lien temporaire,
+│       │                           #   révocation, catalogue d'exercices
+│       ├── mcp.md                # Serveur MCP & API anonymisée (Zone 2)
+│       └── mock.md               # Mode brouillon (sandbox en mémoire)
 ├── src/
 │   ├── index.ts                      # Point d'entrée principal (App Web/API + MCP HTTP)
 │   ├── app.ts                        # Assemblage Fastify : UI statique + API privées + /mcp
@@ -96,10 +103,12 @@ halex/
 │   ├── connectors/
 │   │   ├── contract.ts / registry.ts # Interface PlatformConnector + FieldManifest
 │   │   ├── mock.ts / mock-state.ts   # Fixtures déterministes et état brouillon en mémoire
-│   │   ├── garmin/                   # Connecteur Garmin (clé API lecture seule + SSO e-mail+mdp + SSO « sans mot de passe » [lien temporaire, refresh_token DI, refresh silencieux], sso.ts)
+│   │   ├── garmin/                   # Connecteur Garmin (clé API lecture seule + SSO e-mail+mdp
+│   │   │                               #   + SSO « sans mot de passe » [lien temporaire, refresh_token
+│   │   │                               #   DI, refresh silencieux], sso.ts, exercises.json embarqué)
 │   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
 │   │   └── trainheroic/              # Connecteur TrainHeroic (@trainheroic-unofficial)
-│   ├── sync/orchestrator.ts          # Vérification des comptes (lecture LIVE, sans copie)
+│   ├── sync/orchestrator.ts          # Vérification des comptes (lecture en direct, sans copie)
 │   ├── privacy/
 │   │   ├── policy-service.ts         # Règles par coach (global + surcharge athlète) + audit
 │   │   ├── filter.ts                 # Pare-feu : pseudonymisation + allowlist avant Zone 2
@@ -120,29 +129,10 @@ halex/
 
 ## 5. Variables d'Environnement (`.env`)
 
-* **Chiffrement & serveur :**
-  * `HALEX_MASTER_KEY` : clé secrète de 32 octets (hex/base64) pour chiffrer les secrets en base. Générée automatiquement en mode `600` si absente au premier lancement.
-  * `HALEX_PORT` / `HALEX_HOST` : port et interface d'écoute (défaut : `127.0.0.1:3400`).
-  * `HALEX_MCP_HTTP_ENABLED` : `true|false` pour exposer `/mcp` en Streamable HTTP.
-  * `HALEX_TRUST_PROXY` : `true` derrière Caddy (permet de lire `X-Forwarded-For` et de marquer les cookies `Secure`).
-  * `HALEX_LOG_LEVEL` : niveau de logs Fastify (`info`, `error`, `silent`…).
-* **Bases de données :**
-  * `HALEX_DB_PATH` : base SQLite réelle (défaut : `./data/halex.db`).
-  * `HALEX_MOCK_DB_PATH` : base SQLite brouillon (défaut : `./data/halex-mock.db`).
-* **Mode brouillon (sandbox en mémoire) :**
-  * `HALEX_MOCK_NOLIO` / `HALEX_MOCK_TRAINHEROIC` / `HALEX_MOCK_GARMIN` : `true|false`, activent indépendamment une fausse API en mémoire (zéro requête réseau) pour simuler les lectures et écritures d'un agent.
-  * Dès qu'au moins une de ces variables est active, l'application et le MCP basculent sur `HALEX_MOCK_DB_PATH` afin de ne jamais polluer la base réelle. Un redémarrage réinitialise les fixtures en mémoire (`npm run mock:reset` réinitialise le fichier SQLite brouillon).
-* **Authentification & bootstrap :**
-  * `HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD` : requis uniquement au premier lancement (base vide) pour créer le premier compte administrateur. Ces variables ne sont plus lues ensuite.
-  * Les nouveaux coachs sont créés par l'administrateur depuis l'interface (le secret TOTP et la clé MCP générés ne sont affichés qu'une seule fois).
-  * `HALEX_MCP_COACH` *(optionnel)* : nom d'utilisateur du coach utilisé en mode MCP STDIO (inutile en HTTP, où la clé Bearer identifie le coach).
+Toutes les variables sont documentées dans [env.md](env.md) (source unique de vérité) : sécurité (`HALEX_MASTER_KEY`, `HALEX_LOG_LEVEL`), serveur (`HALEX_PORT`, `HALEX_HOST`, `HALEX_MCP_HTTP_ENABLED`, `HALEX_TRUST_PROXY`), bases (`HALEX_DB_PATH`, `HALEX_MOCK_DB_PATH`), mode brouillon (`HALEX_MOCK_*` — voir [mock.md](features/mock.md)), premier lancement (`HALEX_ADMIN_USERNAME` / `HALEX_ADMIN_PASSWORD`) et MCP STDIO (`HALEX_MCP_COACH`).
 
 ---
 
 ## 6. Déploiement (Docker + Caddy)
 
-* **Image (`Dockerfile`) :** build multi-stage sur `node:22-slim` (glibc requis pour `better-sqlite3`). L'interface Vite est compilée durant le build et seules les dépendances de production sont conservées. Le processus tourne sous l'utilisateur `node`, expose le port `3400` et dispose d'un healthcheck sur `GET /healthz`.
-* **Persistance :** les deux bases SQLite (réelle et brouillon) sont stockées dans le volume Docker nommé `halex-data` monté sur `/data` (`HALEX_DB_PATH=/data/halex.db` et `HALEX_MOCK_DB_PATH=/data/halex-mock.db`).
-* **Configuration :** les secrets et variables de bootstrap sont injectés via `env_file` (jamais copiés dans l'image). `HALEX_HOST=0.0.0.0` est défini dans `docker-compose.yml`.
-* **TLS & Reverse Proxy (Caddy) :** Caddy gère automatiquement les certificats Let's Encrypt (ports `80` et `443`) et redirige `https://<domaine>/halex/` (ainsi que `/halex/mcp`) vers `halex:3400` en retirant le préfixe `/halex`. Le `Caddyfile` est généré par `npm run package:prod` à partir de `Caddyfile.template` et de `HALEX_DEPLOY_HOST` (`.env.prod`).
-* **Lancement & MCP STDIO :** `docker compose up -d --build`. Le serveur MCP en mode STDIO n'est pas exécuté dans le conteneur web : il est lancé directement par l'agent (ex. Hermes) avec le même `.env` et un accès au même dossier de données. Pour réinitialiser le brouillon dans le conteneur : `docker compose exec halex npm run mock:reset`.
+Voir [deploy.md](deploy.md) (source unique de vérité) : génération du package (`npm run package:prod`), `docker compose up -d --build`, TLS Let's Encrypt, volume `halex_data`, sauvegarde. Points clés : Caddy redirige `https://<domaine>/halex/` vers `halex:3400` en retirant le préfixe `/halex` ; les deux bases SQLite vivent dans le volume ; ⚠️ ne **jamais** changer `HALEX_MASTER_KEY` sur une base existante.

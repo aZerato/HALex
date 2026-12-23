@@ -498,15 +498,16 @@ let garminConnId = "";
   const structJson = JSON.parse(structRes.content[0]!.text) as { results: { ok: boolean }[] };
   ok(!structRes.isError && structJson.results.length === 1 && structJson.results.every((r) => r.ok), "structurée TH : plan (agent) écrit dans la fausse API");
   ok((await liveCountTh()) === structBase + 1, "structurée TH : la séance se lit EN DIRECT (LIVE)");
-  // Nolio : la planification STRUCTURÉE est REFUSÉE (pas de bibliothèque).
+  // Nolio : la référence CROISÉE est REFUSÉE — un `exerciseId` TrainHeroic ne
+  // vaut rien sur Nolio (il faut le `nolioExerciseId` exf_… de SA bibliothèque).
   const structNolio = (await clientS.callTool({
     name: "halex_plan_workout",
-    arguments: { athleteId: "ATH-001", source: "nolio", name: "X struct", date: d2, exercises: [{ exerciseId: sq.exerciseId, sets: 1, reps: 1 }] },
+    arguments: { athleteId: "ATH-001", source: "nolio", name: "X struct", date: d2, sportName: "Force", exercises: [{ exerciseId: sq.exerciseId, sets: 1, reps: 1 }] },
   })) as { content: { text: string }[]; isError: boolean };
   const structNolioJson = JSON.parse(structNolio.content[0]!.text) as { results: { ok: boolean; message: string }[] };
   ok(
-    !structNolio.isError && structNolioJson.results.length === 2 && structNolioJson.results.every((r) => !r.ok && /STRUCTURÉE/.test(r.message)),
-    "Nolio : la planification STRUCTURÉE est refusée (pas de bibliothèque)",
+    !structNolio.isError && structNolioJson.results.length === 2 && structNolioJson.results.every((r) => !r.ok && /nolioExerciseId/.test(r.message)),
+    "Nolio : la référence croisée (exerciseId TH) est REFUSÉE — il faut le nolioExerciseId",
   );
   // TEXTE sans sportName : Nolio refusé, TH accepte (bloc texte sans sport).
   const noSport = (await clientS.callTool({
@@ -574,6 +575,69 @@ let garminConnId = "";
   );
   ok((await liveCount("trainheroic")) === thBase, "dry-run TH TEXTE : RIENT n'est écrit (compteur inchangé)");
   await clientD.close();
+}
+
+// 4f-ter. STRUCTURÉE NOLIO (bibliothèque exf_… + écriture) — clé A.
+{
+  const clientN = new Client({ name: "e2e-nolio-struct", version: "0" });
+  await clientN.connect(mcpTransport(base, keyA));
+  const d = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const liveCount = () =>
+    clientN.callTool({ name: "halex_get_workouts", arguments: { athleteId: "ATH-001", source: "nolio", startDate: d, endDate: d } })
+      .then((r) => (JSON.parse((r as { content: { text: string }[] }).content[0]!.text) as { workouts: unknown[] }).workouts.length);
+  // Recherche : la bibliothèque Nolio (catalogue exf_…) — nom uniquement.
+  const searchRes = (await clientN.callTool({
+    name: "halex_search_exercises",
+    arguments: { athleteId: "ATH-001", source: "nolio", query: "squat", limit: 5 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const searchJson = JSON.parse(searchRes.content[0]!.text) as { alias: string; matches: { nolioExerciseId?: string; title: string }[] };
+  ok(
+    !searchRes.isError && searchJson.alias === "Faucon" && searchJson.matches.length > 0 &&
+      searchJson.matches.every((m) => typeof m.nolioExerciseId === "string" && m.nolioExerciseId.startsWith("exf_")),
+    "Nolio bibliothèque : recherche « squat » → ids exf_… (ATH-001)",
+  );
+  const sq = searchJson.matches.find((m) => /squat/i.test(m.title))!;
+  const nBase = await liveCount();
+  // Écriture STRUCTURÉE : référence exf_… + sportName → la séance se lit LIVE.
+  const structRes = (await clientN.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-001", source: "nolio", name: "Squat struct Nolio", date: d, sportName: "Force",
+      exercises: [{ nolioExerciseId: sq.nolioExerciseId, sets: 3, reps: 8, weight: 60, weightUnit: "kg" }],
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const structJson = JSON.parse(structRes.content[0]!.text) as { results: { ok: boolean }[] };
+  ok(!structRes.isError && structJson.results.length === 2 && structJson.results.every((r) => r.ok), "Nolio structurée : plan (agent) écrit dans la fausse API (2 comptes)");
+  ok((await liveCount()) === nBase + 2, "Nolio structurée : les 2 séances se lisent EN DIRECT (LIVE)");
+  // DRY-RUN : valide SANS rien écrire (compteur inchangé) + preview.
+  const dryRes = (await clientN.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-001", source: "nolio", name: "Squat dry Nolio", date: d, sportName: "Force",
+      exercises: [{ nolioExerciseId: sq.nolioExerciseId, sets: 3, reps: 8 }], dryRun: true,
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const dryJson = JSON.parse(dryRes.content[0]!.text) as { results: { ok: boolean; dryRun?: boolean; preview?: string }[] };
+  ok(
+    !dryRes.isError && dryJson.results.length === 2 && dryJson.results.every((r) => r.ok && r.dryRun === true && typeof r.preview === "string" && r.preview.length > 0),
+    "dry-run Nolio STRUCTURÉE : validée (dryRun: true) + preview, 2 comptes",
+  );
+  ok((await liveCount()) === nBase + 2, "dry-run Nolio STRUCTURÉE : RIENT n'est écrit (compteur inchangé)");
+  // CATALOGUE : un exf_… inconnu est REFUSÉ (rien d'écrit).
+  const badRes = (await clientN.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-001", source: "nolio", name: "Squat bad Nolio", date: d, sportName: "Force",
+      exercises: [{ nolioExerciseId: "exf_inconnu", sets: 1, reps: 1 }],
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const badJson = JSON.parse(badRes.content[0]!.text) as { results: { ok: boolean; message: string }[] };
+  ok(
+    !badRes.isError && badJson.results.length === 2 && badJson.results.every((r) => !r.ok && /inconnu du catalogue/.test(r.message)),
+    "Nolio : un exf_… inconnu du catalogue est REFUSÉ (rien d'écrit)",
+  );
+  ok((await liveCount()) === nBase + 2, "Nolio : l'échec de catalogue n'écrit rien (compteur inchangé)");
+  await clientN.close();
 }
 
 // 4g. HISTORIQUE TrainHeroic (lecture LIVE, au-delà de 90 j) — clé A.
@@ -793,6 +857,63 @@ let garminConnId = "";
   ok(wJson.workouts.some((w) => w.source === "garmin" && w.title === "Sortie 10 km SSO"), "Garmin SSO : la séance planifiée est lue LIVE sur la fiche");
   ok(wJson.workouts.some((w) => w.title === "Sortie 10 km SSO" && w.planned === true), "Garmin SSO : la séance porte `planned` (date ≥ aujourd'hui)");
 
+  // 4quater. ÉCRITURE STRUCTURÉE (force) — le catalogue EMBARQUÉ (garminExercise).
+  const gLiveCount = () =>
+    clientS.callTool({ name: "halex_get_workouts", arguments: { athleteId: "ATH-003", source: "garmin", startDate: sso30, endDate: ssoToday } })
+      .then((r) => (JSON.parse((r as { content: { text: string }[] }).content[0]!.text) as { workouts: unknown[] }).workouts.length);
+  const gStructBase = await gLiveCount();
+  // Recherche : le catalogue EMBARQUÉ (nom / groupe musculaire → category + exerciseName).
+  const gSearchRes = (await clientS.callTool({
+    name: "halex_search_exercises",
+    arguments: { athleteId: "ATH-003", source: "garmin", query: "squat", limit: 5 },
+  })) as { content: { text: string }[]; isError: boolean };
+  const gSearchJson = JSON.parse(gSearchRes.content[0]!.text) as { alias: string; matches: { garminExercise?: { category: string; exerciseName: string }; title: string }[] };
+  ok(
+    !gSearchRes.isError && gSearchJson.alias === "Chouette" && gSearchJson.matches.length > 0 &&
+      gSearchJson.matches.every((m) => m.garminExercise && typeof m.garminExercise.category === "string" && typeof m.garminExercise.exerciseName === "string"),
+    "Garmin bibliothèque : recherche « squat » → { category, exerciseName } (catalogue embarqué)",
+  );
+  const gSq = gSearchJson.matches[0]!;
+  // Écriture STRUCTURÉE : référence du catalogue → la séance se lit LIVE.
+  const gStructRes = (await clientS.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-003", source: "garmin", name: "Force struct Garmin", date: ssoToday,
+      exercises: [{ garminExercise: gSq.garminExercise, sets: 3, reps: 8, weight: 60, weightUnit: "kg" }],
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const gStructJson = JSON.parse(gStructRes.content[0]!.text) as { results: { ok: boolean }[] };
+  ok(!gStructRes.isError && gStructJson.results.length === 1 && gStructJson.results.every((r) => r.ok), "Garmin SSO structurée : plan (agent) écrit (1 compte SSO)");
+  ok((await gLiveCount()) === gStructBase + 1, "Garmin SSO structurée : la séance se lit EN DIRECT (LIVE)");
+  // DRY-RUN : valide SANS rien écrire (preview + advisories).
+  const gDryRes = (await clientS.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-003", source: "garmin", name: "Force dry Garmin", date: ssoToday,
+      exercises: [{ garminExercise: gSq.garminExercise, sets: 3, reps: 8 }], dryRun: true,
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const gDryJson = JSON.parse(gDryRes.content[0]!.text) as { results: { ok: boolean; dryRun?: boolean; preview?: string; advisories?: { notes: string[]; warnings: string[] } }[] };
+  ok(
+    !gDryRes.isError && gDryJson.results.length === 1 && gDryJson.results.every((r) => r.ok && r.dryRun === true && typeof r.preview === "string" && r.preview.length > 0 && Array.isArray(r.advisories?.notes)),
+    "dry-run Garmin STRUCTURÉE : validée (dryRun: true) + preview + advisories",
+  );
+  ok((await gLiveCount()) === gStructBase + 1, "dry-run Garmin STRUCTURÉE : RIENT n'est écrit (compteur inchangé)");
+  // CATALOGUE : une clé inconnue est REFUSÉE (rien d'écrit).
+  const gBadRes = (await clientS.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-003", source: "garmin", name: "Force bad Garmin", date: ssoToday,
+      exercises: [{ garminExercise: { category: "FAUX", exerciseName: "INO" }, sets: 1, reps: 1 }],
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const gBadJson = JSON.parse(gBadRes.content[0]!.text) as { results: { ok: boolean; message: string }[] };
+  ok(
+    !gBadRes.isError && gBadJson.results.length === 1 && gBadJson.results.every((r) => !r.ok && /inconnu du catalogue/.test(r.message)),
+    "Garmin : une clé inconnue du catalogue embarqué est REFUSÉE (rien d'écrit)",
+  );
+  ok((await gLiveCount()) === gStructBase + 1, "Garmin : l'échec de catalogue n'écrit rien (compteur inchangé)");
+
   // 5bis. MÉTRIQUES SSO : parité LECTURE avec le mode clé — le Bearer SSO lit
   //   les mêmes services ; les champs standard (pas/calories/stress) remontent,
   //   les sensibles (HRV/FC repos/sommeil/Body Battery/poids) restent MASQUÉS
@@ -815,8 +936,21 @@ let garminConnId = "";
     name: "halex_platform_call",
     arguments: { source: "garmin", athleteId: "ATH-003", method: "GET", path: "/workout-service/workouts?start=0&limit=100" },
   })) as { content: { text: string }[]; isError: boolean };
-  const ptJson = JSON.parse(ptRes.content[0]!.text) as { target: string; status: number; data: unknown };
-  ok(!ptRes.isError && ptJson.target === "ATH-003" && ptJson.status === 200 && Array.isArray(ptJson.data), "Garmin SSO : passthrough via ATH-003 (200, liste de workouts)");
+  const ptJson = JSON.parse(ptRes.content[0]!.text) as { target: string; status: number; data: Record<string, unknown>[] };
+  ok(!ptRes.isError && ptJson.target === "ATH-003" && ptJson.status === 200 && Array.isArray(ptJson.data) && ptJson.data.length > 0, "Garmin SSO : passthrough via ATH-003 (200, liste de workouts)");
+  // La fuite « author » (rapport Claude) : le bloc `author` (nom réel, PK,
+  // images de profil) et l'`ownerId` sont masqués EN ENTIER avant Zone 2.
+  const ptRow = ptJson.data[0]!;
+  ok(ptRow.author === "[masqué]" && ptRow.ownerId === "[masqué]", "Garmin SSO : passthrough — le profil `author` (nom réel, PK) et `ownerId` sont masqués avant Zone 2");
+  ok(!JSON.stringify(ptJson.data).includes("Prénom Démo"), "Garmin SSO : passthrough — aucun nom réel dans la liste épurée");
+  // L'ÉCRITURE brute du rapport : POST /workout-service/workout — le MÊME
+  // `author` traverse, et est masqué de la même façon.
+  const ptPostRes = (await clientS.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "garmin", athleteId: "ATH-003", method: "POST", path: "/workout-service/workout", body: { workoutName: "Vélo passthrough", workoutSegments: [] } },
+  })) as { content: { text: string }[]; isError: boolean };
+  const ptPostJson = JSON.parse(ptPostRes.content[0]!.text) as { status: number; data: Record<string, unknown> };
+  ok(!ptPostRes.isError && ptPostJson.status === 200 && ptPostJson.data.author === "[masqué]", "Garmin SSO : passthrough POST /workout-service/workout — `author` masqué (le cas rapporté)");
 
   await clientS.close();
 
