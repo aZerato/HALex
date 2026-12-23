@@ -18,7 +18,15 @@ import type { PolicyService } from "./policy-service.js";
  *    ne franchit qu'une fois démasqué (masquage par défaut).
  */
 
-/** Clés masquées SANS CONDITION (hard_blocked structurel). */
+/**
+ * Clés masquées SANS CONDITION (hard_blocked structurel).
+ *
+ * Les plateformes répondent dans des conventions de clés différentes
+ * (Nolio/TrainHeroic : snake_case ; Garmin : camelCase) — la liste porte les
+ * deux. Une clé absente de cette liste (ex. le `fullName`/`ownerId` Garmin)
+ * traversait vers la Zone 2 : c'est LA fuite du profil `author` sur
+ * `POST /workout-service/workout`.
+ */
 const HARD_BLOCKED_KEYS = new Set([
   // Identité
   "email",
@@ -26,6 +34,14 @@ const HARD_BLOCKED_KEYS = new Set([
   "first_name",
   "last_name",
   "full_name",
+  // camelCase (Garmin : le nom réel, et les ids de profil du compte)
+  "fullName",
+  "ownerId",
+  "userProfilePk",
+  "ownerProfilePk",
+  "profileImgNameSmall",
+  "profileImgNameMedium",
+  "profileImgNameLarge",
   "middle_name",
   "username",
   "date_of_birth",
@@ -46,6 +62,9 @@ const HARD_BLOCKED_KEYS = new Set([
   "lng",
   "latitude",
   "longitude",
+  // camelCase (Garmin : le point de départ d'une activité)
+  "startLatitude",
+  "startLongitude",
   "coordinates",
   "coordinate",
   "gps",
@@ -64,6 +83,18 @@ const HARD_BLOCKED_KEYS = new Set([
   "client_secret",
   "password",
   "secret",
+]);
+
+/**
+ * Clés dont la valeur (un PROFIL de compte — nom, images de profil, ids) est
+ * masquée **en entier** dès qu'elle apparaît : le bloc `author` d'une séance
+ * Garmin est le profil de son propriétaire (nom réel, `profileImgName*` qui
+ * embarquent le PK, `userPro`…) — du PII intégral, jamais exposé, quelle que
+ * soit la source. Masquer l'objet entier (plut que champ par champ) est
+ * robuste : un champ PII ajouté à ce bloc le serait d'office.
+ */
+const MASKED_WHOLE_KEYS = new Set([
+  "author",
 ]);
 
 export interface LinkedAccountRef {
@@ -155,6 +186,12 @@ function scrubNode(node: unknown, ctx: ScrubContext, record: (k: string) => void
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
     if (HARD_BLOCKED_KEYS.has(k)) {
+      out[k] = MASKED;
+      record(k);
+      continue;
+    }
+    if (MASKED_WHOLE_KEYS.has(k)) {
+      // Profil de compte (ex. `author`) : masqué EN ENTIER (jamais de PII).
       out[k] = MASKED;
       record(k);
       continue;

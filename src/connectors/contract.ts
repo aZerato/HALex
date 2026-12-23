@@ -89,8 +89,9 @@ export interface PlatformConnector {
   /**
    * Recherche dans la BIBLIOTHÈQUE d'exercices de la plateforme (lecture).
    * Sert la planification structurée : l'agent « fait le lien » nom →
-   * `exerciseId`. Optionnel — un connecteur qui ne l'implémente pas renvoie
-   * un refus explicite (« source sans bibliothèque »).
+   * référence de la source (`exerciseId` TH / `garminExercise` /
+   * `nolioExerciseId`). Optionnel — un connecteur qui ne l'implémente pas
+   * renvoie un refus explicite (« source sans bibliothèque »).
    */
   searchLibrary?(
     creds: Record<string, string>,
@@ -161,24 +162,52 @@ export interface PassthroughResponseMeta {
   metricKeyById?: Record<string, string | null>;
 }
 
-/** Un exercice de la bibliothèque (résultat de `searchLibrary`). */
+/**
+ * Un exercice de la bibliothèque (résultat de `searchLibrary`).
+ *
+ * La **référence** de l'exercice est **spécifique à la source** :
+ *  - TrainHeroic : `exerciseId` (id **numérique** de la bibliothèque du compte) ;
+ *  - Garmin : `garminExercise` — les clés `{ category, exerciseName }` du
+ *    catalogue **embarqué** (pas d'id numérique chez Garmin) ;
+ *  - Nolio : `nolioExerciseId` — l'id **`exf_…`** (string) du catalogue.
+ * Le champ de la source concernée est posé par son connecteur ; les autres
+ * restent absents. `title` est toujours présent.
+ */
 export interface ExerciseMatch {
-  /** Id de l'exercice dans la bibliothèque de la plateforme. */
-  exerciseId: number;
+  /** Id de l'exercice dans la bibliothèque **TrainHeroic** (numérique). */
+  exerciseId?: number;
   /** Titre de l'exercice. */
   title: string;
   /**
    * Unités suivies, positionnelles (param1 puis param2) — ex. `["reps", "lb"]`.
-   * Non sémantique : param2 n'est pas toujours la charge.
+   * **TrainHeroic** uniquement. Non sémantique : param2 n'est pas toujours la
+   * charge.
    */
-  units: (string | null)[];
+  units?: (string | null)[];
   /**
    * `true` si l'exercice porte une vidéo de démonstration (la « version avec
-   * vidéo »). Les résultats de `searchLibrary` sont classés version-avec-vidéo
-   * d'abord : à titre égal (ex. un même exercice en standard ET en custom),
-   * c'est la version avec vidéo qui est proposée en premier.
+   * vidéo »). **TrainHeroic** uniquement. Les résultats de `searchLibrary` sont
+   * classés version-avec-vidéo d'abord : à titre égal (ex. un même exercice en
+   * standard ET en custom), c'est la version avec vidéo qui est proposée en
+   * premier.
    */
   hasVideo?: boolean;
+  /**
+   * Référence **Garmin** : les clés `{ category, exerciseName }` du catalogue
+   * embarqué (ex. `{ category: "SQUAT", exerciseName: "GOBLET_SQUAT" }`).
+   */
+  garminExercise?: { category: string; exerciseName: string };
+  /** Référence **Nolio** : l'id `exf_…` de l'exercice. */
+  nolioExerciseId?: string;
+  /**
+   * Groupes musculaires (libellés FR lisibles) — **Garmin** uniquement
+   * (le catalogue Garmin porte `primaryMuscles`/`secondaryMuscles`).
+   */
+  muscles?: string[];
+  /** **Garmin** : `true` si c'est la version « au poids du corps ». */
+  isBodyWeight?: boolean;
+  /** **Garmin** : clé du mouvement opposé (poids du corps ↔ lestée). */
+  counterpart?: string;
 }
 
 /**
@@ -217,8 +246,17 @@ export type HistoryQuery =
  * (superset) ; à l'absence, chacun a son propre bloc.
  */
 export interface PlannedExercise {
-  /** Id de l'exercice dans la bibliothèque de la plateforme. */
-  exerciseId: number;
+  /**
+   * Id de l'exercice dans la bibliothèque **TrainHeroic** (numérique).
+   * La référence est **spécifique à la source** : `exerciseId` (TH) OU
+   * `garminExercise` (Garmin : `{ category, exerciseName }`) OU
+   * `nolioExerciseId` (Nolio : `exf_…`). Posée par `halex_search_exercises`.
+   */
+  exerciseId?: number;
+  /** Référence **Garmin** : les clés du catalogue embarqué. */
+  garminExercise?: { category: string; exerciseName: string };
+  /** Référence **Nolio** : l'id `exf_…` de l'exercice. */
+  nolioExerciseId?: string;
   /** Nombre de séries (1-10). */
   sets?: number;
   /**
@@ -243,6 +281,12 @@ export interface PlannedExercise {
   weight?: number | number[];
   /** Unité de la charge (« lb » / « kg »). */
   weightUnit?: string;
+  /**
+   * Repos entre les séries, en **secondes** (porté par Garmin — un pas de
+   * `rest` entre les séries du groupe ; défaut 90 s si omis). À l'absence
+   * pour une source qui n'en a pas la notion, ignoré.
+   */
+  rest?: number;
   /** RPE cible 0-10. */
   rpe?: number;
   /** Note d'encouragement (visible par l'athlète). */
@@ -278,8 +322,11 @@ export interface PlanInput {
   /** Description libre (optionnel). */
   description?: string;
   /**
-   * Planification STRUCTURÉE (exercises de la bibliothèque) — TrainHeroic.
-   * À l'absence : planification TEXTE (sport / cardio / note libre).
+   * Planification STRUCTURÉE (exercices de la bibliothèque de la source) —
+   * TrainHeroic (`exerciseId`), Garmin (`garminExercise`) ou Nolio
+   * (`nolioExerciseId`), validée contre le catalogue de la source AVANT
+   * d'écrire (échec = rien d'écrit). À l'absence : planification TEXTE
+   * (sport / cardio / note libre).
    */
   exercises?: PlannedExercise[];
   /**

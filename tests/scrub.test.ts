@@ -96,6 +96,44 @@ describe("scrub — masquage systématique (hard_blocked)", () => {
   });
 });
 
+describe("scrub — profil de compte (Garmin `author` / `ownerId` / GPS)", () => {
+  it("masque le bloc `author` EN ENTIER (nom réel, images, ids)", () => {
+    const { value, masked } = scrub({
+      workoutId: 1234,
+      workoutName: "Sortie vélo",
+      author: {
+        userProfilePk: 62899416,
+        displayName: "375fb63b-dbe1-4017-b343-559e9860bed8",
+        fullName: "Jean-Philippe Cartoux",
+        profileImgNameMedium: "f3cf…-62899416.png",
+        userPro: false,
+        vivokidUser: false,
+      },
+      ownerId: 62899416,
+    });
+    expect(value.author).toBe("[masqué]");
+    expect(value.ownerId).toBe("[masqué]");
+    expect(value.workoutName).toBe("Sortie vélo"); // la donnée métier passe
+    expect(masked).toContain("author");
+    expect(masked).toContain("ownerId");
+    // Le nom réel ne franchit JAMAIS.
+    expect(JSON.stringify(value)).not.toContain("Cartoux");
+    expect(JSON.stringify(value)).not.toContain("62899416");
+  });
+
+  it("masque le GPS d'une activité (camelCase `startLatitude`/`startLongitude`)", () => {
+    const { value } = scrub({
+      activityId: 9,
+      startLatitude: 45.18,
+      startLongitude: 5.72,
+      distance: 10,
+    });
+    expect(value.startLatitude).toBe("[masqué]");
+    expect(value.startLongitude).toBe("[masqué]");
+    expect(value.distance).toBe(10);
+  });
+});
+
 describe("scrub — références d'athlète (jamais d'id externe en Zone 2)", () => {
   it("objet lié → opaque + pseudo", () => {
     const { value, masked } = scrub({ id: "usr_L1", name: "Jean Dupont", email: "x@y.z" });

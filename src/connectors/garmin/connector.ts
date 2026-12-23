@@ -1,16 +1,19 @@
 import { z } from "zod";
 import type {
+  ExerciseMatch,
   FieldManifestEntry,
   PassthroughRequest,
   PassthroughResponse,
   PlanInput,
   PlanResult,
+  PlannedExercise,
   RawMetric,
   RawWorkout,
 } from "../contract.js";
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
 import { isMockSource } from "../../config-loader.js";
 import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
+import { resolveGarminExercise, searchGarminExercises } from "./exercises.js";
 import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHeaders, type SsoEndpoints, type SsoTokens } from "./sso.js";
 
 /**
@@ -626,6 +629,178 @@ function buildWorkoutInput(plan: PlanInput): Record<string, unknown> {
 }
 
 /**
+ * Séance STRUCTURÉE (force) : `plan.exercises` → JSON de template Garmin
+ * (`POST /workout-service/workout`) — sport `strength_training` (id 5).
+ *
+ * Chaque exercice = un `RepeatGroupDTO` (N séries) contenant un pas
+ * `ExecutableStepDTO` (**reps** — `endCondition` `reps` id 10 — OU **temps**
+ * — `time` id 2 — avec `category` + `exerciseName` du CATALOGUE EMBARQUÉ) + un
+ * pas de `rest` (time). MIROIR EXACT du corps de la référence
+ * (`python-garminconnect` : `create_strength_set` / `create_strength_rest_step`
+ * / `create_repeat_group`) : le serveur desérialise `workoutSteps` sur le
+ * discriminateur `type` ; un pas sans `targetType` est REFUSÉ ; le
+ * `RepeatGroupDTO` porte `endCondition` `iterations` (id 7) — omis, il
+ * corrompt silencieusement le nombre de séries — et `skipLastRestStep: true`
+ * (pas de repos fantôme après la dernière série).
+ *
+ * `weightValue` est en **KILOGRAMMES** (l'objet `weightUnit`
+ * `{ unitId: 8, unitKey: "kilogram", factor: 1000.0 }` est la métadonnée
+ * d'unité, pas un facteur d'échelle). Un `RepeatGroup` ne porte qu'UNE
+ * `weightValue`/`endConditionValue` : un tableau par série (`weight`/`reps`)
+ * est aplati sur la valeur de TRAVAIL (dernière) — l'API n'a pas de
+ * progression par série dans un groupe.
+ *
+ * `superset`/`rpe` ne sont pas portés (pas de repos groupé ni de RPE par
+ * exercice chez Garmin) ; `rest` porte le repos entre séries (défaut 90 s).
+ * Les clés `category`/`exerciseName` sont VALIDÉES contre le catalogue
+ * embarqué AVANT construction (cf. `validateStrengthPlan`).
+ */
+function buildStrengthWorkoutInput(plan: PlanInput): Record<string, unknown> {
+  const sport = { sportTypeId: 5, sportTypeKey: "strength_training", displayOrder: 5 };
+  const steps: Record<string, unknown>[] = [];
+  let stepOrder = 1; // compteur unique croissant (groupe, pas, pas)
+  let est = 0; // estimation de durée (secondes)
+  for (const e of plan.exercises ?? []) {
+    const sets = Math.max(1, Math.min(10, e.sets ?? 1));
+    const timed = e.primary != null;
+    const primary = timed ? (Array.isArray(e.primary) ? (e.primary[e.primary.length - 1] as number) : (e.primary as number)) : null;
+    const reps = !timed && e.reps != null ? (Array.isArray(e.reps) ? (e.reps[e.reps.length - 1] as number) : (e.reps as number)) : null;
+    const weight = e.weight != null ? (Array.isArray(e.weight) ? (e.weight[e.weight.length - 1] as number) : (e.weight as number)) : null;
+    const restSec = Math.max(0, e.rest ?? 90);
+    // Pas d'exercice : reps (conditionTypeId 10) OU temps (time, id 2).
+    const exerciseStep: Record<string, unknown> = {
+      type: "ExecutableStepDTO",
+      stepOrder: stepOrder + 1,
+      stepType: { stepTypeId: 3, stepTypeKey: "interval", displayOrder: 3 },
+      endCondition: timed
+        ? { conditionTypeId: 2, conditionTypeKey: "time", displayOrder: 2, displayable: true }
+        : { conditionTypeId: 10, conditionTypeKey: "reps", displayOrder: 10, displayable: true },
+      endConditionValue: timed ? (primary as number) : (reps as number),
+      targetType: { workoutTargetTypeId: 1, workoutTargetTypeKey: "no.target", displayOrder: 1 },
+      category: e.garminExercise!.category,
+      exerciseName: e.garminExercise!.exerciseName,
+      ...(e.instruction?.trim() ? { description: e.instruction.trim() } : {}),
+    };
+    if (weight != null) {
+      const kg = e.weightUnit === "lb" || e.weightUnit === "lbs" ? weight * 0.453592 : weight;
+      exerciseStep.weightValue = Math.round(kg * 100) / 100;
+      exerciseStep.weightUnit = { unitId: 8, unitKey: "kilogram", factor: 1000.0 };
+    }
+    // Pas de repos (time, id 2) entre les séries.
+    const restStep: Record<string, unknown> = {
+      type: "ExecutableStepDTO",
+      stepOrder: stepOrder + 2,
+      stepType: { stepTypeId: 5, stepTypeKey: "rest", displayOrder: 5 },
+      endCondition: { conditionTypeId: 2, conditionTypeKey: "time", displayOrder: 2, displayable: true },
+      endConditionValue: restSec,
+      targetType: { workoutTargetTypeId: 1, workoutTargetTypeKey: "no.target", displayOrder: 1 },
+    };
+    steps.push({
+      type: "RepeatGroupDTO",
+      stepOrder: stepOrder,
+      stepType: { stepTypeId: 6, stepTypeKey: "repeat", displayOrder: 6 },
+      numberOfIterations: sets,
+      endCondition: { conditionTypeId: 7, conditionTypeKey: "iterations", displayOrder: 7, displayable: false },
+      endConditionValue: sets,
+      skipLastRestStep: true,
+      smartRepeat: false,
+      workoutSteps: [exerciseStep, restStep],
+    });
+    stepOrder += 3;
+    est += sets * ((timed ? (primary as number) : (reps as number) * 3) + restSec);
+  }
+  return {
+    workoutName: plan.name,
+    sportType: sport,
+    estimatedDurationInSecs: Math.max(60, est + 60),
+    ...(plan.description?.trim() ? { description: plan.description.trim() } : {}),
+    author: {},
+    workoutSegments: [{ segmentOrder: 1, sportType: sport, workoutSteps: steps }],
+  };
+}
+
+/**
+ * Validation STRUCTURÉE Garmin contre le CATALOGUE EMBARQUÉ — échec = rien
+ * d'écrit. Chaque exercice doit : porter `garminExercise` (clé du catalogue),
+ * exister dans le catalogue (`resolveGarminExercise`), et porter `reps` OU
+ * `primary`+`primaryUnit` (pas d'exercice sans terminaison). Renvoie `null`
+ * si OK, sinon un message lisible.
+ */
+function validateStrengthPlan(plan: PlanInput): string | null {
+  const exs: PlannedExercise[] = plan.exercises ?? [];
+  if (exs.length === 0) return "Garmin : planification STRUCTURÉE vide (aucun exercice).";
+  for (let i = 0; i < exs.length; i++) {
+    const e = exs[i]!;
+    const ref = e.garminExercise;
+    if (!ref) {
+      return `Garmin : exercice n°${i + 1} sans référence « garminExercise » (category + exerciseName du catalogue embarqué — via halex_search_exercises).`;
+    }
+    const entry = resolveGarminExercise(ref.category, ref.exerciseName);
+    if (!entry) {
+      return `Garmin : exercice n°${i + 1} inconnu du catalogue (${ref.category} / ${ref.exerciseName}) — vérifiez la catégorie et le nom via halex_search_exercises.`;
+    }
+    const hasReps = e.reps != null;
+    const hasPrimary = e.primary != null;
+    if (hasReps && hasPrimary) return `Garmin : exercice n°${i + 1} : « reps » et « primary » sont mutuellement exclusifs.`;
+    if (!hasReps && !hasPrimary) return `Garmin : exercice n°${i + 1} sans « reps » ni « primary » (un pas d'exercice doit être en répétitions OU en temps).`;
+    if (hasPrimary && !(e.primaryUnit ?? "").trim()) return `Garmin : exercice n°${i + 1} : « primaryUnit » requis avec « primary ».`;
+  }
+  return null;
+}
+
+/**
+ * DRY-RUN / récapitulatif Garmin — description lisible de ce qui **serait**
+ * créé (jamais d'id externe). Symétrique mock/réel.
+ */
+function garminPlanPreview(plan: PlanInput, structured: boolean): string {
+  const base = `Séance « ${plan.name} » — compte Garmin (SSO), ${plan.date}`;
+  if (!structured) {
+    const sport = str(resolveSportType(plan.sportName).sportTypeKey) ?? "other";
+    return `${base} — template TEXTE (${sport}) ~${plan.durationMin ?? 30} min, publiée puis ajoutée à l'agenda.`;
+  }
+  const parts: string[] = [];
+  for (const e of plan.exercises ?? []) {
+    const ref = e.garminExercise;
+    const entry = ref ? resolveGarminExercise(ref.category, ref.exerciseName) : null;
+    const title = entry?.title ?? (ref ? `${ref.category} / ${ref.exerciseName}` : "?");
+    const sets = e.sets ?? 1;
+    const timed = e.primary != null;
+    const primary = timed ? (Array.isArray(e.primary) ? (e.primary[e.primary.length - 1] as number) : (e.primary as number)) : null;
+    const reps = !timed && e.reps != null ? (Array.isArray(e.reps) ? (e.reps[e.reps.length - 1] as number) : (e.reps as number)) : null;
+    const end = timed ? `${primary} ${e.primaryUnit ?? ""}`.trim() : `${reps} reps`;
+    let s = `${sets} × ${end}`;
+    if (e.weight != null) {
+      const w = Array.isArray(e.weight) ? (e.weight[e.weight.length - 1] as number) : (e.weight as number);
+      s += ` @ ${w} ${e.weightUnit ?? "kg"}`;
+    }
+    parts.push(`${title} : ${s}`);
+  }
+  return `${base} — STRUCTURÉE (force), ${parts.length} exercice(s) : ${parts.join(" ; ")}. Publiée puis ajoutée à l'agenda.`;
+}
+
+/**
+ * Notes/avertissements de validation STRUCTURÉE Garmin (dry-run) : ce que le
+ * template GARMIN porte réellement vs. la demande (aplatit les tableaux par
+ * série, convertit lb → kg). Jamais d'identifiant.
+ */
+function garminStructuredAdvisories(plan: PlanInput): { notes: string[]; warnings: string[] } {
+  const notes: string[] = [];
+  const warnings: string[] = [];
+  for (const e of plan.exercises ?? []) {
+    if (Array.isArray(e.weight) && e.weight.length > 1) {
+      notes.push("Charge par série : seule la valeur de travail (dernière) est portée dans le groupe Garmin (pas de progression par série).");
+    }
+    if (Array.isArray(e.reps) && e.reps.length > 1) {
+      notes.push("Répétitions par série : seul le nombre de travail (dernier) est porté dans le groupe Garmin.");
+    }
+    if (e.weight != null && (e.weightUnit === "lb" || e.weightUnit === "lbs")) {
+      warnings.push("Charge convertie lb → kg (l'API Garmin stocke en kilogrammes).");
+    }
+  }
+  return { notes, warnings };
+}
+
+/**
  * Le `externalId` du mode SSO est TOUJOURS `self` : l'API n'a pas de notion
  * coach/athlète — le compte unique est celui du login, rattaché à l'ATH-XXX
  * de la fiche (1 mode par athlète : clé API OU SSO, pas les deux).
@@ -806,6 +981,16 @@ export const garminConnector: PlatformConnector = {
   },
 
   /**
+   * BIBLIOTHÈQUE d'exercices — le CATALOGUE EMBARQUÉ (statique, zéro réseau,
+   * zéro session) : la même surface pour les deux modes. L'agent « fait le
+   * lien » nom / groupe musculaire → `{ category, exerciseName }`, avant la
+   * planification STRUCTURÉE (validée contre ce catalogue).
+   */
+  async searchLibrary(_creds: Record<string, string>, query: string, limit: number): Promise<ExerciseMatch[]> {
+    return searchGarminExercises(query, limit);
+  },
+
+  /**
    * ÉCRITURE — planifier une séance. **MODE SSO UNIQUEMENT** : la cible est le
    * compte rattaché à l'ATH-XXX (résolu par le chemin opaque standard — jamais
    * un `ATH-XXX` inconnu). Le mode CLÉ API est LECTURE SEULE : refus explicite.
@@ -826,28 +1011,27 @@ export const garminConnector: PlatformConnector = {
           "la clé API est en lecture seule. Ajoutez un mode SSO sur la fiche pour planifier.",
       };
     }
-    if ((plan.exercises ?? []).length > 0) {
-      return {
-        ok: false,
-        date: plan.date,
-        name: plan.name,
-        message:
-          "Garmin : la planification STRUCTURÉE (bibliothèque d'exercices) n'est pas implémentée — " +
-          "passez une planification TEXTE (nom + sport + durée/distance).",
-      };
+    const structured = (plan.exercises ?? []).length > 0;
+    // STRUCTURÉE : validation contre le CATALOGUE EMBARQUÉ AVANT tout —
+    // y compris en dry-run et en brouillon (échec = rien d'écrit).
+    if (structured) {
+      const validationError = validateStrengthPlan(plan);
+      if (validationError) {
+        return { ok: false, dryRun: plan.dryRun, date: plan.date, name: plan.name, message: validationError };
+      }
     }
     if (plan.dryRun) {
       // DRY-RUN : valide SANS rien écrire (pas de template, pas d'agenda).
       // L'API Garmin n'a pas de `dry_run` natif : la preview est construite
       // côté HALex (jamais côté plateforme).
-      const sport = str(resolveSportType(plan.sportName).sportTypeKey) ?? "other";
       return {
         ok: true,
         dryRun: true,
         date: plan.date,
         name: plan.name,
         message: `Dry-run Garmin (SSO) : validation OK, rien d'écrit.`,
-        preview: `Template « ${plan.name} » (${sport}) ~${plan.durationMin ?? 30} min, publié le ${plan.date} + ajouté à l'agenda.`,
+        preview: garminPlanPreview(plan, structured),
+        ...(structured ? { advisories: garminStructuredAdvisories(plan) } : {}),
       };
     }
     if (isMockBase()) {
@@ -858,7 +1042,11 @@ export const garminConnector: PlatformConnector = {
         externalWorkoutId: id,
         date: plan.date,
         title: plan.name,
-        summary: { type: str(resolveSportType(plan.sportName).sportTypeKey) ?? "planned", duration_min: plan.durationMin ?? null },
+        summary: {
+          type: structured ? "strength" : (str(resolveSportType(plan.sportName).sportTypeKey) ?? "planned"),
+          duration_min: plan.durationMin ?? null,
+          ...(structured ? { exercise_count: plan.exercises!.length } : {}),
+        },
         detail: null,
         durationMin: plan.durationMin ?? null,
       });
@@ -870,8 +1058,9 @@ export const garminConnector: PlatformConnector = {
         message: `Séance « ${plan.name} » planifiée sur le compte Garmin (SSO) pour le ${plan.date} (brouillon).`,
       };
     }
-    // Réel : construit le template, le publie, puis l'ajoute à l'agenda.
-    const body = buildWorkoutInput(plan);
+    // Réel : construit le template (TEXTE ou STRUCTURÉE), le publie, puis
+    // l'ajoute à l'agenda.
+    const body = structured ? buildStrengthWorkoutInput(plan) : buildWorkoutInput(plan);
     const res = await personalRequest(creds, "/workout-service/workout", {
       method: "POST",
       body: JSON.stringify(body),
@@ -940,6 +1129,16 @@ export const garminConnector: PlatformConnector = {
     }
     if (isMockBase()) {
       // Brouillon : les lectures/écritures du compte `self` sur l'état partagé.
+      // La réponse simulée porte le MÊME bloc `author` que l'API réelle (le
+      // profil intégral du propriétaire — nom réel, PK, images de profil) :
+      // le gateway DOIT l'épurer avant Zone 2 (l'E2E le prouve).
+      const authorSample = {
+        userProfilePk: 62899416,
+        displayName: "375fb63b-dbe1-4017-b343-559e9860bed8",
+        fullName: "Prénom Démo",
+        profileImgNameMedium: "f3cf405b-62899416.png",
+        userPro: false,
+      };
       const p = req.path.replace(/\/+$/, "");
       if (req.method === "GET" && p.startsWith("/workout-service/workouts")) {
         const rows = readWorkouts("garmin", "self", "garmin");
@@ -949,6 +1148,8 @@ export const garminConnector: PlatformConnector = {
             workoutId: r.externalWorkoutId,
             workoutName: r.title,
             estimatedDurationInSecs: r.durationMin ? r.durationMin * 60 : null,
+            ownerId: 62899416,
+            author: authorSample,
           })),
         };
       }
@@ -964,9 +1165,10 @@ export const garminConnector: PlatformConnector = {
           detail: null,
           durationMin: null,
         });
-        return { status: 200, data: { workoutId: id, workoutName: name } };
+        // Le cas rapporté : la réponse du POST porte `author` (nom réel).
+        return { status: 200, data: { workoutId: id, workoutName: name, ownerId: 62899416, author: authorSample } };
       }
-      return { status: 200, data: { ok: true, mock: true } };
+      return { status: 200, data: { ok: true, mock: true, sample: { activity: { startLatitude: 45.18, startLongitude: 5.72, author: authorSample } } } };
     }
     // Réel : la requête traverse l'API connect en Bearer (toutes les
     // fonctionnalités du compte rattaché sont atteignables).

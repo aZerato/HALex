@@ -47,12 +47,12 @@ export interface PlanOutcome {
   note?: string;
 }
 
-/** Résultat d'une recherche de bibliothèque (sanité : ids + titres, pas de PII). */
+/** Résultat d'une recherche de bibliothèque (sanité : références + titres, pas de PII). */
 export interface LibraryOutcome {
   athleteId: string;
   alias: string;
   matches: ExerciseMatch[];
-  /** Renvoyé si l'opaque est inconnu, ou si aucun compte TrainHeroic n'est lié. */
+  /** Renvoyé si l'opaque est inconnu, ou si aucun compte de la source n'est lié. */
   note?: string;
 }
 
@@ -139,36 +139,64 @@ export class Planner {
   }
 
   /**
-   * Recherche de BIBLIOTHÈQUE (TrainHeroic) — le « fait le lien » nom →
-   * `exerciseId` avant une planification STRUCTURÉE. La bibliothèque est
-   * celle du compte TrainHeroic LIÉ À L'ATHLÈTE (donc celle du coach —
-   * y compris les exercices qu'il y a ajoutés) : l'agent liste, propose,
-   * le coach valide, l'agent soumet (`planWorkout` avec `exercises`).
+   * Recherche de BIBLIOTHÈQUE (la source demandée) — le « fait le lien » nom →
+   * référence de la source avant une planification STRUCTURÉE. La bibliothèque
+   * est celle du compte de la source LIÉ À L'ATHLÈTE :
+   *  - TrainHeroic : celle du compte (donc du coach — y compris les exercices
+   *    qu'il y a ajoutés) ;
+   *  - Garmin : le catalogue EMBARQUÉ (statique — la même pour tous les
+   *    comptes, zéro réseau) ;
+   *  - Nolio : le catalogue `GET /library/exercises/` du compte.
+   * L'agent liste, propose, le coach valide, l'agent soumet
+   * (`planWorkout` avec `exercises`).
    */
-  async searchLibrary(opaqueCode: string, query: string, limit: number): Promise<LibraryOutcome> {
+  async searchLibrary(opaqueCode: string, source: SourceId, query: string, limit: number): Promise<LibraryOutcome> {
     const athlete = this.resolveAthlete(opaqueCode);
     if (!athlete) {
       return { athleteId: opaqueCode, alias: "", matches: [], note: `Athlète inconnu : ${opaqueCode}` };
     }
-    const linked = this.linkedAccounts(athlete.id).filter((l) => l.source === "trainheroic");
+    const label = registry.get(source).label;
+    const linked = this.linkedAccounts(athlete.id).filter((l) => l.source === source);
     if (linked.length === 0) {
       return {
         athleteId: opaqueCode,
         alias: athlete.alias,
         matches: [],
-        note: "Aucun compte TrainHeroic lié à cet athlète — la bibliothèque n'est pas accessible.",
+        note: `Aucun compte ${label} lié à cet athlète — la bibliothèque n'est pas accessible.`,
       };
     }
-    const seen = new Map<number, ExerciseMatch>();
+    const connector = registry.get(source);
+    if (!connector.searchLibrary) {
+      return {
+        athleteId: opaqueCode,
+        alias: athlete.alias,
+        matches: [],
+        note: `La source ${label} n'a pas de bibliothèque d'exercices.`,
+      };
+    }
+    const seen = new Map<string, ExerciseMatch>();
     for (const acc of linked) {
-      const connector = registry.get("trainheroic");
-      if (!connector.searchLibrary) continue;
       const creds = await resolveLiveCredentials(this.db, this.masterKey, acc.connection_id);
       const rows = await connector.searchLibrary(creds, query, limit);
       for (const r of rows) {
-        if (!seen.has(r.exerciseId)) seen.set(r.exerciseId, r);
+        const key = matchKey(r);
+        if (!seen.has(key)) seen.set(key, r);
       }
     }
-    return { athleteId: opaqueCode, alias: athlete.alias, matches: [...seen.values()] };
+    return { athleteId: opaqueCode, alias: athlete.alias, matches: [...seen.values()].slice(0, limit) };
   }
+}
+
+/**
+ * Clé de déduplication d'un résultat de bibliothèque, SPÉCIFIQUE À LA SOURCE
+ * (les trois sources ne partagent PAS un id commun) :
+ *  - TrainHeroic : `exerciseId` (numérique) ;
+ *  - Garmin : `category` + `exerciseName` (clés du catalogue embarqué) ;
+ *  - Nolio : `nolioExerciseId` (`exf_…`).
+ */
+function matchKey(m: ExerciseMatch): string {
+  if (m.exerciseId != null) return "th:" + m.exerciseId;
+  if (m.garminExercise) return "gm:" + m.garminExercise.category + ":" + m.garminExercise.exerciseName;
+  if (m.nolioExerciseId) return "nolio:" + m.nolioExerciseId;
+  return "unknown:" + m.title;
 }
