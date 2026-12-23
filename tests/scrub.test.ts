@@ -104,7 +104,7 @@ describe("scrub — profil de compte (Garmin `author` / `ownerId` / GPS)", () =>
       author: {
         userProfilePk: 62899416,
         displayName: "375fb63b-dbe1-4017-b343-559e9860bed8",
-        fullName: "Jean-Philippe Cartoux",
+        fullName: "Prénom Nom Démo",
         profileImgNameMedium: "f3cf…-62899416.png",
         userPro: false,
         vivokidUser: false,
@@ -116,8 +116,8 @@ describe("scrub — profil de compte (Garmin `author` / `ownerId` / GPS)", () =>
     expect(value.workoutName).toBe("Sortie vélo"); // la donnée métier passe
     expect(masked).toContain("author");
     expect(masked).toContain("ownerId");
-    // Le nom réel ne franchit JAMAIS.
-    expect(JSON.stringify(value)).not.toContain("Cartoux");
+    // Le nom réel ne franchit jamais.
+    expect(JSON.stringify(value)).not.toContain("Démo");
     expect(JSON.stringify(value)).not.toContain("62899416");
   });
 
