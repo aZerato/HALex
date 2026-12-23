@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type CoachView, type CreatedCoach } from "../api.js";
 import { Btn, Modal, Panel, Section, Status, inputClass } from "../ui.js";
+import { useT } from "../i18n";
 
 /**
  * « Administration » — visible UNIQUEMENT par une session admin (route 403
@@ -10,6 +11,8 @@ import { Btn, Modal, Panel, Section, Status, inputClass } from "../ui.js";
  * passe, activer/supprimer) et voit les COMPTEURS (charge athlètes /
  * connexions) — jamais de donnée athlète. Les secrets (clé MCP, secret
  * TOTP) sont affichés UNE SEULE FOIS à la génération.
+ *
+ * Les textes vivent dans `i18n/{fr,en}.ts`.
  */
 
 type Secret =
@@ -19,6 +22,7 @@ type Secret =
   | null;
 
 export function Admin() {
+  const t = useT();
   const [rows, setRows] = useState<CoachView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [secret, setSecret] = useState<Secret>(null);
@@ -30,7 +34,7 @@ export function Admin() {
   const [mfaRequired, setMfaRequired] = useState(true);
 
   function fail(e: unknown) {
-    setError(e instanceof Error ? e.message : "Opération impossible.");
+    setError(e instanceof Error ? e.message : t("common.opFailed"));
   }
 
   async function refresh() {
@@ -75,7 +79,7 @@ export function Admin() {
   }
 
   async function remove(c: CoachView) {
-    if (!window.confirm(`Supprimer le compte « ${c.username} » et TOUTES ses données (athlètes, connexions, politiques) ?`)) return;
+    if (!window.confirm(t("admin.removeConfirm", { username: c.username }))) return;
     try {
       await api.admin.remove(c.id);
       await refresh();
@@ -107,7 +111,7 @@ export function Admin() {
   }
 
   async function resetPassword(c: CoachView) {
-    const next = window.prompt(`Nouveau mot de passe pour « ${c.username} » (8 caractères minimum) :`);
+    const next = window.prompt(t("admin.resetPassPrompt", { username: c.username }));
     if (next == null || next.length < 8) return;
     try {
       await api.admin.resetPassword(c.id, next);
@@ -117,34 +121,34 @@ export function Admin() {
   }
 
   return (
-    <Section index="02" title="Administration" subtitle="comptes coach — jamais leurs données">
+    <Section index="02" title={t("nav.admin")} subtitle={t("admin.sectionSubtitle")}>
       <div className="space-y-6">
         <Panel>
           <div>
             <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-signal">
-              Créer un compte coach
+              {t("admin.createTitle")}
             </p>
             <p className="mt-2 text-sm text-paper-dim leading-relaxed">
-              La clé MCP Bearer et le secret TOTP sont générés et affichés
-              <span className="text-paper"> une seule fois </span>— à transmettre hors bande
-              (jamais par l'UI, jamais re-chargeables).
+              {t("admin.createBody1")}
+              <span className="text-paper"> {t("common.once")} </span>
+              {t("admin.createBody2")}
             </p>
           </div>
           <form onSubmit={submit} className="mt-4 grid gap-4 md:grid-cols-2 lg:grid-cols-5">
             <label className="block">
-              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">Identifiant</span>
+              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">{t("common.username")}</span>
               <span className="mt-1 block">
                 <input className={inputClass} value={username} onChange={(e) => setUsername(e.target.value)} minLength={2} />
               </span>
             </label>
             <label className="block">
-              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">Nom d'affichage</span>
+              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">{t("admin.displayName")}</span>
               <span className="mt-1 block">
                 <input className={inputClass} value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
               </span>
             </label>
             <label className="block">
-              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">Mot de passe (8+)</span>
+              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">{t("admin.passwordField")}</span>
               <span className="mt-1 block">
                 <input
                   type="password"
@@ -157,26 +161,26 @@ export function Admin() {
               </span>
             </label>
             <label className="block">
-              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">MFA (TOTP) requis</span>
+              <span className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-dim">{t("admin.mfaRequiredField")}</span>
               <span className="mt-1 block">
                 <select
                   className={inputClass}
                   value={mfaRequired ? "yes" : "no"}
                   onChange={(e) => setMfaRequired(e.target.value === "yes")}
                 >
-                  <option value="yes">Oui (recommandé)</option>
-                  <option value="no">Non</option>
+                  <option value="yes">{t("admin.mfaYes")}</option>
+                  <option value="no">{t("admin.mfaNo")}</option>
                 </select>
               </span>
             </label>
             <div className="flex items-end">
-              <Btn type="submit">Créer le compte</Btn>
+              <Btn type="submit">{t("admin.createBtn")}</Btn>
             </div>
           </form>
         </Panel>
 
         {rows == null ? (
-          <p className="font-mono text-xs text-paper-faint">Chargement des comptes…</p>
+          <p className="font-mono text-xs text-paper-faint">{t("admin.loading")}</p>
         ) : (
           <div className="space-y-3">
             {rows.map((c) => (
@@ -186,40 +190,45 @@ export function Admin() {
                     <p className="font-mono text-sm text-paper">{c.displayName}</p>
                     <p className="font-mono text-[10px] tracking-[0.15em] uppercase text-paper-faint">@{c.username}</p>
                   </div>
-                  <Status ok={c.isActive} label={c.isActive ? "actif" : "désactivé"} />
+                  <Status ok={c.isActive} label={c.isActive ? t("admin.active") : t("admin.inactive")} />
                   <div>
-                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">Rôle</p>
-                    <p className="font-mono text-sm text-paper">{c.isAdmin ? "admin" : "coach"}</p>
+                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("common.role")}</p>
+                    <p className="font-mono text-sm text-paper">{c.isAdmin ? t("admin.roleAdmin") : t("admin.roleCoach")}</p>
                   </div>
                   <div>
-                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">MFA</p>
-                    <p className="font-mono text-sm text-paper">{c.mfaRequired ? "requis" : "aucun"}</p>
+                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("admin.mfaLabel")}</p>
+                    <p className="font-mono text-sm text-paper">{c.mfaRequired ? t("admin.mfaOn") : t("admin.mfaOff")}</p>
                   </div>
                   <div>
-                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">Clé MCP</p>
-                    <p className="font-mono text-sm text-paper">{c.hasMcpKey ? "posée" : "aucune"}</p>
+                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("admin.mcpLabel")}</p>
+                    <p className="font-mono text-sm text-paper">{c.hasMcpKey ? t("admin.keyOn") : t("admin.keyOff")}</p>
                   </div>
                   <div>
-                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">Charge</p>
+                    <p className="font-mono text-[10px] tracking-[0.18em] uppercase text-paper-faint">{t("admin.loadLabel")}</p>
                     <p className="font-mono text-sm text-paper">
-                      {c.athleteCount} athlète{c.athleteCount > 1 ? "s" : ""} · {c.connectionCount} connexion{c.connectionCount > 1 ? "s" : ""}
+                      {t("admin.loadValue", {
+                        a: String(c.athleteCount),
+                        sA: c.athleteCount > 1 ? "s" : "",
+                        c: String(c.connectionCount),
+                        sC: c.connectionCount > 1 ? "s" : "",
+                      })}
                     </p>
                   </div>
                   <div className="ml-auto flex flex-wrap gap-2">
                     <Btn kind="ghost" onClick={() => void resetKey(c)}>
-                      Réinitialiser la clé MCP
+                      {t("sec.mcpReset")}
                     </Btn>
                     <Btn kind="ghost" onClick={() => void resetTotp(c)}>
-                      Réinitialiser le TOTP
+                      {t("admin.resetTotp")}
                     </Btn>
                     <Btn kind="ghost" onClick={() => void resetPassword(c)}>
-                      Réinitialiser le mdp
+                      {t("admin.resetPass")}
                     </Btn>
                     <Btn kind="ghost" onClick={() => void setActive(c, !c.isActive)}>
-                      {c.isActive ? "Désactiver" : "Activer"}
+                      {c.isActive ? t("admin.deactivate") : t("admin.activate")}
                     </Btn>
                     <Btn kind="danger" onClick={() => void remove(c)}>
-                      Supprimer
+                      {t("common.delete")}
                     </Btn>
                   </div>
                 </div>
@@ -235,44 +244,50 @@ export function Admin() {
         <Modal
           title={
             secret.kind === "created"
-              ? "Compte créé — secrets affichés une seule fois"
+              ? t("admin.createdTitle")
               : secret.kind === "key"
-                ? "Nouvelle clé MCP — affichée une seule fois"
-                : "Secret TOTP — affiché une seule fois"
+                ? t("admin.keyTitle")
+                : t("admin.totpTitle")
           }
           onClose={() => setSecret(null)}
         >
           {secret.kind === "created" && (
             <>
               <p className="text-sm text-paper-dim leading-relaxed">
-                Transmettez ces secrets HORS BANDE (jamais par l'UI) :
+                {t("admin.createdBody")}
               </p>
-              <SecretRows rows={[["Clé MCP (Bearer)", secret.value.mcpApiKey], ["Secret TOTP", secret.value.totpSecret ?? "—"], ["URI TOTP", secret.value.totpUri ?? "—"]]} />
+              <SecretRows
+                rows={[
+                  [t("admin.rowKey"), secret.value.mcpApiKey],
+                  [t("admin.rowTotp"), secret.value.totpSecret ?? "—"],
+                  [t("admin.rowUri"), secret.value.totpUri ?? "—"],
+                ]}
+              />
             </>
           )}
           {secret.kind === "key" && (
             <>
               <p className="text-sm text-paper-dim leading-relaxed">
-                Ancienne clé immédiatement morte. Nouvelle clé du compte « {secret.coach.username} » :
+                {t("admin.keyBody", { username: secret.coach.username })}
               </p>
-              <SecretRows rows={[["Clé MCP (Bearer)", secret.value]]} />
+              <SecretRows rows={[[t("admin.rowKey"), secret.value]]} />
             </>
           )}
           {secret.kind === "totp" && (
             <>
               <p className="text-sm text-paper-dim leading-relaxed">
-                Secret TOTP du compte « {secret.coach.username} » :
+                {t("admin.totpBody", { username: secret.coach.username })}
               </p>
               <SecretRows
                 rows={[
-                  ["Secret TOTP", secret.value] as [string, string],
-                  ...(secret.uri ? ([["URI TOTP", secret.uri]] as [string, string][]) : []),
+                  [t("admin.rowTotp"), secret.value] as [string, string],
+                  ...(secret.uri ? ([[t("admin.rowUri"), secret.uri]] as [string, string][]) : []),
                 ]}
               />
             </>
           )}
           <div className="mt-5 flex justify-end">
-            <Btn onClick={() => setSecret(null)}>J'ai noté — fermer</Btn>
+            <Btn onClick={() => setSecret(null)}>{t("common.notedClose")}</Btn>
           </div>
         </Modal>
       )}

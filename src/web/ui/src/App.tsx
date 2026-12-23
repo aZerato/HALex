@@ -6,6 +6,8 @@ import { Privacy } from "./views/Privacy.js";
 import { Security } from "./views/Security.js";
 import { Admin } from "./views/Admin.js";
 import { Login } from "./Login.js";
+import { LangSelect } from "./ui.js";
+import { useT, type TKey } from "./i18n";
 
 type View = "connections" | "athletes" | "privacy" | "security" | "admin";
 
@@ -17,18 +19,19 @@ type AuthState =
 // Nav PAR RÔLE : l'admin est pur — il ne voit que « Ma sécurité » +
 // « Administration » (les écrans coach ne le concernent pas ; côté
 // serveur, les routes coach lui sont refusées en 403).
-const NAV_COACH: { id: View; index: string; label: string }[] = [
-  { id: "connections", index: "01", label: "Connexions par plateforme" },
-  { id: "athletes", index: "02", label: "Référentiel des athlètes" },
-  { id: "privacy", index: "03", label: "Gouvernance & confidentialité" },
-  { id: "security", index: "04", label: "Ma sécurité" },
+const NAV_COACH: { id: View; index: string; key: TKey }[] = [
+  { id: "connections", index: "01", key: "nav.connections" },
+  { id: "athletes", index: "02", key: "nav.athletes" },
+  { id: "privacy", index: "03", key: "nav.privacy" },
+  { id: "security", index: "04", key: "nav.security" },
 ];
-const NAV_ADMIN: { id: View; index: string; label: string }[] = [
-  { id: "security", index: "01", label: "Ma sécurité" },
-  { id: "admin", index: "02", label: "Administration" },
+const NAV_ADMIN: { id: View; index: string; key: TKey }[] = [
+  { id: "security", index: "01", key: "nav.security" },
+  { id: "admin", index: "02", key: "nav.admin" },
 ];
 
 export default function App() {
+  const t = useT();
   const [view, setView] = useState<View>("connections");
   const [mockInstance, setMockInstance] = useState(false);
   const [auth, setAuth] = useState<AuthState>({ status: "checking" });
@@ -72,7 +75,7 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <p className="font-mono text-xs tracking-[0.2em] uppercase text-paper-faint">
-          Vérification de la session…
+          {t("app.checking")}
         </p>
       </div>
     );
@@ -102,7 +105,7 @@ export default function App() {
         <div className="max-w-6xl mx-auto px-6 pt-8 pb-5 flex items-end justify-between gap-6">
           <div>
             <p className="font-mono text-[10px] tracking-[0.3em] uppercase text-signal">
-              Sas de confidentialité · Agrégation multi-plateformes
+              {t("app.tagline")}
             </p>
             <h1 className="font-display text-4xl font-black tracking-tight mt-1">
               HAL<span className="text-signal">ex</span>
@@ -110,11 +113,12 @@ export default function App() {
           </div>
           <div className="text-right">
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint">
-              {me.isAdmin ? "Provisionne les coachs" : "Protégé les données des athlètes"}
+              {me.isAdmin ? t("app.roleAdmin") : t("app.roleCoach")}
             </p>
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-dim mt-1">
-              Connecté : {me.username}
-              {me.isAdmin ? " · administration" : ""}
+              {me.isAdmin
+                ? t("app.connectedAdmin", { username: me.username })
+                : t("app.connected", { username: me.username })}
             </p>
             <button
               onClick={() => {
@@ -122,8 +126,12 @@ export default function App() {
               }}
               className="mt-2 px-3 py-1.5 border border-signal/40 font-mono text-[10px] tracking-[0.2em] uppercase text-signal hover:bg-signal/10 transition-colors"
             >
-              Déconnexion
+              {t("app.logout")}
             </button>
+            {/* Option de langue (Auto = navigateur / English / Français), persistée. */}
+            <div className="mt-2 flex justify-end">
+              <LangSelect />
+            </div>
           </div>
         </div>
       </header>
@@ -148,7 +156,7 @@ export default function App() {
               }
             >
               <span className="font-mono text-[10px]">{n.index}</span>
-              <span className="font-mono text-xs tracking-[0.15em] uppercase">{n.label}</span>
+              <span className="font-mono text-xs tracking-[0.15em] uppercase">{t(n.key)}</span>
             </button>
           ))}
         </div>
@@ -158,13 +166,12 @@ export default function App() {
         <div className="border-b hairline bg-warn/10">
           <div className="max-w-6xl mx-auto px-6 py-3">
             <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-warn">
-              Instance brouillon (sandbox) active — HALEX_MOCK_DB_PATH
+              {t("app.mockTitle")}
             </p>
             <p className="mt-1 font-mono text-[11px] leading-relaxed text-paper-dim">
-              Connexions, comptes, fiches et données lues/écrites de cette session vont dans
-              l'instance brouillon, jamais dans l'instance réelle. Ré-initialiser le brouillon :{" "}
-              <span className="text-paper">npm run mock:reset</span> (base remise à zéro, fixtures
-              re-semés au redémarrage).
+              {t("app.mockBody")}
+              <span className="text-paper">npm run mock:reset</span>
+              {t("app.mockBody2")}
             </p>
           </div>
         </div>
@@ -188,7 +195,7 @@ export default function App() {
       <footer className="border-t hairline">
         <div className="max-w-6xl mx-auto px-6 py-4">
           <p className="font-mono text-[10px] tracking-[0.2em] uppercase text-paper-faint text-center">
-            HALex · <a href="https://github.com/aZerato/halex" target="_blank" rel="noopener noreferrer" className="text-paper hover:underline">Github</a>
+            HALex · <a href="https://github.com/aZerato/halex" target="_blank" rel="noopener noreferrer" className="text-paper hover:underline">{t("app.github")}</a>
           </p>
         </div>
       </footer>
