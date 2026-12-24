@@ -213,6 +213,9 @@ export class PassthroughGateway {
       policy: this.policy,
       athleteDbId,
       source,
+      // Le chemin porte le blocage par défaut des endpoints 100 % PII
+      // (profils, enregistrement de dispositifs — réponse entière masquée).
+      path: req.path,
     });
 
     // 6. Audit (jamais le corps — il peut porter du texte libre).

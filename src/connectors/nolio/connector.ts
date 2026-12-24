@@ -170,6 +170,57 @@ function athleteParam(account: PlatformAccountRef): string | null {
   return account.externalId === "self" ? null : account.externalId;
 }
 
+/**
+ * Re-application de la PORTÉE PAR ATHLÈTE, côté client (lignes de listes).
+ *
+ * L'API réelle ne GARANTIT PAS le filtre `?athlete=` sur les endpoints de
+ * liste : la MÊME page est retournée avec ou sans le paramètre. HALex ne
+ * fait donc pas confiance au filtrage serveur : seules les lignes qui
+ * APPARTIENNENT au compte ciblé sont conservées — jamais les séances d'un
+ * autre athlète (ni celles du coach propre, sous un `ATH-XXX`). Par défaut
+ * confidentiel : une ligne sans `athletes` vérifiable est écartée pour un
+ * compte géré ; pour le compte propre, on ne garde que les lignes non
+ * affectées à un athlète du roster (`usr_…`) — les séances du coach ne sont
+ * jamais affectées à un athlète.
+ */
+function scopeRowsToAccount<T>(rows: T[], externalId: string): T[] {
+  const idsOf = (row: Record<string, unknown>): string[] => {
+    const a = row.athletes;
+    if (!Array.isArray(a)) return [];
+    return a
+      .map((x) => {
+        if (typeof x === "string") return x;
+        if (x && typeof x === "object" && typeof (x as { id?: unknown }).id === "string") {
+          return (x as { id: string }).id;
+        }
+        return "";
+      })
+      .filter((s) => s.length > 0);
+  };
+  return rows.filter((r) => {
+    const ids = idsOf(r as Record<string, unknown>);
+    if (externalId === "self") return ids.every((id) => !id.startsWith("usr_"));
+    return ids.includes(externalId);
+  });
+}
+
+/**
+ * Applique la portée à une réponse de liste brute : tableau nu ou enveloppe
+ * de pagination `{ data: [...], has_more }` — sinon la réponse passe telle
+ * quelle (un endpoint non-liste n'est pas concerné).
+ */
+function scopeTrainingsResponse(data: unknown, externalId: string): unknown {
+  if (Array.isArray(data)) return scopeRowsToAccount(data, externalId);
+  const page = data as { data?: unknown } | null;
+  if (page && typeof page === "object" && Array.isArray(page.data)) {
+    return { ...(data as Record<string, unknown>), data: scopeRowsToAccount(page.data, externalId) };
+  }
+  return data;
+}
+
+const IS_TRAININGS_LIST = (p: string): boolean =>
+  p.startsWith("/planned/trainings/") || p.startsWith("/real/trainings/");
+
 interface MeRow {
   id: string;
   first_name?: string;
@@ -190,6 +241,8 @@ interface RealTrainingRow {
   sport?: string;
   source?: string | null;
   debrief?: { rpe?: number | null; comment?: string | null };
+  /** Affectation de la séance (ids `usr_…` et/ou objets `{ id, name }`). */
+  athletes?: unknown;
 }
 /** Séance PLANIFIÉE (`/planned/trainings/`) — le « futur » : non encore faite. */
 interface PlannedTrainingRow {
@@ -202,6 +255,7 @@ interface PlannedTrainingRow {
   duration?: { value: number; unit: string };
   distance?: { value: number; unit: string };
   rpe?: number | null;
+  athletes?: unknown;
 }
 interface MetricValueRow {
   id: string;
@@ -433,7 +487,12 @@ export const nolioConnector: PlatformConnector = {
       listAll<RealTrainingRow>(creds, "/real/trainings/", { athlete, from: window.startDate, to: window.endDate }),
       listAll<PlannedTrainingRow>(creds, "/planned/trainings/", { athlete, from: window.startDate, to: window.endDate }),
     ]);
-    const realWorkouts = real.map((r) => {
+    // Re-application de la portée par athlète, CÔTÉ CLIENT (l'API réelle ne
+    // garantit pas le filtre `?athlete=` sur les listes — même page avec ou
+    // sans le paramètre) : jamais les séances d'un autre athlète.
+    const realScoped = scopeRowsToAccount(real, account.externalId);
+    const plannedScoped = scopeRowsToAccount(planned, account.externalId);
+    const realWorkouts = realScoped.map((r) => {
       const durSec = r.duration?.value ?? 0;
       const durationMin = durSec > 0 ? Math.round(durSec / 60) : null;
       const rpe = r.debrief?.rpe ?? null;
@@ -454,7 +513,7 @@ export const nolioConnector: PlatformConnector = {
       };
     });
     // Défense : si l'API ignore les filtres de dates, on filtre côté client.
-    const plannedWorkouts = planned
+    const plannedWorkouts = plannedScoped
       .filter((r) => r.date_start >= window.startDate && r.date_start <= window.endDate)
       .map((r) => {
         const durSec = r.duration?.value ?? 0;
@@ -665,6 +724,29 @@ export const nolioConnector: PlatformConnector = {
   ): Promise<PassthroughResponse> {
     const creds = nolioCredsSchema.parse(credsRaw);
     if (isMockBase()) {
+      if (req.method === "GET" && IS_TRAININGS_LIST(req.path)) {
+        // Page DÉTERMINISTE « API non-fiable » : une ligne du compte visé +
+        // une ligne d'UN AUTRE ATHLÈTE — la portée client (ci-dessous) doit
+        // l'écarter, exactement comme sur l'API réelle (le `?athlete=` n'y
+        // est pas garanti — même page avec ou sans le paramètre).
+        const rows = [
+          {
+            id: `ptn_${account.externalId === "self" ? "self" : account.externalId}_1`,
+            name: "Sortie du compte visé",
+            date_start: "2026-12-28",
+            sport: "spt_mock",
+            athletes: account.externalId === "self" ? [] : [{ id: account.externalId, name: "Athlète visé" }],
+          },
+          {
+            id: "ptn_autre_1",
+            name: "Sortie d'un autre athlète",
+            date_start: "2026-12-29",
+            sport: "spt_mock",
+            athletes: [{ id: "usr_autre", name: "Autre Athlète" }],
+          },
+        ];
+        return { status: 200, data: { data: scopeRowsToAccount(rows, account.externalId), has_more: false } };
+      }
       // Écriture NATIVE (Hermes) : l'effet est appliqué au brouillon, puis la
       // réponse simulée est renvoyée (épurée avant Zone 2 par le gateway).
       let created: RawWorkout | null = null;
@@ -720,6 +802,12 @@ export const nolioConnector: PlatformConnector = {
     if (req.path.startsWith("/metrics/values/")) {
       const items = await listAll<MetricItemRow>(creds, "/metrics/items/");
       meta = { metricKeyById: Object.fromEntries(items.map((i) => [i.id, canonicalKeyFor(i)])) };
+    }
+    // Re-application de la portée par athlète, CÔTÉ CLIENT : l'API réelle ne
+    // garantit pas le filtre `?athlete=` sur les listes — seules les lignes
+    // du compte ciblé traversent (jamais les séances d'un autre athlète).
+    if (req.method === "GET" && IS_TRAININGS_LIST(req.path)) {
+      data = scopeTrainingsResponse(data, account.externalId);
     }
     return { status: res.status, data, meta };
   },

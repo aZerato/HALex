@@ -80,7 +80,7 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   * `records` : records personnels (working max + PR / 1RM des levées principales) ;
   * `analytics` : rapport par athlète — `metric` requis (`readiness-athlete`, `training-summary-athlete`, `lift-1rm-history`, `working-max-history`).
 * **Entrées :** `athleteId`, `source` (`"trainheroic"`), `kind`, ainsi que selon la forme : `startDate`/`endDate` (optionnels), `exerciseId`, `metric`, `date`/`dateStart`/`dateEnd`.
-* **Traitement (`src/history.ts`, scopé par coach) :** résolution Zone 1 → lecture en direct via le SDK → façonnage par liste blanche (aucun ID externe ni nom réel) → politique par champ (`workouts.comments` pour les notes libres, `workouts.detail` pour le détail série par série) → épuration finale via `src/privacy/scrub.ts`.
+* **Traitement (`src/history.ts`, scopé par coach) :** résolution Zone 1 → lecture en direct via le SDK → façonnage par liste blanche (aucun ID externe ni nom réel) → `analytics` : retrait **récursif** des colonnes d'identité du rapport brut (User Id, First/Last Name, e-mail) → politique par champ (`workouts.comments` pour les notes libres, `workouts.detail` pour le détail série par série) → épuration finale via `src/privacy/scrub.ts`.
 * **Sortie :** `{ athleteId, alias, source, kind, ... }` ou une note explicite (source sans historique, compte non lié, fenêtre vide).
 * **Refus explicite :** source sans historique (ex. Nolio), code opaque inconnu, ou athlète sans compte TrainHeroic lié.
 
@@ -115,8 +115,9 @@ Toutes les autres écritures (suppression, politique de confidentialité, créat
   1. résout `ATH-XXX` vers le compte lié (ou le compte propre du coach si `athleteId` est omis) ;
   2. impose la cible (`params.athlete` et `body.athletes` forcés pour un athlète ; `body.group` refusé pour un `ATH-XXX` ; `athletes` refusé depuis le compte propre) ;
   3. exécute la requête via `PlatformConnector.passthroughCall` ;
-  4. épure la réponse avec `src/privacy/scrub.ts` (PII/GPS/secrets masqués, références d'athlètes réécrites vers l'opaque ou `[compte externe non lié]`, métriques filtrées) ;
+  4. épure la réponse avec `src/privacy/scrub.ts` (PII/GPS/secrets masqués, références d'athlètes réécrites vers l'opaque ou `[compte externe non lié]`, métriques filtrées, **endpoints 100 % PII bloqués par défaut** — profils Garmin / enregistrement des dispositifs : la réponse entière est masquée) ;
   5. journalise l'appel dans `passthrough_audit` (sans jamais stocker le corps).
+* **Portée par athlète (Nolio) :** l'API réelle ne garantit pas le filtre `?athlete=` sur `GET /planned/trainings/` / `GET /real/trainings/` — le connecteur ne conserve que les lignes du compte ciblé : jamais les séances d'un autre athlète, ni celles du coach propre sous un `ATH-XXX`.
 * **Entrées :** `source` (`"nolio" | "trainheroic" | "garmin"`), `athleteId` (optionnel), `method` (`"GET" | "POST" | "PATCH" | "DELETE"`), `path` (ex. `/planned/trainings/`), `params` (optionnel), `body` (JSON natif).
 * **Sortie :** `{ source, target, status, data, privacy?: { masked } }`. Les réponses de plus de 120 000 caractères sont tronquées avec aperçu et recommandation d'affiner la requête.
 * **Fonctionnalités natives Nolio API v2 :** `POST /planned/trainings/` avec structure `workout` complète (`step`, `repeat`, `exercise`, `superset`, `emom`, `for_time`, `amrap`, cibles `raw`/pace/watts/zone/metric/RPE), `PATCH`/`DELETE` (avec `If-Match`), `dry_run: true`, catalogues (`/sports/`, `/library/exercises/`, `/metrics/items/`), récurrence.

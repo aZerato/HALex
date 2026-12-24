@@ -100,6 +100,13 @@ Dernier recours pour ce que les outils structurés ne couvrent pas :
 - La cible est **imposée** par HALex : la requête ne peut toucher que le compte
   de l'athlète demandé. Ne jamais construire une requête qui vise un autre
   compte ou un groupe.
+- **Nolio :** les lectures (`GET /planned/trainings/`, `GET /real/trainings/`)
+  sont **portées sur l'athlète ciblé** — l'API n'est pas fiable sur `?athlete=`,
+  HALex re-épure **côté client** : jamais les séances d'un autre athlète.
+- **Garmin :** les endpoints **profil** (`/userprofile-service/…`) et
+  **dispositif** (`/device-service/deviceregistration/…`) sont **bloqués par
+  défaut** — la réponse revient entièrement masquée (note lisible) : aucune
+  valeur coaching, ne pas les viser.
 
 ## Ce qu'il ne faut PAS faire
 

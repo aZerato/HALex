@@ -61,6 +61,15 @@ Seul le **mode SSO** écrit.
 - Requête native `Bearer <access_token>` sur `connectapi.garmin.com` —
   **toutes les fonctionnalités du compte rattaché**. La réponse est **épurée**
   avant Zone 2 (GPS/PII/credentials jamais renvoyés).
+- **Endpoints profil/dispositif BLOQUÉS PAR DÉFAUT :**
+  `/userprofile-service/…` (socialProfile, user-settings : naissance, sexe,
+  poids, taille, sommeil) et `/device-service/deviceregistration/…` (n° de
+  série, `deviceId`, `registrationId`) — la réponse revient **entièrement
+  masquée** (note « Réponse bloquée par défaut ») : 100 % PII/identifiants,
+  aucune valeur coaching — ne pas les viser.
+- Les autres réponses sont épurées **par clé** : nom complet du propriétaire
+  (`ownerFullName`/`fullname`), id du profil (`userProfileId`, `garminGUID`),
+  photos de profil, n° de série des capteurs, GPS — jamais renvoyés.
 
 ## Exemples
 
@@ -102,4 +111,7 @@ method, path)`.
   propre Garmin).
 - Traiter le refus « clé API en lecture seule » comme une erreur → c'est le
   contrat du mode, pas un bug.
+- Viser un endpoint **profil/dispositif** (`/userprofile-service/…`,
+  `/device-service/deviceregistration/…`) → réponse bloquée par défaut
+  (100 % PII/identifiants) ; ce n'est pas une erreur à retenter.
 - Attendre du GPS / des coordonnées dans une réponse → **jamais** (épuré).

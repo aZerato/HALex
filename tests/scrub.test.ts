@@ -132,6 +132,93 @@ describe("scrub — profil de compte (Garmin `author` / `ownerId` / GPS)", () =>
     expect(value.startLongitude).toBe("[masqué]");
     expect(value.distance).toBe(10);
   });
+
+  it("masque les clés de profil/identifiants (toutes conventions, cas rapportés)", () => {
+    const { value } = scrub({
+      ownerFullName: "Prénom Nom Démo",
+      userProfileFullName: "Prénom Nom Démo",
+      userProfileId: 62899416,
+      profileId: 62899416,
+      garminGUID: "g-123",
+      photoUrl: "https://photos.garmin.com/62899416.png",
+      serialNumber: "S123",
+      registrationId: "r-1",
+      steps: 10_000,
+    });
+    for (const k of ["ownerFullName", "userProfileFullName", "userProfileId", "profileId", "garminGUID", "photoUrl", "serialNumber", "registrationId"]) {
+      expect(value[k]).toBe("[masqué]");
+    }
+    expect(value.steps).toBe(10_000); // la donnée métier passe
+  });
+
+  it("couche par motif : le PII passe « quel que soit le nom du champ », sans faux-positif métier", () => {
+    const { value } = scrub({
+      deviceGuid: "g-9", // motif *guid
+      userPk: 62899416, // motif *Pk
+      sensorSerialX: "S-1", // motif *serial*
+      profilePhoto: "p-1.png", // motif profile*Photo*
+      dateOfBirthMs: 7890123456, // motif *birth*
+      eMail: "a@b.c", // motif *mail
+      phoneNumber: "06 01 02 03 04", // motif *phone
+      // La donnée MÉTIER ne matche aucun motif :
+      activityName: "Sortie",
+      workoutName: "Vélo",
+      primaryUnit: "sec",
+      sport: "spt_run",
+      description: "bonne séance",
+    });
+    for (const k of ["deviceGuid", "userPk", "sensorSerialX", "profilePhoto", "dateOfBirthMs", "eMail", "phoneNumber"]) {
+      expect(value[k]).toBe("[masqué]");
+    }
+    for (const k of ["activityName", "workoutName", "primaryUnit", "sport", "description"]) {
+      expect(value[k]).not.toBe("[masqué]");
+    }
+  });
+});
+
+describe("scrub — clés sensibles PAR SOURCE (le même mot, métier d'un côté, PII de l'autre)", () => {
+  it("Garmin : `weight`/`height`/sommeil = le corps du COMPTE (données de santé, Loi 25)", () => {
+    const { value } = scrub({ weight: 75, height: 178, sleepDurationInSecs: 28_800, steps: 10_000 }, { source: "garmin" });
+    expect(value.weight).toBe("[masqué]");
+    expect(value.height).toBe("[masqué]");
+    expect(value.sleepDurationInSecs).toBe("[masqué]");
+    expect(value.steps).toBe(10_000);
+  });
+
+  it("Nolio/TrainHeroic : `weight` est la CHARGE SOULEVÉE (donnée métier) — ne passe pas par ce blocage", () => {
+    const { value } = scrub({ weight: 100, height: 178 }, { source: "nolio" });
+    expect(value.weight).toBe(100);
+    expect(value.height).toBe(178);
+  });
+});
+
+describe("scrub — endpoints 100 % PII (réponse entière bloquée par défaut)", () => {
+  it("socialProfile : AUCUN champ ne franchit, quel que soit le contenu", () => {
+    const { value, masked } = scrub(
+      { email: "a@b.c", fullName: "Prénom Nom Démo", garminGUID: "g-123", city: "Ville" },
+      { source: "garmin", path: "/userprofile-service/socialProfile" },
+    );
+    expect(value.data).toBe("[masqué]");
+    expect(/bloquée par défaut/.test(value.note)).toBe(true);
+    expect(JSON.stringify(value)).not.toContain("Prénom");
+    expect(masked).toContain("endpoint_pii");
+  });
+
+  it("user-settings (DOB, sexe, poids, taille) + enregistrement des dispositifs : bloqués par défaut", () => {
+    for (const p of ["/userprofile-service/userprofile/user-settings", "/device-service/deviceregistration/devices"]) {
+      const { value } = scrub(
+        { dateOfBirth: "1990-01-01", sex: "M", weight: 75, height: 178, sleepDuration: 7.5, deviceId: "d1", serialNumber: "S1" },
+        { source: "garmin", path: p },
+      );
+      expect(value.data).toBe("[masqué]");
+    }
+  });
+
+  it("sans `path` dans le contexte : l'épurement par clé reste seul (pas de blocage d'endpoint)", () => {
+    const { value } = scrub({ dateOfBirth: "1990-01-01", weight: 75 }, { source: "garmin" });
+    expect(value.dateOfBirth).toBe("[masqué]");
+    expect(value.weight).toBe("[masqué]");
+  });
 });
 
 describe("scrub — références d'athlète (jamais d'id externe en Zone 2)", () => {

@@ -402,9 +402,12 @@ export function mockHistory(_accountId: string, query: HistoryQuery): unknown {
         },
       };
     case "analytics":
+      // Le rapport brut PORTE les colonnes d'identité du scope (User Id,
+      // First Name, Last Name) — `HistoryReader` doit les RETIRER avant
+      // Zone 2 (l'E2E le prouve).
       return [
-        { date: d(1), readiness: 82, sleep: 7.5, energy: 7 },
-        { date: d(2), readiness: 78, sleep: 6.8, energy: 6 },
+        { user_id: 1, name_first: "Prénom", name_last: "Démo", date: d(1), readiness: 82, sleep: 7.5, energy: 7 },
+        { user_id: 1, name_first: "Prénom", name_last: "Démo", date: d(2), readiness: 78, sleep: 6.8, energy: 6 },
       ];
   }
 }

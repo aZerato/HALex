@@ -1168,6 +1168,42 @@ export const garminConnector: PlatformConnector = {
         // Le cas rapporté : la réponse du POST porte `author` (nom réel).
         return { status: 200, data: { workoutId: id, workoutName: name, ownerId: 62899416, author: authorSample } };
       }
+      if (req.method === "GET" && p.startsWith("/activitylist-service/")) {
+        // Deuxième vague (cas rapportés) : la liste d'activités porte le nom
+        // complet du propriétaire et les photos de profil (qui embarquent le
+        // PK du profil) — l'épureur DOIT les masquer avant Zone 2.
+        return {
+          status: 200,
+          data: [
+            {
+              activityId: 1001,
+              activityName: "Sortie",
+              ownerFullName: "Prénom Démo",
+              profileImgNameSmall: "a1-62899416.png",
+              profileImgNameMedium: "a2-62899416.png",
+              author: authorSample,
+            },
+          ],
+        };
+      }
+      if (req.method === "GET" && /^\/activity-service\/activity\/\d+$/.test(p)) {
+        // Deuxième vague : le détail d'une activité porte le nom complet,
+        // l'id du profil et les N° de série des capteurs — masqués.
+        return {
+          status: 200,
+          data: {
+            activityId: 1001,
+            activityName: "Sortie",
+            fullname: "Prénom Démo",
+            userProfileId: 62899416,
+            sensorSerialNumber: "S3N-777",
+            author: authorSample,
+          },
+        };
+      }
+      // `socialProfile`, `user-settings`, enregistrement des dispositifs :
+      // le brouillon renvoie un échantillon générique — l'épureur BLOQUE la
+      // réponse ENTIÈRE (endpoint 100 % PII), quel que soit le contenu.
       return { status: 200, data: { ok: true, mock: true, sample: { activity: { startLatitude: 45.18, startLongitude: 5.72, author: authorSample } } } };
     }
     // Réel : la requête traverse l'API connect en Bearer (toutes les
