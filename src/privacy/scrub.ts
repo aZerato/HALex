@@ -319,6 +319,12 @@ function scrubNode(node: unknown, ctx: ScrubContext, record: (k: string) => void
       record(k);
       continue;
     }
+    if (MASKED_WHOLE_KEYS.has(k)) {
+      // Profil de compte (ex. `author`) : masqué EN ENTIER (jamais de PII).
+      out[k] = MASKED;
+      record(k);
+      continue;
+    }
     if (k === "id" && isAthleteRef) {
       if (linkedRef) {
         out[k] = linkedRef.opaqueCode;
