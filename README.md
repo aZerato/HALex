@@ -9,6 +9,8 @@
 [![English](https://img.shields.io/badge/Language-English-red)](README.md)
 [![Français](https://img.shields.io/badge/Language-French-blue)](README.fr-FR.md)
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/azerato-halex-t3p976?v=75cb621600408839530daab0c75b5a04)](https://m8ven.ai/mcp/azerato-halex-t3p976?s=readme)
+
 **Who is it for?**
 - For you, whether you are a coach managing multiple athletes or simply an athlete!
 
