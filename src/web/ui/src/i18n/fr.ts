@@ -120,7 +120,7 @@ const fr = {
   "ath.checkRevoked": "Révoqué",
   "ath.checkNone": "Non vérifié",
   "ath.checkRevokedNote":
-    "Révocation auto-service : la refresh_token est éliminée de HALex, plus aucune donnée ne transite.",
+    "Révocation auto-service : le refresh_token est éliminé de HALex, plus aucune donnée ne transite.",
   "ath.delConnTitle1":
     "Supprimer cette connexion Garmin (identifiants chiffrés + compte + liaison purgés de HALex — aucune écriture plateforme)",
   "ath.delConnTitle2":
@@ -205,7 +205,7 @@ const fr = {
   "ath.garminSsoBody1": "E-mail + mot de passe Garmin",
   "ath.ofAthlete": " de l'athlète",
   "ath.garminSsoBody2":
-    " (mode SSO, lecture + écriture) — tenus en mémoire le temps de la vérification, puis JETÉS : seule la refresh_token persiste (chiffrée), comme le mode lien temporaire.",
+    " (mode SSO, lecture + écriture) — tenus en mémoire le temps de la vérification, puis JETÉS : seul le refresh_token persiste (chiffré), comme le mode lien temporaire.",
   "ath.garminSsoBody3": "1 mode par athlète : clé API et SSO sont mutuellement exclusifs.",
   "ath.loadingKey": "chargement — vérification d'office + échange de token",
   "ath.loadingSso": "chargement — login SSO + échange de tokens (quelques secondes, flux non officiel)",
@@ -215,7 +215,7 @@ const fr = {
   "ath.emailHint": "Jeté après la vérification (mémoire uniquement)",
   "ath.passField": "Mot de passe Garmin",
   "ath.passHint":
-    "Jeté après la vérification (mémoire uniquement) — seule la refresh_token persiste, chiffrée",
+    "Jeté après la vérification (mémoire uniquement) — seul le refresh_token persiste, chiffré",
   "ath.baseUrlField": "URL de base",
   "ath.baseUrlHintMock": "Brouillon actif : `mock://garmin` (aucun réseau)",
   "ath.baseUrlHintReal": "Vide = URL de référence du mode",
@@ -238,13 +238,13 @@ const fr = {
   // ——— Révocation auto-service (Garmin SSO) ———
   "ath.revoke": "Révoquer…",
   "ath.revokeBtnTitle":
-    "Générer le lien de révocation (auto-service) : l'athlète l'ouvre sans session et révoque l'accès à SON compte Garmin (refresh_token jetée au repos, compte ROUGE, plus rien ne transite)",
+    "Générer le lien de révocation (auto-service) : l'athlète l'ouvre sans session et révoque l'accès à SON compte Garmin (refresh_token jeté au repos, compte ROUGE, plus rien ne transite)",
   "ath.revokeTitle": "Garmin — lien de révocation · {alias}",
   "ath.revokeBody1":
     "Envoyez ce lien à l'athlète : il l'ouvre (sans session HALex) et révoque l'accès à ",
-  "ath.revokeBody2": " compte Garmin. Effet : la ",
+  "ath.revokeBody2": " compte Garmin. Effet : le ",
   "ath.revokeToken": "refresh_token",
-  "ath.revokeBody3": " est éliminée de HALex, le compte passe ",
+  "ath.revokeBody3": " est éliminé de HALex, le compte passe ",
   "ath.revokeRed": "ROUGE",
   "ath.revokeBody4": " dans l'UI et plus aucune donnée ne transite.",
   "ath.revokeField": "Lien de révocation",

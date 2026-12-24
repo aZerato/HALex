@@ -106,7 +106,7 @@ export class PassthroughGateway {
       athleteDbId = ath.id;
       // Compte géré (id externe réel) prioritaire sur le compte propre
       // (`self`) quand les deux sont liés à la même fiche. Les connexions
-      // RÉVOQUÉES ne sont PAS lues (refresh_token jetée au repos → aucune
+      // RÉVOQUÉES ne sont PAS lues (refresh_token jeté au repos → aucune
       // donnée ne transite) : le compte reste lié (ROUGE dans l'UI) mais la
       // lecture ne le tente pas (pas d'appel réseau, pas d'erreur).
       const link = this.db.raw
@@ -125,7 +125,7 @@ export class PassthroughGateway {
       connectionId = link.connection_id;
     }
 
-    // Connexion RÉVOQUÉE (auto-service) : la refresh_token est jetée au
+    // Connexion RÉVOQUÉE (auto-service) : le refresh_token est jeté au
     // repos → aucune donnée ne transite (le compte reste ROUGE dans l'UI).
     const revokedRow = this.db.raw
       .prepare("SELECT revoked_at FROM platform_connections WHERE id = ?")

@@ -141,8 +141,8 @@ export const platformConnections = sqliteTable(
     last_sync_error: text("last_sync_error"), // dernier message d'erreur (sans secret)
     // RÉVOCATION (auto-service, Garmin SSO) : horodatage de la révocation par
     // l'athlète (`/garmin-revoke/<code>`). NULL = non révoqué. La connexion
-    // PERSISTE (le compte reste visible ROUGE « Révoqué » dans l'UI) mais la
-    // `refresh_token` est JETÉE au repos (re-chiffrage vide) → plus aucune
+    // PERSISTE (le compte reste visible ROUGE « Révoqué » dans l'UI) mais le
+    // `refresh_token` est jeté au repos (re-chiffrage vide) → plus aucune
     // donnée ne transite. Le « Supprimer » reste le purge total.
     revoked_at: integer("revoked_at"),
     created_at: text("created_at").notNull(),
@@ -236,8 +236,8 @@ export const garminInvites = sqliteTable(
 /**
  * Liens de RÉVOCATION Garmin SSO (auto-service) : l'athlète ouvre
  * `/garmin-revoke/<code>` (sans session HALex) et révoque l'accès à SON
- * compte Garmin. Effet : la connexion est MARQUÉE `revoked_at` et sa
- * `refresh_token` est JETÉE au repos (re-chiffrage vide) → plus aucune donnée
+ * compte Garmin. Effet : la connexion est MARQUÉE `revoked_at` et son
+ * `refresh_token` est jeté au repos (re-chiffrage vide) → plus aucune donnée
  * ne transite ; le compte reste visible ROUGE « Révoqué » dans l'UI (pas de
  * suppression — le « Supprimer » reste le purge total). 1 code par connexion
  * (`uq_garmin_revokes_connection`) ; `code_hash` : SHA-256 du code — le

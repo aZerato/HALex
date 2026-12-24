@@ -166,8 +166,8 @@ async function buildApp(ctx: AppContext) {
   //   garmin-invite`) et l'envoie à l'athlète ; l'athlète ouvre
   //   `/garmin-link/<code>` (AUCUNE session requise), y saisit SON e-mail +
   //   mot de passe Garmin ; le serveur fait le flux SSO d'office (login +
-  //   échange DI) puis JETTE l'e-mail + le mot de passe — seule la
-  //   `refresh_token` DI est persistée (chiffrée AES-256-GCM) : la session
+  //   échange DI) puis JETTE l'e-mail + le mot de passe — seul le
+  //   `refresh_token` DI est persisté (chiffré AES-256-GCM) : la session
   //   tient du rafraîchissement silencieux, sans re-login (cf.
   //   `resolveLiveCredentials`). Le code n'est JAMAIS stocké en clair
   //   (`code_hash` = SHA-256, comme la clé MCP) ; usage unique, TTL 30 min,
@@ -440,7 +440,7 @@ document.getElementById("go").addEventListener("click", async (ev) => {
       return { ok: true, message: "L'accès a déjà été révoqué." };
     }
     // RÉVOCATION : la connexion PERSISTE (le compte reste visible ROUGE
-    // « Révoqué » dans l'UI) mais la `refresh_token` est JETÉE au repos
+    // « Révoqué » dans l'UI) mais le `refresh_token` est jeté au repos
     // (re-chiffrage vide) + le cache « live » est purgé → plus aucune donnée
     // ne transite (Loi 25). Le « Supprimer » reste le purge total.
     db.raw
@@ -450,7 +450,7 @@ document.getElementById("go").addEventListener("click", async (ev) => {
     return {
       ok: true,
       message:
-        "L'accès à votre compte Garmin a été révoqué. La refresh_token est éliminée de HALex et plus aucune donnée ne transite.",
+        "L'accès à votre compte Garmin a été révoqué. Le refresh_token est éliminé de HALex et plus aucune donnée ne transite.",
     };
   });
 
@@ -539,8 +539,8 @@ document.getElementById("go").addEventListener("click", async (ev) => {
     if (consumed.changes === 0) {
       return reply.code(404).send({ error: "Ce lien a déjà été utilisé." });
     }
-    // Création de la connexion : la SEULE credential persistée = la
-    // `refresh_token` DI (chiffrée AES-256-GCM). L'e-mail + le mot de passe
+    // Création de la connexion : la SEULE credential persistée = le
+    // `refresh_token` DI (chiffré AES-256-GCM). L'e-mail + le mot de passe
     // sont JETÉS ici — jamais écrits, jamais loggués.
     const athleteRow = db.raw
       .prepare("SELECT alias, coach_id FROM athletes WHERE id = ?")
@@ -579,7 +579,7 @@ document.getElementById("go").addEventListener("click", async (ev) => {
     // Lien de RÉVOCATION (auto-service) : généré D'OFFICE à la connexion —
     // l'athlète le garde (ou le coach le relaie) pour révoquer l'accès à SON
     // compte Garmin sans repasser par le coach (même effet qu'un « Supprimer »
-    // côté données : refresh_token jetée au repos, plus rien ne transite).
+    // côté données : refresh_token jeté au repos, plus rien ne transite).
     const revokeCode = createRevokeLinkForConnection(connId);
     return {
       ok: true,
@@ -787,11 +787,11 @@ document.getElementById("go").addEventListener("click", async (ev) => {
     }
     // GARMIN SSO (e-mail + mot de passe) : la vérification d'office a abouti
     // (le login a eu lieu) → JETER l'e-mail + le mot de passe et ne persister
-    // QUE la `refresh_token` DI (chiffrée) — IDENTIQUE au mode lien
+    // QUE le `refresh_token` DI (chiffré) — IDENTIQUE au mode lien
     // temporaire : plus aucun secret de niveau compte n'est tenu au repos,
     // la session tient du rafraîchissement silencieux du DI (pas de
     // re-login). `refresh_token` est la SEULE forme supportée AU REPOS (pas
-    // de retro-compat) : pas de `refresh_token` émise (anomalie DI) → la
+    // de retro-compat) : pas de `refresh_token` émis (anomalie DI) → la
     // connexion est SUPPRIMÉE (comme un échec de vérification) — jamais de
     // ligne `username`+`password` au repos.
     if (
@@ -823,7 +823,7 @@ document.getElementById("go").addEventListener("click", async (ev) => {
       .prepare("SELECT coach_id, source, revoked_at FROM platform_connections WHERE id = ?")
       .get(id) as { coach_id: string; source: string; revoked_at: number | null } | undefined;
     if (!conn || conn.coach_id !== me.coachId) throw new Error("Connexion introuvable.");
-    // Connexion RÉVOQUÉE (auto-service) : la `refresh_token` est jetée au
+    // Connexion RÉVOQUÉE (auto-service) : le `refresh_token` est jeté au
     // repos → plus aucune donnée ne transite. Le « Vérifier maintenant » la
     // saute (pas d'échec, pas d'appel réseau).
     if (conn.revoked_at !== null) {
@@ -1076,7 +1076,7 @@ document.getElementById("go").addEventListener("click", async (ev) => {
   // Garmin SSO — LIEN TEMPORAIRE (côté coach) : génère un code à usage unique.
   //   L'athlète ouvre `/garmin-link/<code>` (sans session) et y saisit SON
   //   e-mail + mot de passe Garmin ; le serveur fait le flux SSO d'office puis
-  //   jette l'e-mail + le mdp (seule la `refresh_token` DI persiste). Le code
+  //   jette l'e-mail + le mdp (seul le `refresh_token` DI persiste). Le code
   //   est renvoyé en clair UNE SEULE FOIS (son SHA-256 seul est stocké) — le
   //   coach le COPIE et l'envoie à l'athlète. XOR : si la fiche a déjà un
   //   compte Garmin (clé OU SSO), pas de lien.

@@ -37,7 +37,7 @@ import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHea
  * (`diauth.garmin.com/di-oauth2-service/oauth/token`, chaque `DI_CLIENT_ID` à
  * tour) → `access_token`/`refresh_token`.
  * Après le 1er login abouti (la vérification d'office), l'e-mail + le mot de
- * passe sont **JETÉS** : seule la `refresh_token` DI persiste (chiffrée
+ * passe sont **JETÉS** : seul le `refresh_token` DI persiste (chiffré
  * AES-256-GCM) — **IDENTIQUE au mode lien temporaire** : la session tient du
  * rafraîchissement silencieux du DI (pas de re-login, survit aux
  * redémarrages), via `resolveLiveCredentials`. Les données/écritures vont
@@ -47,7 +47,7 @@ import { DEFAULT_SSO_ENDPOINTS, endpointsForBaseUrl, GarminSsoSession, nativeHea
  * **MODE SSO SANS MOT DE PASSE (lien temporaire) — NOUVEAU.** L'athlète saisit
  * ses credentials dans le lien temporaire (`/garmin-link/<code>`, généré par
  * le coach) ; HALex fait le login d'office et **jette l'e-mail + le mot de
- * passe** : seule la `refresh_token` DI est persistée (chiffrée). La session
+ * passe** : seul le `refresh_token` DI est persisté (chiffré). La session
  * tient du **rafraîchissement silencieux** du DI (`grant_type=refresh_token`
  * — `src/connectors/garmin/sso.ts`) : pas de login, pas de re-login, survit
  * aux redémarrages. Résolu par `resolveLiveCredentials` (le SEUL point par
@@ -125,8 +125,8 @@ interface GarminCreds {
   api_key?: string;
   username?: string;
   password?: string;
-  // MODE SANS MOT DE PASSE (lien temporaire) : seule la `refresh_token` DI est
-  // persistée ; `access_token` est résolu en mémoire (refresh silencieux).
+  // MODE SANS MOT DE PASSE (lien temporaire) : seul le `refresh_token` DI est
+  // persisté ; `access_token` est résolu en mémoire (refresh silencieux).
   refresh_token?: string;
   client_id?: string;
   access_token?: string;
@@ -493,7 +493,7 @@ function getSession(creds: GarminCreds): GarminSsoSession {
 
 /**
  * Tokens de la session SSO en mémoire d'un e-mail (après un login abouti) —
- * l'app les persiste (seule la `refresh_token`) puis JETTE l'e-mail + le
+ * l'app les persiste (seul le `refresh_token`) puis JETTE l'e-mail + le
  * mot de passe : la connexion converge vers le mode lien temporaire (pas de
  * re-login, la session tient du rafraîchissement silencieux du DI).
  */
@@ -826,7 +826,7 @@ export const garminConnector: PlatformConnector = {
     },
     {
       name: "password",
-      label: "Mot de passe Garmin (mode SSO — jeté après la vérification : seule la refresh_token persiste, chiffrée)",
+      label: "Mot de passe Garmin (mode SSO — jeté après la vérification : seul le refresh_token persiste, chiffré)",
       type: "password",
       required: false,
     },

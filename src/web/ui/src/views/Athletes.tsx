@@ -27,7 +27,7 @@ type LinkedAccount = {
   /**
    * Révocation auto-service (Garmin SSO) : l'athlète a révoqué l'accès à SON
    * compte Garmin (`/garmin-revoke/<code>`). La connexion PERSISTE (le compte
-   * reste visible) mais la `refresh_token` est jetée au repos → plus aucune
+   * reste visible) mais le `refresh_token` est jeté au repos → plus aucune
    * donnée ne transite. Affiché ROUGE « Révoqué » (prioritaire sur l'état de
    * vérification).
    */
@@ -78,7 +78,7 @@ function AccountCheck({ acc }: { acc: LinkedAccount }) {
   const t = useT();
   const lang = useLang();
   // Révocation auto-service PRIORITAIRE : l'athlète a révoqué l'accès à SON
-  // compte Garmin — la connexion persiste mais la refresh_token est jetée
+  // compte Garmin — la connexion persiste mais le refresh_token est jeté
   // au repos (plus aucune donnée ne transite). ROUGE, comme « absent ».
   const revoked = acc.revoked === 1;
   const state = revoked
@@ -143,7 +143,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   // Garmin SSO — LIEN TEMPORAIRE (mode « sans mot de passe ») : le coach
   // génère un code à usage unique, l'athlète ouvre /garmin-link/<code> (sans
   // session) et y saisit SON e-mail + mot de passe Garmin ; HALex ne
-  // conserve que le jeton de session (refresh_token chiffrée) — ni mdp ni
+  // conserve que le jeton de session (refresh_token chiffré) — ni mdp ni
   // e-mail. Même XOR que les deux boutons Garmin : caché dès que la fiche a
   // un lien Garmin.
   const [invite, setInvite] = useState<AthleteRow | null>(null);
@@ -154,7 +154,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
 
   // Garmin SSO — lien de RÉVOCATION (auto-service) : le coach génère un code
   // par connexion vivante, l'athlète l'ouvre SANS session et révoque l'accès
-  // à SON compte Garmin (refresh_token jetée au repos, compte ROUGE dans l'UI,
+  // à SON compte Garmin (refresh_token jeté au repos, compte ROUGE dans l'UI,
   // plus aucune donnée ne transite). Le coach COPIE l'URL et l'envoie.
   const [revoke, setRevoke] = useState<AthleteRow | null>(null);
   const [revokeUrl, setRevokeUrl] = useState("");
@@ -407,7 +407,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
    * Une étape : créer la connexion Garmin → vérification d'office (échange
    * de token / login SSO = la passe unique) → liaison du compte unique à la
    * fiche. En SSO, le serveur JETTE l'e-mail + le mdp après la vérification
-   * (seule la refresh_token persiste, chiffrée — identique au mode lien
+   * (seul le refresh_token persiste, chiffré — identique au mode lien
    * temporaire). En échec de vérification, la connexion orpheline (aucun
    * compte à rattacher) est supprimée.
    */
@@ -453,7 +453,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
    * Génère le lien temporaire Garmin SSO (`POST /athletes/:id/garmin-invite`)
    * : le code est à usage unique (30 min), l'athlète l'ouvre SANS session
    * HALex et y saisit SON e-mail + mot de passe Garmin. Le serveur fait le
-   * flux SSO d'office puis JETTE l'e-mail + le mdp (seule la refresh_token
+   * flux SSO d'office puis JETTE l'e-mail + le mdp (seul le refresh_token
    * persiste). Le coach COPIE l'URL et l'envoie à l'athlète.
    */
   async function openGarminInvite(a: AthleteRow) {
@@ -515,7 +515,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   /**
    * Génère le lien de RÉVOCATION Garmin SSO (`POST /athletes/:id/garmin-revoke`)
    * : 1 code par connexion vivante, l'athlète l'ouvre SANS session et révoque
-   * l'accès à SON compte Garmin (refresh_token jetée au repos, compte ROUGE
+   * l'accès à SON compte Garmin (refresh_token jeté au repos, compte ROUGE
    * dans l'UI, plus aucune donnée ne transite). Le coach COPIE l'URL et
    * l'envoie. Résolu RELATIF à la base de la page (même règle que le lien
    * temporaire : `new URL(path, document.baseURI)`).
@@ -1056,7 +1056,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
           le coach COPIE l'URL et l'envoie à l'athlète. L'athlète l'ouvre SANS
           session HALex, y saisit SON e-mail + mot de passe Garmin ; le
           serveur fait le flux SSO d'office puis jette l'e-mail + le mdp
-          (seule la refresh_token persiste, chiffrée). */}
+          (seul le refresh_token persiste, chiffré). */}
       {invite && (
         <Modal title={t("ath.inviteTitle", { alias: invite.alias })} onClose={() => setInvite(null)}>
           <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
@@ -1101,7 +1101,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
       {/* Modale : lien de RÉVOCATION Garmin SSO (auto-service). Le coach
           génère le lien (1 par connexion vivante) et l'envoie à l'athlète,
           qui l'ouvre SANS session pour révoquer l'accès à SON compte Garmin.
-          La refresh_token est jetée au repos, le compte passe ROUGE dans
+          Le refresh_token est jeté au repos, le compte passe ROUGE dans
           l'UI, plus aucune donnée ne transite (Loi 25). */}
       {revoke && (
         <Modal title={t("ath.revokeTitle", { alias: revoke.alias })} onClose={() => setRevoke(null)}>
