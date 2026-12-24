@@ -45,6 +45,12 @@ Nolio est une source de **course / cardio** (sports GPS) — et de **force**
 C'est ici que la structure complète de séance vit (pas dans
 `halex_plan_workout`). La cible est imposée à l'athlète demandé.
 
+- **Lire** : `GET /planned/trainings/`, `GET /real/trainings/` — les pages
+  sont **portées sur l'athlète ciblé** : l'API réelle n'est **pas fiable** sur
+  `?athlete=` (même page avec ou sans le paramètre), HALex re-applique la
+  portée **côté client** — jamais les séances d'un autre athlète, ni celles
+  du coach propre sous un `ATH-XXX`.
+
 - **Créer** : `POST /planned/trainings/` avec `body` Nolio natif
   (`name`, `date_start`, `sport`, `workout: [...]`).
 - **Structure `workout`** (v2) : `step`, `repeat`, `exercise`, `superset`,

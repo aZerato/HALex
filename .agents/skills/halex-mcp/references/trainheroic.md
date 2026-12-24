@@ -55,7 +55,9 @@ inconnue ou ambigüe (ex. `sec`/`in`) et n'est pas le défaut de l'exercice.
   (pas de `free_text` ni de `body_weight` sur le chemin réel).
 - **`halex_get_training_history`** : `kind: "exercise"` (`exerciseId` requis),
   `kind: "records"`, `kind: "analytics"` (`metric` requis). C'est la **seule**
-  source à l'historique.
+  source à l'historique. `analytics` = rapport **par athlète** : les
+  colonnes d'identité (User Id, prénoms/noms) du rapport brut sont **retirées
+  avant Zone 2** — aucun id externe, aucun nom réel à citer.
 
 ## Exemples
 

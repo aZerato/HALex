@@ -26,7 +26,6 @@ import type {
  *    (jamais d'id externe `teamId`/`programWorkoutId`/`savedWorkoutSet…`,
  *    jamais de nom réel) ;
  *  - ÉPUREMENT (`src/privacy/scrub.ts`) : filet de sécurité final
- *  - ÉPUREMENT (`src/privacy/scrub.ts`) : filet de sécurité final
  *    (PII / GPS / secrets / refs d'athlète) sur la charge façonnée.
  *
  * La réponse ne contient que l'opaque + le pseudo + la donnée façonnée —
@@ -79,6 +78,44 @@ export interface HistoryOutcome {
   analytics?: { metric: string; data: unknown };
   /** Note lisible (aucune donnée : ex. fenêtre vide). */
   note?: string;
+}
+
+/**
+ * Colonnes d'identité des rapports bruts (analytics) : retirées AVANT
+ * Zone 2 — le rapport porte les ids externes + les noms des athlètes du
+ * scope (User Id, First Name, Last Name, e-mail) : jamais renvoyés.
+ */
+const IDENTITY_ROW_KEYS = new Set([
+  "user_id",
+  "userId",
+  "user_ids",
+  "id",
+  "guid",
+  "garminGUID",
+  "name",
+  "name_first",
+  "name_last",
+  "first_name",
+  "last_name",
+  "full_name",
+  "fullName",
+  "userName",
+  "username",
+  "email",
+  "email_address",
+  "phone",
+]);
+
+/** Retire récursivement les colonnes d'identité (sans muter l'entrée). */
+function stripIdentityRows(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map((n) => stripIdentityRows(n));
+  if (node === null || typeof node !== "object") return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    if (IDENTITY_ROW_KEYS.has(k)) continue;
+    out[k] = stripIdentityRows(v);
+  }
+  return out;
 }
 
 export class HistoryReader {
@@ -231,7 +268,10 @@ export class HistoryReader {
       }
       case "analytics": {
         const metric = query.kind === "analytics" ? query.metric : "";
-        const scrub = scrubRawResponse(raw, {
+        // Les rapports bruts portent les colonnes d'identité (User Id,
+        // prénoms/noms, e-mail) — retirées AVANT Zone 2 (le scope athlète est
+        // déjà imposé par le connecteur ; l'épureur final reste en filet).
+        const scrub = scrubRawResponse(stripIdentityRows(raw), {
           linkedAccounts: this.linkedAccounts(),
           sensitiveIdPrefixes: [],
           policy: this.policy,

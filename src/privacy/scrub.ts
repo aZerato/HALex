@@ -8,7 +8,20 @@ import type { PolicyService } from "./policy-service.js";
  * franchir la Zone 2 (MCP). JSON récursif pur, l'entrée n'est jamais
  * mutée :
  *  - les clés `hard_blocked` sont masquées systématiquement (PII, GPS,
- *    tokens) — non négociable, quel que soit le contexte ;
+ *    tokens) — non négociable, quel que soit le contexte ; les listes
+ *    portent les deux conventions de clés (snake_case Nolio/TrainHeroic,
+ *    camelCase Garmin) et les variantes de noms/ids de profil/URL de
+ *    photos/séries, **et une couche par motif** (formes identifiant/PII —
+ *    `*Pk`, `*guid`, `*serial`, `profileImg*`, `*birth*`/`dob`, `*mail`,
+ *    `*phone` — « quel que soit le nom du champ », sans faux-positif sur la
+ *    donnée métier) : une clé absente traversait vers la Zone 2 (le bloc
+ *    `author`, le profil social, les activités, les dispositifs) ;
+ *  - les clés sensibles par SOURCE (ex. Garmin : `weight`/`height`/sommeil
+ *    — du compte, données de santé) sont masquées pour cette source
+ *    uniquement, pas pour les sources où le même mot est métier ;
+ *  - les ENDPOINTS de profil/dispositif (100 % PII/identifiants) sont
+ *    bloqués par défaut : la réponse entière est masquée (le chemin est
+ *    porté par le contexte `path`) ;
  *  - les références d'athlètes (ids opaques plateforme, ex. `usr_…` Nolio)
  *    deviennent `ATH-XXX` + pseudo si le compte est lié, sinon un
  *    placeholder neutre — un identifiant externe ne franchit jamais,
@@ -28,25 +41,49 @@ import type { PolicyService } from "./policy-service.js";
  * `POST /workout-service/workout`.
  */
 const HARD_BLOCKED_KEYS = new Set([
-  // Identité
+  // Identité — noms (toutes conventions)
   "email",
   "email_address",
   "first_name",
   "last_name",
   "full_name",
-  // camelCase (Garmin : le nom réel, et les ids de profil du compte)
   "fullName",
-  "ownerId",
+  "userProfileFullName",
+  "ownerFullName",
+  "fullname",
+  "middle_name",
+  "username",
+  // Identité — ids de compte / de profil (jamais d'id externe en Zone 2)
+  "user_id",
+  "userId",
   "userProfilePk",
   "ownerProfilePk",
+  "ownerId",
+  "userProfileId",
+  "profileId",
+  "garminGUID",
+  "garminUserId",
+  // Images de profil (le chemin d'URL embarque l'identifiant Garmin)
   "profileImgNameSmall",
   "profileImgNameMedium",
   "profileImgNameLarge",
-  "middle_name",
-  "username",
+  "profileImageUrl",
+  "photoUrl",
+  "imageUrl",
+  "photo_url",
+  "image_url",
+  "imgUrl",
+  "img_url",
+  // Naissance / sexe
   "date_of_birth",
   "birth_date",
   "dob",
+  "dateOfBirth",
+  "birthDate",
+  "birthdate",
+  "sex",
+  "gender",
+  // Adresse / localisation
   "address",
   "address_line1",
   "address_line2",
@@ -54,6 +91,9 @@ const HARD_BLOCKED_KEYS = new Set([
   "postcode",
   "zip_code",
   "street",
+  "city",
+  "cityName",
+  "homeCity",
   "phone",
   "phone_number",
   "mobile",
@@ -74,6 +114,14 @@ const HARD_BLOCKED_KEYS = new Set([
   "trace",
   "geotrack",
   "geojson",
+  // Séries / dispositifs (identifiants de capteurs)
+  "serialNumber",
+  "serial",
+  "sensorSerial",
+  "sensorSerialNumber",
+  "deviceId",
+  "registrationId",
+  "deviceRegistrationId",
   // Secrets
   "token",
   "api_key",
@@ -86,6 +134,36 @@ const HARD_BLOCKED_KEYS = new Set([
 ]);
 
 /**
+ * Clés masquées PAR SOURCE : le même mot est de la donnée MÉTIER sur une
+ * source et du PII / du corps sur une autre — le masquage suit la source
+ * de la requête, pas une liste globale. Garmin : `weight`/`height` sont le
+ * poids/la taille du COMPTE (données de santé, Loi 25) — alors que sur
+ * TrainHeroic/Nolio `weight` est la charge soulevée (donnée métier).
+ */
+const HARD_BLOCKED_SOURCE_KEYS: Record<string, ReadonlySet<string>> = {
+  garmin: new Set([
+    "weight",
+    "height",
+    "sleepDuration",
+    "sleepDurationMinutes",
+    "sleepDurationInSecs",
+    "sleepDurationMs",
+  ]),
+};
+
+/**
+ * Endpoints 100 % PII/identifiants : la réponse entière est bloquée par
+ * défaut (masquée d'office, aucun champ ne franchit) — le profil social
+ * (e-mail, nom complet, ville, GUID, photos) et l'enregistrement des
+ * dispositifs (séries, `deviceId`, `registrationId`) n'ont AUCUNE valeur
+ * coaching : le blocage par défaut prime sur l'épurement par champ.
+ */
+const WHOLE_MASKED_ENDPOINTS = [
+  "/userprofile-service/",
+  "/device-service/deviceregistration",
+];
+
+/**
  * Clés dont la valeur (un PROFIL de compte — nom, images de profil, ids) est
  * masquée **en entier** dès qu'elle apparaît : le bloc `author` d'une séance
  * Garmin est le profil de son propriétaire (nom réel, `profileImgName*` qui
@@ -93,6 +171,28 @@ const HARD_BLOCKED_KEYS = new Set([
  * soit la source. Masquer l'objet entier (plut que champ par champ) est
  * robuste : un champ PII ajouté à ce bloc le serait d'office.
  */
+/**
+ * Clés masquées par MOTIF (deuxième couche de robustesse — « quel que soit
+ * le nom du champ ») : des formes identifiant/PII qui ne sont JAMAIS de la
+ * donnée métier — capture les noms de champ absents de la liste exacte,
+ * sans faux-positif sur la donnée métier (`activityName`, `workoutName`,
+ * `sport`… ne matchent jamais).
+ */
+const HARD_BLOCKED_KEY_PATTERNS: readonly RegExp[] = [
+  /Pk$/, // clefs primaires de profil (userProfilePk, ownerProfilePk, …)
+  /guid$/i, // GUID Garmin (garminGUID, deviceGuid, …)
+  /serial/i, // n° de série capteurs (serialNumber, sensorSerial, …)
+  /profile(Img|Photo|Image)/i, // photos de profil (profileImgName*, profilePhoto, …)
+  /(birth|dob)/i, // naissance (dateOfBirth, birthdate, …)
+  /e-?mail/i, // e-mails (email, emailAddress, eMail, …)
+  /phone/i, // téléphones (phoneNumber, mobilePhone, …)
+];
+
+/** Clé `hard_blocked` : liste exacte OU motif (toutes conventions). */
+function isHardBlockedKey(k: string): boolean {
+  return HARD_BLOCKED_KEYS.has(k) || HARD_BLOCKED_KEY_PATTERNS.some((re) => re.test(k));
+}
+
 const MASKED_WHOLE_KEYS = new Set([
   "author",
 ]);
@@ -121,8 +221,14 @@ export interface ScrubContext {
   policy: PolicyService;
   /** UUID interne de l'athlète ciblé (`null` = compte propre du coach). */
   athleteDbId: string | null;
-  /** Source de la requête (`"nolio"`, `"trainheroic"`). */
+  /** Source de la requête (`"nolio"`, `"trainheroic"`, `garmin`). */
   source: string;
+  /**
+   * Chemin de la requête native (passthrough) : les endpoints de
+   * profil/dispositif (100 % PII/identifiants) y sont bloqués par défaut —
+   * la réponse entière est masquée, quel que soit le champ.
+   */
+  path?: string;
 }
 
 export interface ScrubResult {
@@ -147,6 +253,22 @@ export function scrubRawResponse(input: unknown, ctx: ScrubContext): ScrubResult
       masked.push(key);
     }
   };
+  // Endpoints 100 % PII (profils, enregistrement de dispositifs) : la
+  // réponse entière est masquée — blocage par défaut (aucun champ ne
+  // franchit, au-delà des listes par clé).
+  if (ctx.path) {
+    const hit = WHOLE_MASKED_ENDPOINTS.find((p) => ctx.path!.startsWith(p));
+    if (hit) {
+      record("endpoint_pii");
+      return {
+        value: {
+          note: `Réponse bloquée par défaut : endpoint de profil/dispositif (contenu 100 % PII/identifiants) — ${hit}`,
+          data: MASKED,
+        },
+        masked,
+      };
+    }
+  }
   const value = scrubNode(input, ctx, record);
   return { value, masked };
 }
@@ -183,9 +305,10 @@ function scrubNode(node: unknown, ctx: ScrubContext, record: (k: string) => void
   const linkedRef = idValue ? ctx.linkedAccounts.find((a) => a.externalId === idValue) : null;
   const isAthleteRef = !!idValue && (linkedRef !== undefined || isSensitiveId(idValue, ctx));
 
+  const sourceBlocked = HARD_BLOCKED_SOURCE_KEYS[ctx.source];
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
-    if (HARD_BLOCKED_KEYS.has(k)) {
+    if (isHardBlockedKey(k) || (sourceBlocked?.has(k) ?? false)) {
       out[k] = MASKED;
       record(k);
       continue;

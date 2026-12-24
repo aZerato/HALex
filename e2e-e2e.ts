@@ -391,6 +391,25 @@ let garminConnId = "";
   ok(pt.data.sample.workout.name === "Intervalle 3 × 8 min", "passthrough : `name` de ressource (séance) conservé");
   ok(Array.isArray(pt.privacy?.masked) && pt.privacy.masked.length > 0, "passthrough : catégories masquées remontées");
   ok(!/usr_|nolio_sk|Prénom Démo|Nom Démo/.test(res.content[0]!.text), "passthrough : aucun id externe ni PII dans le texte");
+  // Portée par athlète, CÔTÉ CLIENT : l'API est « non-fiable » sur `?athlete=`
+  // (même page avec ou sans le paramètre) — le brouillon renvoie la même page
+  // (ligne du compte visé + ligne d'UN AUTRE ATHLÈTE) ; le connecteur doit
+  // l'écarter : on ne voit jamais les séances d'un autre athlète.
+  const getRes = await call({ source: "nolio", athleteId: "ATH-001", method: "GET", path: "/planned/trainings/" });
+  const getJson = JSON.parse(getRes.content[0]!.text) as any;
+  ok(
+    !getRes.isError && getJson.status === 200 && Array.isArray(getJson.data.data) && getJson.data.data.length === 1 &&
+      getJson.data.data[0]!.id === "ptn_usr_demo1_1",
+    "passthrough GET : portée par athlète — seulement la ligne du compte visé",
+  );
+  ok(!/usr_autre|Autre Athlète|ptn_autre/.test(getRes.content[0]!.text), "passthrough GET : la séance d'un autre athlète est écartée (portée client)");
+  const getSelfRes = await call({ source: "nolio", method: "GET", path: "/planned/trainings/" });
+  const getSelfJson = JSON.parse(getSelfRes.content[0]!.text) as any;
+  ok(
+    !getSelfRes.isError && Array.isArray(getSelfJson.data.data) && getSelfJson.data.data.length === 1 &&
+      getSelfJson.data.data[0]!.id === "ptn_self_1",
+    "passthrough GET (compte propre) : jamais la ligne d'un autre athlète",
+  );
   const selfRes = await call({ source: "nolio", method: "GET", path: "/me/" });
   const selfJson = JSON.parse(selfRes.content[0]!.text) as any;
   ok(!selfRes.isError && selfJson.target === "compte propre (self)", "passthrough : compte propre du coach A (athleteId omis)");
@@ -688,6 +707,10 @@ let garminConnId = "";
     !aRes.isError && aJson.analytics.metric === "readiness-athlete" && Array.isArray(aJson.analytics.data) && aJson.analytics.data.length === 2,
     "historique analytics : rapport readiness (2 jours)",
   );
+  // Les colonnes d'identité du rapport brut (User Id, First/Last Name) sont
+  // RETIRÉES avant Zone 2 — le scope athlète est déjà imposé par le
+  // connecteur ; l'épureur final reste en filet.
+  ok(!/user_id|name_first|name_last|Prénom|Démo/.test(aRes.content[0]!.text), "historique analytics : colonnes d'identité retirées (User Id, prénoms/noms)");
 
   // Nolio : REFUSÉ (pas de lecture d'historique — même avec un kind valide).
   const nRes = (await clientH.callTool({
@@ -951,6 +974,43 @@ let garminConnId = "";
   })) as { content: { text: string }[]; isError: boolean };
   const ptPostJson = JSON.parse(ptPostRes.content[0]!.text) as { status: number; data: Record<string, unknown> };
   ok(!ptPostRes.isError && ptPostJson.status === 200 && ptPostJson.data.author === "[masqué]", "Garmin SSO : passthrough POST /workout-service/workout — `author` masqué (le cas rapporté)");
+
+  // 6bis. Deuxième vague (cas rapportés) : les endpoints de profil/dispositif
+  //   (100 % PII/identifiants) sont BLOQUÉS PAR DÉFAUT — la réponse entière
+  //   est masquée ; les clés PII des activités sont masquées par clé.
+  const spRes = (await clientS.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "garmin", athleteId: "ATH-003", method: "GET", path: "/userprofile-service/socialProfile" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const spJson = JSON.parse(spRes.content[0]!.text) as { status: number; data: { note: string; data: string } };
+  ok(!spRes.isError && spJson.status === 200 && spJson.data.data === "[masqué]", "Garmin SSO : socialProfile — réponse BLOQUÉE PAR DÉFAUT (endpoint 100 % PII)");
+  ok(/bloquée par défaut/.test(spJson.data.note), "Garmin SSO : socialProfile — la note lisible l'explique");
+  const devRes = (await clientS.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "garmin", athleteId: "ATH-003", method: "GET", path: "/device-service/deviceregistration/devices" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const devJson = JSON.parse(devRes.content[0]!.text) as { data: { data: string } };
+  ok(!devRes.isError && devJson.data.data === "[masqué]", "Garmin SSO : enregistrement des dispositifs — BLOQUÉ PAR DÉFAUT (séries, deviceId, registrationId)");
+  const actsRes = (await clientS.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "garmin", athleteId: "ATH-003", method: "GET", path: "/activitylist-service/social/activitylist/activities?start=0&limit=5" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const actsJson = JSON.parse(actsRes.content[0]!.text) as { status: number; data: { ownerFullName: string; profileImgNameSmall: string }[] };
+  ok(
+    !actsRes.isError && actsJson.data.length === 1 &&
+      actsJson.data[0]!.ownerFullName === "[masqué]" && actsJson.data[0]!.profileImgNameSmall === "[masqué]",
+    "Garmin SSO : activités — `ownerFullName` + photos de profil masqués par clé",
+  );
+  const actRes = (await clientS.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "garmin", athleteId: "ATH-003", method: "GET", path: "/activity-service/activity/1001" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const actJson = JSON.parse(actRes.content[0]!.text) as { status: number; data: { fullname: string; userProfileId: string; sensorSerialNumber: string } };
+  ok(
+    !actRes.isError && actJson.data.fullname === "[masqué]" && actJson.data.userProfileId === "[masqué]" &&
+      actJson.data.sensorSerialNumber === "[masqué]",
+    "Garmin SSO : activity/{id} — nom complet, id du profil, N° de série capteur masqués",
+  );
 
   await clientS.close();
 

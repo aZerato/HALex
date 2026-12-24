@@ -26,6 +26,10 @@ const ATHLETES = Array.from({ length: 150 }, (_, i) => ({
   has_api_access: i !== 3,
 }));
 
+// `athletes` : l'affectation de la séance — la FAUSSE API, comme l'API
+// réelle rapportée, IGNORE le filtre `?athlete=` : la MÊME page est
+// retournée pour tous ; c'est la portée CÔTÉ CLIENT du connecteur qui doit
+// écarter les lignes des autres athlètes (cf. `scopeRowsToAccount`).
 const TRAININGS = [
   {
     id: "trn_1",
@@ -37,6 +41,7 @@ const TRAININGS = [
     sport: "spt_run",
     source: "nolio",
     debrief: { rpe: 6, comment: "bonne sortie" },
+    athletes: ["usr_0001"],
   },
   {
     id: "trn_2",
@@ -45,6 +50,7 @@ const TRAININGS = [
     duration: { value: 1800, unit: "s" },
     distance: { value: 5, unit: "km" },
     debrief: { rpe: null, comment: null },
+    athletes: [],
   },
 ];
 
@@ -57,6 +63,15 @@ const PLANNED_TRAININGS = [
     time: "07:00",
     sport: "spt_run",
     description: "sortie à venir",
+    athletes: ["usr_0001"],
+  },
+  {
+    id: "ptrn_2",
+    name: "Sortie d'un autre athlète",
+    date_start: "2026-11-28",
+    time: "06:30",
+    sport: "spt_run",
+    athletes: ["usr_0007"],
   },
 ];
 
@@ -168,8 +183,9 @@ describe("connecteur Nolio — API v2 (émulation locale)", () => {
     const rows = await connector.fetchWorkouts(creds(hostRoot()), { externalId: "usr_0001", externalName: "" }, window);
     const lastAthlete = requests.filter((r) => r.path === "/api/v2/real/trainings/").at(-1)?.query.get("athlete");
     expect(lastAthlete).toBe("usr_0001");
-    // 2 séances réelles + 1 planifiée (le « futur », lue sur /planned/trainings/).
-    expect(rows).toHaveLength(3);
+    // 1 réelle + 1 planifiée (le « futur », lue sur /planned/trainings/) —
+    // la séance du compte propre (`trn_2`) est écartée par la portée client.
+    expect(rows).toHaveLength(2);
     // La séance planifiée est ingérée (après les réelles) et porte sa description.
     expect(rows.at(-1)).toMatchObject({ externalWorkoutId: "ptrn_1", date: "2026-11-30", title: "Sortie planifiée" });
     const first = rows[0]!;
@@ -185,6 +201,41 @@ describe("connecteur Nolio — API v2 (émulation locale)", () => {
     await connector.fetchWorkouts(creds(hostRoot()), { externalId: "self", externalName: "" }, window);
     const lastSelf = requests.filter((r) => r.path === "/api/v2/real/trainings/").at(-1);
     expect(lastSelf?.query.get("athlete")).toBeNull();
+  });
+
+  it("portée par athlète (côté client) : jamais les séances d'un autre athlète", async () => {
+    // La fausse API, comme l'API réelle rapportée, IGNORE `?athlete=` : la
+    // même page pour tous. C'est la portée CÔTÉ CLIENT du connecteur qui
+    // garantit « on ne voit pas les séances d'un autre athlète ».
+    const window = { startDate: "2026-11-01", endDate: "2026-12-01" };
+    const rows = await connector.fetchWorkouts(creds(hostRoot()), { externalId: "usr_0001", externalName: "" }, window);
+    expect(rows.map((r) => r.externalWorkoutId)).toEqual(["trn_1", "ptrn_1"]);
+    expect(JSON.stringify(rows)).not.toContain("ptrn_2"); // l'autre athlète (usr_0007)
+    expect(JSON.stringify(rows)).not.toContain("trn_2"); // le compte propre, sous un ATH-XXX
+    // Compte propre : seules les lignes non affectées à un athlète du roster.
+    const selfRows = await connector.fetchWorkouts(creds(hostRoot()), { externalId: "self", externalName: "" }, window);
+    expect(selfRows.map((r) => r.externalWorkoutId)).toEqual(["trn_2"]);
+  });
+
+  it("passthrough : la page GET est portée sur le compte visé (l'API n'est pas fiable sur ?athlete=)", async () => {
+    const res = await connector.passthroughCall!(
+      creds(hostRoot()),
+      { externalId: "usr_0001", externalName: "" },
+      { method: "GET", path: "/planned/trainings/", params: { athlete: "usr_0001" } },
+    );
+    const page = res.data as { data: { id: string; name: string }[] };
+    expect(page.data.map((r) => r.id)).toEqual(["ptrn_1"]);
+    expect(JSON.stringify(res.data)).not.toContain("ptrn_2");
+    expect(JSON.stringify(res.data)).not.toContain("usr_0007");
+    // Compte propre : ni les séances d'un autre athlète, ni les siennes
+    // sous un autre — la page est vide (les 2 lignes sont affectées à des
+    // athlètes du roster).
+    const selfRes = await connector.passthroughCall!(
+      creds(hostRoot()),
+      { externalId: "self", externalName: "" },
+      { method: "GET", path: "/planned/trainings/", params: {} },
+    );
+    expect((selfRes.data as { data: unknown[] }).data).toEqual([]);
   });
 
   it("fetchMetrics : clés canoniques du manifeste, inconnu écarté (confidentialité par défaut)", async () => {
