@@ -127,6 +127,31 @@ export function Spinner({ size = 12 }: { size?: number }) {
   );
 }
 
+/**
+ * Modale de CHARGEMENT (non fermable) : bloque l'interaction pendant un
+ * traitement asynchrone — ici la prévisualisation « Ce que voit l'IA »
+ * (chargement initial, rafraîchissement après une bascule, « afficher plus »).
+ * Pas de bouton de fermeture ni de fermeture au clic-fond : c'est un état,
+ * pas une décision.
+ */
+export function LoadingModal({ title, label }: { title: string; label: string }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink-950/80 backdrop-blur-sm p-4">
+      <div className="bg-ink-900 border hairline w-full max-w-sm rise">
+        <div className="flex items-center gap-3 px-5 py-4 border-b hairline">
+          <span className="text-signal">
+            <Spinner size={16} />
+          </span>
+          <p className="font-mono text-xs tracking-[0.18em] uppercase">{title}</p>
+        </div>
+        <div className="px-5 py-4">
+          <p className="font-mono text-[11px] text-paper-dim leading-relaxed">{label}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Btn({
   children,
   onClick,

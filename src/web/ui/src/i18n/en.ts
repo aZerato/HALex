@@ -273,6 +273,8 @@ const en: Record<TKey, string> = {
   "priv.previewTitle": "What the AI sees",
   "priv.previewFor": "Exact anonymized payload returned by the MCP server for {code}",
   "priv.previewEmpty": "Select an athlete (override tab) for the preview.",
+  "priv.previewLoading": "Loading data…",
+  "priv.previewShowMore": "Show more ({n} more)",
   "priv.warnTitle": "Warning — sensitive field",
   "priv.warnBody1": "You are about to expose field ",
   "priv.warnBodyEm": "{field} — {source}",

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AthleteRow, type ConnectionRow, type FieldState } from "../api.js";
-import { Btn, Modal, Panel, Section } from "../ui.js";
+import { Btn, LoadingModal, Modal, Panel, Section } from "../ui.js";
 import { t, useT, type TKey } from "../i18n";
 
 type Category = "workouts" | "metrics" | "comments";
@@ -9,6 +9,13 @@ const CATEGORIES: { id: Category; key: TKey }[] = [
   { id: "metrics", key: "priv.catMetrics" },
   { id: "comments", key: "priv.catComments" },
 ];
+
+/**
+ * Plafond de la fenêtre « Ce que voit l'IA » : « afficher plus » double la
+ * fenêtre (25 → 50 → …) jusqu'à ce plafond, au-delà duquel on n'élargit plus.
+ * Doit rester ≤ le `limit` max de `/api/v1/preview` (500).
+ */
+const PREVIEW_CAP = 500;
 
 /**
  * Écran 3 — Gouvernance des données & confidentialité.
@@ -34,6 +41,18 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
   const [pending, setPending] = useState<Record<string, true>>({});
   const [preview, setPreview] = useState<string>("");
   const [previewView, setPreviewView] = useState<"workouts" | "metrics" | "athletes" | "manifest">("workouts");
+  // Fenêtre d'affichage du payload « Ce que voit l'IA » : on n'affiche que
+  // les `previewLimit` premières entrées ; « afficher plus » double la
+  // fenêtre (toujours depuis le début, offset 0) jusqu'au plafond.
+  const [previewLimit, setPreviewLimit] = useState<number>(25);
+  const [previewTotal, setPreviewTotal] = useState<number>(0);
+  // Chargement du preview (chargement initial, rafraîchissement après une
+  // bascule de politique, « afficher plus ») → modale de chargement.
+  const [previewLoading, setPreviewLoading] = useState<boolean>(false);
+  // Garde anti-éclat : la modale n'apparaît que si le chargement dure > 250 ms
+  // (pas de flash sur les réponses instantanées du brouillon).
+  const [previewSlow, setPreviewSlow] = useState<boolean>(false);
+  const previewSlowTimer = useRef<number | null>(null);
   const [error, setError] = useState("");
 
   // Référentiel des plateformes (pour l'ordre + les libellés des blocs).
@@ -149,19 +168,55 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
 
   async function refreshPreview() {
     if (!athleteId) return;
+    setPreviewLoading(true);
     try {
-      const r = await api.get<unknown>(
-        `/api/v1/preview?athlete_id=${athleteId}&view=${previewView}&source=all`,
+      const r = await api.get<{ data?: unknown; total?: number }>(
+        `/api/v1/preview?athlete_id=${athleteId}&view=${previewView}&source=all&limit=${previewLimit}`,
       );
-      setPreview(pretty(r));
+      // Réponse fenêtrée : on affiche le payload exact (`data`) ; `total`
+      // (complet) pilote le bouton « afficher plus ». Réponse non-fenêtrée
+      // (note d'erreur, manifeste) : le payload tel quel.
+      if (r && typeof r === "object" && "data" in r) {
+        setPreview(pretty(r.data));
+        setPreviewTotal(typeof r.total === "number" ? r.total : 0);
+      } else {
+        setPreview(pretty(r));
+        setPreviewTotal(0);
+      }
     } catch (e) {
       setPreview(`(erreur) ${(e as Error).message}`);
+      setPreviewTotal(0);
+    } finally {
+      setPreviewLoading(false);
     }
   }
 
   useEffect(() => {
     if (athleteId) void refreshPreview();
-  }, [previewView, athleteId]);
+  }, [previewView, athleteId, previewLimit]);
+
+  // Garde anti-éclat : la modale de chargement n'apparaît que si le chargement
+  // dépasse 250 ms (pas de flash sur les réponses instantanées du brouillon).
+  useEffect(() => {
+    if (!previewLoading) {
+      setPreviewSlow(false);
+      return;
+    }
+    previewSlowTimer.current = window.setTimeout(() => setPreviewSlow(true), 250);
+    return () => {
+      if (previewSlowTimer.current) window.clearTimeout(previewSlowTimer.current);
+    };
+  }, [previewLoading]);
+
+  // « Afficher plus » : entrées restantes hors fenêtre + on peut encore
+  // élargir (plafond). Fenêtre croissante depuis le début (on double la
+  // fenêtre, pas de saut) — la requête repart du début avec un `limit` plus
+  // large, d'où un vrai chargement (→ modale).
+  const previewHidden = Math.max(0, previewTotal - Math.min(previewTotal, previewLimit));
+  const previewCanShowMore = previewHidden > 0 && previewLimit < PREVIEW_CAP;
+  function showMore() {
+    setPreviewLimit((l) => (l >= PREVIEW_CAP ? l : Math.min(l * 2, PREVIEW_CAP)));
+  }
 
   const previewAthlete = athletes.find((a) => a.id === athleteId);
 
@@ -320,10 +375,19 @@ export function Privacy({ initialAthleteId }: { initialAthleteId?: string | null
             <pre className="bg-ink-950 border hairline p-4 overflow-x-auto max-h-[420px] font-mono text-xs leading-relaxed text-paper-dim">
               {preview || "…"}
             </pre>
+            {previewCanShowMore && (
+              <div className="mt-3">
+                <Btn kind="ghost" onClick={showMore}>
+                  {t("priv.previewShowMore", { n: String(previewHidden) })}
+                </Btn>
+              </div>
+            )}
           </Panel>
         </div>
         {error && <p className="mt-4 font-mono text-xs text-signal">{t("common.error", { message: error })}</p>}
       </Section>
+
+      {previewSlow && <LoadingModal title={t("priv.previewTitle")} label={t("priv.previewLoading")} />}
 
       {pendingModal && (
         <Modal title={t("priv.warnTitle")} onClose={() => setPendingModal(null)}>

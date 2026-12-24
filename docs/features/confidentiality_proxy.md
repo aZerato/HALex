@@ -114,4 +114,4 @@ Toutes les routes `/api/v1/*` sont scopées au `coach_id` de session ; `/api/v1/
 * `GET/POST /api/v1/athletes` — gestion du référentiel privé et génération de `ATH-XXX`.
 * `POST /api/v1/athletes/:id/links` — liaison d'un compte découvert à un athlète (initialise le statut du compte d'office : `last_check_ok = 1`, `last_check_at` = horodatage, zéro appel réseau).
 * `GET/POST /api/v1/privacy` — lecture/mise à jour (`scope=global|athlete`). En lecture `athlete`, retourne l'état effectif de tous les champs avec `effectiveScope`. En écriture `athlete`, exige `athlete_id` (refus sinon) ; repasser un champ à `OFF` ne demande pas d'acquittement.
-* `GET /api/v1/preview` — aperçu exact du payload anonymisé produit pour le MCP.
+* `GET /api/v1/preview` — aperçu du payload anonymisé produit pour le MCP. La fenêtre d'affichage de l'UI est portée par `limit`/`offset` (enveloppe `{ data, total }` sur les vues à liste ; `limit=0` = payload intégral, contrat « aperçu exact » préservé pour un consommateur non-fenêtré).

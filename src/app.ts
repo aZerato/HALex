@@ -1238,6 +1238,12 @@ document.getElementById("go").addEventListener("click", async (ev) => {
         end_date: z.string().optional(),
         days: z.coerce.number().int().min(1).max(90).default(14),
         summary_only: z.coerce.boolean().default(true),
+        // Fenêtre d'affichage de l'UI « Ce que voit l'IA » : `limit` = taille
+        // de la fenêtre (0 = intégral — le contrat « aperçu exact » est
+        // préservé pour un consommateur qui ne demande pas de fenêtre),
+        // `offset` = position dans la liste complète (défaut 0).
+        limit: z.coerce.number().int().min(0).max(500).default(0),
+        offset: z.coerce.number().int().min(0).default(0),
       })
       .parse(req.query as Record<string, unknown>);
     const athlete = db.raw
@@ -1250,16 +1256,29 @@ document.getElementById("go").addEventListener("click", async (ev) => {
     const code = athlete.opaque_code;
     const today = new Date().toISOString().slice(0, 10);
     const start = q.start_date ?? new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+    // Fenêtre d'affichage (UI « Ce que voit l'IA ») : `limit` > 0 → enveloppe
+    // `{ data: <payload tronqué à la fenêtre>, total }` (le total complet sert
+    // le bouton « afficher plus ») ; `limit` = 0 → le payload natif INTÉGRAL,
+    // sans enveloppe (contrat « aperçu exact » préservé).
+    function windowEnvelope(full: unknown[], shape: (slice: unknown[]) => object): object {
+      const total = full.length;
+      if (q.limit === 0) return shape(full);
+      return { data: shape(full.slice(q.offset, q.offset + q.limit)), total };
+    }
     if (q.view === "athletes") {
-      return filter.listAthletes();
+      return windowEnvelope(filter.listAthletes(), (slice) => slice);
     }
     if (q.view === "workouts") {
       const r = await filter.getWorkouts({ opaqueCode: code, source: q.source, startDate: start, endDate: q.end_date ?? today, summaryOnly: q.summary_only });
-      return r.ok ? r.data : { note: r.note };
+      if (!r.ok) return { note: r.note };
+      const workouts = r.data!.workouts;
+      return windowEnvelope(workouts, (slice) => ({ workouts: slice }));
     }
     if (q.view === "metrics") {
       const r = await filter.getMetrics({ opaqueCode: code, source: q.source, days: q.days });
-      return r.ok ? r.data : { note: r.note };
+      if (!r.ok) return { note: r.note };
+      const data = r.data!;
+      return windowEnvelope(data.metrics, (slice) => (data.maskedNote ? { metrics: slice, maskedNote: data.maskedNote } : { metrics: slice }));
     }
     const r = filter.getPrivacyManifest(code);
     return r.ok ? r.data : { note: r.note };

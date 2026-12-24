@@ -283,6 +283,8 @@ const fr = {
   "priv.previewTitle": "Ce que voit l'IA",
   "priv.previewFor": "Payload anonymisé exact retourné par le serveur MCP pour {code}",
   "priv.previewEmpty": "Sélectionnez un athlète (onglet surcharge) pour la prévisualisation.",
+  "priv.previewLoading": "Chargement des données…",
+  "priv.previewShowMore": "Afficher plus ({n} de plus)",
   "priv.warnTitle": "Avertissement — champ sensible",
   "priv.warnBody1": "Vous allez exposer le champ ",
   "priv.warnBodyEm": "{field} — {source}",
