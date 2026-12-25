@@ -154,7 +154,7 @@ export class HistoryReader {
     }
 
     // 2. Compte lié de cette source (Zone 1). Les connexions RÉVOQUÉES ne
-    //    sont PAS lues (refresh_token jetée au repos → aucune donnée ne
+    //    sont PAS lues (refresh_token jeté au repos → aucune donnée ne
     //    transite) : le compte reste lié (ROUGE dans l'UI) mais la lecture
     //    ne le tente pas (pas d'appel réseau, pas d'erreur).
     const link = this.db.raw

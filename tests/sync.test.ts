@@ -139,12 +139,12 @@ describe("vérification de connexion (comptes uniquement, lecture LIVE)", () => 
 /**
  * Garmin SSO (e-mail + mot de passe) : après le 1er login abouti (la
  * vérification d'office), l'app JETTE l'e-mail + le mdp et ne persiste QUE
- * la `refresh_token` DI — la ligne converge vers le mode lien temporaire :
+ * le `refresh_token` DI — la ligne converge vers le mode lien temporaire :
  * le résolveur (le SEUL point par lequel les credentials atteignent les
  * connecteurs) passe par le refresh silencieux, plus de re-login.
  */
-describe("Garmin SSO — jet de l'e-mail + du mdp (seule la refresh_token persiste)", () => {
-  it("la ligne re-chiffrée ne porte QUE la refresh_token ; le résolveur résout l'access_token", async () => {
+describe("Garmin SSO — jet de l'e-mail + du mdp (seul le refresh_token persiste)", () => {
+  it("la ligne re-chiffrée ne porte QUE le refresh_token ; le résolveur résout l'access_token", async () => {
     // Brouillon Garmin actif : le branch mock du résolveur (pas de réseau).
     process.env.HALEX_MOCK_GARMIN = "true";
     _resetConfigForTests();
@@ -162,7 +162,7 @@ describe("Garmin SSO — jet de l'e-mail + du mdp (seule la refresh_token persis
       clientId: "GARMIN_CONNECT_MOBILE_IOS_DI",
     };
     persistGarminRefreshOnly(db, KEY, connId, tokens, "mock://garmin");
-    // L'e-mail + le mdp sont JETÉS : la ligne ne porte QUE la refresh_token
+    // L'e-mail + le mdp sont JETÉS : la ligne ne porte QUE le refresh_token
     // (la MÊME forme que le mode lien temporaire).
     const persisted = loadConnectionCredentials(db, KEY, connId);
     expect(persisted.username).toBeUndefined();

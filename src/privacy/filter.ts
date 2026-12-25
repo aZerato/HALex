@@ -98,8 +98,8 @@ export class PrivacyFilter {
     externalName: string;
     connectionId: string;
   }[] {
-    // Les connexions RÉVOQUÉES (auto-service) ne sont PAS lues : la
-    // `refresh_token` est jetée au repos → aucune donnée ne transite. Le
+    // Les connexions RÉVOQUÉES (auto-service) ne sont PAS lues : le
+    // `refresh_token` est jeté au repos → aucune donnée ne transite. Le
     // compte reste lié (visible ROUGE dans l'UI) mais la lecture ne le tente
     // pas (pas d'appel réseau, pas d'erreur).
     const rows = this.db.raw

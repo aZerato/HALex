@@ -1,99 +1,99 @@
-# Nolio — garde-fous & exemples
+# Nolio — Guardrails & Examples
 
-Nolio est une source de **course / cardio** (sports GPS) — et de **force**
-(structurée, via la bibliothèque `exf_…`). C'est la source qui porte le
-**passthrough** vers l'API v2 complète.
+Nolio is a **running / cardio** (GPS sports) source — and **strength**
+(structured, via the `exf_…` library). It is the source that exposes the
+**passthrough** to the full API v2.
 
-## Lecture
+## Reading
 
-- `halex_get_workouts(source: "nolio")` → `summary.type: "training"`, avec
-  `sport`, `distance_km`, `duration_min`, `rpe`. `planned: true` sur les
-  séances futures.
+- `halex_get_workouts(source: "nolio")` → `summary.type: "training"`, with
+  `sport`, `distance_km`, `duration_min`, `rpe`. `planned: true` on future
+  workouts.
 - `halex_get_metrics(source: "nolio")` → `rpe` (standard), plus `hrv_rmssd`,
-  `resting_hr`, `sleep_quality`, `fatigue`, `body_weight` (**masquées par
-  défaut** — voir le manifeste avant de les citer).
-- `halex_get_training_history` sur Nolio → **refus explicite** « source sans
-  historique ». Normal : l'historique structuré est un privilège TrainHeroic.
+  `resting_hr`, `sleep_quality`, `fatigue`, `body_weight` (**masked by
+  default** — check the manifest before citing).
+- `halex_get_training_history` on Nolio → **explicit refusal** "source has no
+  history". Normal: structured history is specific to TrainHeroic.
 
-## Planification (`halex_plan_workout`)
+## Scheduling (`halex_plan_workout`)
 
-- `sportName` est **requis** (TEXTE **et** STRUCTURÉE) — résolu vers l'id
-  opaque du sport (ex. « Course », « Cyclisme »). Une demande sans `sportName`
-  est refusée.
-- **TEXTE** (sans `exercises`) : `distanceKm` / `durationMin` / `rpe` /
-  `description` portent le contenu.
-- **STRUCTURÉE** (force, avec `exercises`) : chaque exercice porte
-  `nolioExerciseId` (`exf_…`, résolu par `halex_search_exercises` source
-  `nolio`) + `reps` (ou `primary`+`primaryUnit`) + `sets`/`weight`/`rest`.
-  Corps `workout: [{ kind: "exercise", exercise, sets, reps, … }]`.
-  **Validée contre le catalogue** `GET /library/exercises/` AVANT écriture
-  (échec = rien d'écrit).
-- **`dryRun: true`** = **`dry_run: true` natif** — l'API valide le corps SANS
-  l'écrire. `preview` + `advisories` (structurée). Montrer, confirmer,
-  resoumettre.
+Use `halex_plan_workout` for **simple (TEXT)** workouts or **cataloged
+strength (STRUCTURED)**. For intervals, EMOM, AMRAP, recurrence, or
+updates/deletions (`PATCH`/`DELETE`), use `halex_platform_call`.
 
-## Bibliothèque (`halex_search_exercises`, source `nolio`)
+- `sportName` is **required** (TEXT **and** STRUCTURED) — resolved to the
+  opaque sport ID (e.g., "Running", "Cycling"). Requests without `sportName`
+  are refused.
+- **TEXT** (no `exercises`): `distanceKm` / `durationMin` / `rpe` /
+  `description` carry the content.
+- **STRUCTURED** (strength, with `exercises`): each exercise carries
+  `nolioExerciseId` (`exf_…`, resolved via `halex_search_exercises` source
+  `nolio`) + `reps` (or `primary`+`primaryUnit`) + `sets`/`weight`/`rest`.
+  Payload `workout: [{ kind: "exercise", exercise, sets, reps, … }]`.
+  **Validated against `GET /library/exercises/`** BEFORE writing (failure =
+  nothing written).
+- **`dryRun: true`** = native **`dry_run: true`** — the API validates the body
+  WITHOUT writing it. Returns `preview` + `advisories` (structured). Show,
+  confirm, resubmit.
 
-- **Catalogue** `GET /library/exercises/` du compte (ids `exf_…`).
-- Recherche par **nom uniquement** (Nolio n'expose PAS de groupes
-  musculaires — seulement Work/Load/Tempo/Laterality).
-- Renvoie `{ title, nolioExerciseId }`. C'est le `nolioExerciseId` qu'on pose
-  dans `halex_plan_workout` (`exercises`).
+## Exercise Library (`halex_search_exercises`, source `nolio`)
 
-## Passthrough (`halex_platform_call`) — le vrai levier Nolio
+- Account's `GET /library/exercises/` **catalog** (`exf_…` IDs).
+- Search by **name only** (Nolio does NOT expose muscle groups — only
+  Work/Load/Tempo/Laterality).
+- Returns `{ title, nolioExerciseId }`. Pass `nolioExerciseId` into
+  `halex_plan_workout` (`exercises`).
 
-C'est ici que la structure complète de séance vit (pas dans
-`halex_plan_workout`). La cible est imposée à l'athlète demandé.
+## Passthrough (`halex_platform_call`) — Full API v2
 
-- **Lire** : `GET /planned/trainings/`, `GET /real/trainings/` — les pages
-  sont **portées sur l'athlète ciblé** : l'API réelle n'est **pas fiable** sur
-  `?athlete=` (même page avec ou sans le paramètre), HALex re-applique la
-  portée **côté client** — jamais les séances d'un autre athlète, ni celles
-  du coach propre sous un `ATH-XXX`.
+For advanced workout structures not covered by `halex_plan_workout`. Target is
+enforced to the requested athlete.
 
-- **Créer** : `POST /planned/trainings/` avec `body` Nolio natif
-  (`name`, `date_start`, `sport`, `workout: [...]`).
-- **Structure `workout`** (v2) : `step`, `repeat`, `exercise`, `superset`,
-  `emom`, `for_time`, `amrap`, cibles `raw` / `pace` / `watts` / `zone` /
-  `metric` / `RPE`. C'est ce qui permet un intervalle 10'/15'/5' ou un EMOM.
-- **Dry-run natif** : `dry_run: true` dans le corps — l'API valide le corps
-  **sans l'écrire**. À utiliser **avant** chaque `POST` réel (même rituel que
-  `halex_plan_workout` : montrer, confirmer, soumettre).
-- **Modifier / supprimer** : `PATCH` / `DELETE` (avec `If-Match`).
-- **Catalogues** : `GET /sports/`, `GET /library/exercises/`,
-  `GET /metrics/items/` — pour résoudre les noms avant d'écrire.
-- **Récurrence** : supportée (récurrence de la séance).
+- **Read:** `GET /planned/trainings/`, `GET /real/trainings/` — pages are
+  **scoped to the target athlete**: the real API is **unreliable** on
+  `?athlete=` (same page with or without the param), so HALex re-applies
+  scoping **client-side** — never another athlete's workouts, nor the coach's
+  own under an `ATH-XXX`.
+- **Create:** `POST /planned/trainings/` with native Nolio `body` (`name`,
+  `date_start`, `sport`, `workout: [...]`).
+- **`workout` structure** (v2): `step`, `repeat`, `exercise`, `superset`,
+  `emom`, `for_time`, `amrap`, targets `raw` / `pace` / `watts` / `zone` /
+  `metric` / `RPE`. Supports modeling a 10'/15'/5' interval or an EMOM.
+- **Native dry-run:** `dry_run: true` in the body — the API validates the body
+  **without writing it**. Use **before** every real `POST` (same ritual as
+  `halex_plan_workout`: show, confirm, submit).
+- **Update / delete:** `PATCH` / `DELETE` (with `If-Match`).
+- **Catalogs:** `GET /sports/`, `GET /library/exercises/`,
+  `GET /metrics/items/` — to resolve names before writing.
+- **Recurrence:** supported (workout recurrence).
 
-## Exemples
+## Examples
 
-**Lecture :** « les sorties de Faucon ce mois-ci » →
+**Read:** "Falcon's runs this month" →
 `halex_get_workouts(athleteId, source: "nolio", startDate, endDate)`.
 
-**Planification TEXTE :** « ajoute une sortie de 10 km pour Faucon jeudi à 7 h,
-RPE 5 » → `halex_plan_workout(athleteId, source: "nolio", name: "Sortie 10 km
-endurance", date: <jeudi>, time: "07:00", sportName: "Course", distanceKm: 10,
-rpe: 5)`. **D'abord `dryRun: true`**, confirmer, puis resoumettre.
+**TEXT scheduling:** "add a 10 km run for Falcon Thursday at 7 AM, RPE 5" →
+`halex_plan_workout(athleteId, source: "nolio", name: "10 km easy run",
+date: <thursday>, time: "07:00", sportName: "Running", distanceKm: 10, rpe: 5)`.
+**`dryRun: true` first**, confirm, then resubmit.
 
-**Planification STRUCTURÉE (intervals / EMOM) :** « programme un intervalle
-10'/15'/5' avec allure pour Faucon » → `halex_platform_call(source: "nolio",
-athleteId, method: "POST", path: "/planned/trainings/", body: { name,
-date_start, sport, workout: [...] })`, **`dry_run: true`** d'abord, confirmer,
-puis soumettre sans `dry_run`.
+**STRUCTURED scheduling (intervals / EMOM):** "schedule a 10'/15'/5' pace
+interval for Falcon" → `halex_platform_call(source: "nolio", athleteId,
+method: "POST", path: "/planned/trainings/", body: { name, date_start, sport,
+workout: [...] })`, **`dry_run: true`** first, confirm, then submit without
+`dry_run`.
 
-**Planification STRUCTURÉE (force) :** « programme 3×8 squat à 60 kg pour
-Faucon » → d'abord `halex_search_exercises(athleteId, source: "nolio",
-query: "squat")` (→ `nolioExerciseId`), confirmer, puis
-`halex_plan_workout(athleteId, source: "nolio", name: "Squat 3×8", date,
-sportName: "Force", exercises: [{ nolioExerciseId, sets: 3, reps: 8, weight: 60,
-weightUnit: "kg" }])`, **`dryRun: true`** d'abord (→ `preview` + `advisories`),
-confirmer, resoumettre.
+**STRUCTURED scheduling (strength):** "schedule 3×8 squat at 60 kg for Falcon"
+→ first `halex_search_exercises(athleteId, source: "nolio", query: "squat")`
+(→ `nolioExerciseId`), confirm, then `halex_plan_workout(athleteId,
+source: "nolio", name: "Squat 3×8", date, sportName: "Strength",
+exercises: [{ nolioExerciseId, sets: 3, reps: 8, weight: 60, weightUnit: "kg" }])`,
+**`dryRun: true`** first (→ `preview` + `advisories`), confirm, resubmit.
 
-**Ce qu'il ne faut PAS faire :**
-- Poser un `nolioExerciseId` **inconnu du catalogue** → refus (validé AVANT
-  écriture — rien d'écrit) ; résolvez-le par `halex_search_exercises` source
-  `nolio` d'abord.
-- Envoyer `reps` **et** `primary` sur le même exercice → refus (mutuellement
-  exclusifs).
-- Omettre `sportName` (TEXTE **ou** STRUCTURÉE) → refus.
-- Traiter le refus « source sans historique » comme une erreur → c'est
-  attendu sur Nolio.
+**What NOT to Do:**
+- Passing an **unknown `nolioExerciseId`** → refused (validated BEFORE writing —
+  nothing written); resolve via `halex_search_exercises` source `nolio` first.
+- Sending both `reps` **and** `primary` on the same exercise → refused
+  (mutually exclusive).
+- Omitting `sportName` (TEXT **or** STRUCTURED) → refused.
+- Treating "source has no history" as an error → expected on Nolio.

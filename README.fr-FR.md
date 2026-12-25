@@ -39,13 +39,13 @@
 
 Exemple d'intégration dans Claude :
 
-![claude](./docs/img/claude.png)
+![claude](./docs/img/fr/claude.png)
 
 L'application expose le serveur MCP à l'adresse `https://votredomaine/HALex/mcp` :
 
-![claude](./docs/img/claude-mcp.png)
+![claude](./docs/img/fr/claude-mcp.png)
 
-![claude](./docs/img/claude-mcp-2.png)
+![claude](./docs/img/fr/claude-mcp-2.png)
 
 ---
 
@@ -53,17 +53,17 @@ L'application expose le serveur MCP à l'adresse `https://votredomaine/HALex/mcp
 
 Page d'authentification :
 
-![halex auth](./docs/img/halex-auth.png)
+![halex auth](./docs/img/fr/halex-auth.png)
 
 #### Admin
 
 Page de modification des paramètres de sécurité :
 
-![halex sec](./docs/img/halex-admin-sec.png)
+![halex sec](./docs/img/fr/halex-admin-sec.png)
 
 Page de gestion des comptes coachs :
 
-![halex management](./docs/img/halex-admin-management.png)
+![halex management](./docs/img/fr/halex-admin-management.png)
 
 ---
 
@@ -71,13 +71,13 @@ Page de gestion des comptes coachs :
 
 Page de connexion à vos plateformes :
 
-![halex ajouter une plateforme](./docs/img/halex-plateform.png)
+![halex ajouter une plateforme](./docs/img/fr/halex-plateform.png)
 
 ---
 
 ##### Nolio
 
-![halex ajouter une plateforme](./docs/img/halex-add-plateform-nolio.png)
+![halex ajouter une plateforme](./docs/img/fr/halex-add-plateform-nolio.png)
 
 (Comment obtenir sa clé d'API [ici](./docs/config.md#nolio))
 
@@ -85,45 +85,45 @@ Page de connexion à vos plateformes :
 
 ##### TrainHeroic
 
-![halex ajouter une plateforme](./docs/img/halex-add-plateform-th.png)
+![halex ajouter une plateforme](./docs/img/fr/halex-add-plateform-th.png)
 
 Liste des athlètes récupérés par plateforme :
 
-![halex comptes de vos athlètes par plateforme](./docs/img/halex-athlete-accounts.png)
+![halex comptes de vos athlètes par plateforme](./docs/img/fr/halex-athlete-accounts.png)
 
 Vous pouvez ensuite associer les comptes d'un même athlète sous un alias. Par exemple, en commençant par son compte Nolio :
 
 On sélectionne un alias existant ou, ici, on en crée un nouveau :
 
-![halex créer un alias pour un compte Nolio](./docs/img/halex-alias-athlete-creation.png)
+![halex créer un alias pour un compte Nolio](./docs/img/fr/halex-alias-athlete-creation.png)
 
-![halex lier le compte à ce nouvel alias](./docs/img/halex-alias-athlete-creation.png)
+![halex lier le compte à ce nouvel alias](./docs/img/fr/halex-alias-athlete-creation.png)
 
 On associe ensuite son compte TrainHeroic à ce même alias :
 
-![halex lier un compte TrainHeroic à ce même alias](./docs/img/halex-th-alias-athlete-account.png)
+![halex lier un compte TrainHeroic à ce même alias](./docs/img/fr/halex-th-alias-athlete-account.png)
 
 ---
 
 ##### Garmin
 
-![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin.png)
+![halex lier une clé API Garmin à un alias](./docs/img/fr/halex-add-plateform-garmin.png)
 
 Via clé d'API (lecture seulement) :
 
-![halex lier une clé API Garmin à un alias](./docs/img/halex-add-plateform-garmin-apikey.png)
+![halex lier une clé API Garmin à un alias](./docs/img/fr/halex-add-plateform-garmin-apikey.png)
 
 SSO (username / password) = idéal pour votre compte (ne conserve que le refresh_token) :
 
-![halex lier Garmin username / password à un alias](./docs/img/halex-add-plateform-garmin-sso.png)
+![halex lier Garmin username / password à un alias](./docs/img/fr/halex-add-plateform-garmin-sso.png)
 
 OU generer un lien temporaire pour un athlète pour une connexion SSO (refresh_token) :
 
-![halex lier Garmin username / password à un alias](./docs/img/halex-add-plateform-garmin-ssolink.png)
+![halex lier Garmin username / password à un alias](./docs/img/fr/halex-add-plateform-garmin-ssolink.png)
 
 Enfin, vous retrouvez la liste complète de vos athlètes / alias :
 
-![halex liste de vos alias avec les athlètes associés](./docs/img/halex-alias-athlete-accounts.png)
+![halex liste de vos alias avec les athlètes associés](./docs/img/fr/halex-alias-athlete-accounts.png)
 
 ## Documentation
 

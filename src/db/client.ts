@@ -90,7 +90,7 @@ function applySchema(raw: Database.Database): void {
       /* RÉVOCATION (auto-service, Garmin SSO) : horodatage de la révocation
          par l'ATHLÈTE (page /garmin-revoke). NULL = non révoqué. La
          connexion PERSISTE (le compte reste visible ROUGE « Révoqué » dans
-         l'UI) mais la refresh_token est JETÉE au repos (re-chiffrage vide)
+         l'UI) mais le refresh_token est jeté au repos (re-chiffrage vide)
          → plus aucune donnée ne transite. Le « Supprimer » (suppression de
          la fiche/connexion) reste le purge total. */
       revoked_at INTEGER,
@@ -167,8 +167,8 @@ function applySchema(raw: Database.Database): void {
 
     /* Liens de RÉVOCATION Garmin SSO (auto-service) : l'ATHLÈTE ouvre
        la page /garmin-revoke (sans session) et révoque l'accès à SON compte
-       Garmin. Effet : la connexion est MARQUÉE (revoked_at) et sa
-       refresh_token est JETÉE au repos (re-chiffrage vide) → plus aucune
+       Garmin. Effet : la connexion est MARQUÉE (revoked_at) et son
+       refresh_token est jeté au repos (re-chiffrage vide) → plus aucune
        donnée ne transite ; le compte reste visible ROUGE « Révoqué » dans
        l'UI (pas de suppression — le « Supprimer » reste le purge total).
        1 code par connexion (index unique) ; code_hash = SHA-256 (le

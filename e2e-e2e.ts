@@ -1030,8 +1030,8 @@ let garminConnId = "";
 // 4k. GARMIN SSO — LIEN TEMPORAIRE (mode « sans mot de passe ») : le coach
 //     génère un code à usage unique, l'athlète l'ouvre SANS session et y
 //     saisit SON e-mail + mot de passe Garmin ; HALex fait le flux SSO
-//     d'office puis JETTE l'e-mail + le mdp (seule la refresh_token
-//     persiste, chiffrée AES-256-GCM). Le code n'est JAMAIS stocké en clair
+//     d'office puis JETTE l'e-mail + le mdp (seul le refresh_token
+//     persiste, chiffré AES-256-GCM). Le code n'est JAMAIS stocké en clair
 //     (SHA-256) ; usage unique, TTL 30 min, 3 tentatives.
 {
   // 1. Fiche ATH-004 (sans lien Garmin).
@@ -1061,7 +1061,7 @@ let garminConnId = "";
   const connect = await api.post("/garmin-link/" + inv.code, { username: "mock", password: "mock" });
   ok(connect.status === 200 && connect.body.ok === true, "lien temp. : connexion d'office aboutie (SSO + DI)");
 
-  // 5. RETENTION « sans mot de passe » : seule la refresh_token persiste —
+  // 5. RETENTION « sans mot de passe » : seul le refresh_token persiste —
   //    l'e-mail + le mdp sont JETÉS (jamais écrits).
   const connRow = ctx.db.raw
     .prepare(
@@ -1115,7 +1115,7 @@ let garminConnId = "";
 // 4l. GARMIN SSO — RÉVOCATION (auto-service) : l'athlète ouvre
 //     /garmin-revoke/<code> (sans session) et révoque l'accès à SON compte
 //     Garmin. Effet : la connexion PERSISTE (le compte reste visible ROUGE
-//     « Révoqué » dans l'UI) mais la refresh_token est JETÉE au repos
+//     « Révoqué » dans l'UI) mais le refresh_token est jeté au repos
 //     (re-chiffrage vide) → plus aucune donnée ne transite (Loi 25). Le
 //     « Supprimer » reste le purge total.
 {
@@ -1147,7 +1147,7 @@ let garminConnId = "";
   ok(/Revoke access to my Garmin account/.test(await revPageEn.text()), "révocation : page publique EN (langue auto = le navigateur)");
 
   // 4. RÉVOCATION : la connexion PERSISTE (pas de suppression) mais la
-  //    refresh_token est JETÉE au repos (re-chiffrage vide).
+  //    refresh_token est jeté au repos (re-chiffrage vide).
   const revPost = await api.post("/garmin-revoke/" + rev.code, {});
   ok(revPost.status === 200 && revPost.body.ok === true, "révocation : POST aboutie");
   const connRowR = ctx.db.raw
@@ -1158,7 +1158,7 @@ let garminConnId = "";
     .get(ssoConnR.id) as { revoked_at: number | null; credentials_ciphertext: string } | undefined;
   ok(connRowR !== undefined && connRowR.revoked_at !== null, "révocation : connexion MARQUÉE revoked_at (PERSISTE, pas de suppression)");
   const decR = decryptCredentials(connRowR!.credentials_ciphertext, "a".repeat(64));
-  ok(Object.keys(decR).length === 0, "révocation : refresh_token JETÉE au repos (re-chiffrage vide)");
+  ok(Object.keys(decR).length === 0, "révocation : refresh_token jeté au repos (re-chiffrage vide)");
 
   // 5. L'UI voit le compte ROUGE : le JSON linked_accounts porte `revoked: 1`.
   const athRRows = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked_accounts: string }[];

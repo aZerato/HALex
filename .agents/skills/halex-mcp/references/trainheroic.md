@@ -1,90 +1,89 @@
-# TrainHeroic — garde-fous & exemples
+# TrainHeroic — Guardrails & Examples
 
-TrainHeroic est la source de **musculation / force** : c'est la seule qui
-porte la planification **STRUCTURÉE** (`exercises` : séries, reps, temps,
-distance, poids) **et** l'historique (`halex_get_training_history`).
+TrainHeroic is the **strength / lifting** source: it is the only source that
+exposes both **STRUCTURED** scheduling (`exercises`: sets, reps, time,
+distance, weight) **and** training history (`halex_get_training_history`).
 
-## Le modèle d'un exercice (à retenir)
+## The Exercise Model (Key Concept)
 
-Une série = **2 slots positionnels**, pas 3 :
+A set = **2 positional slots**, not 3:
 
-- **Slot primaire** : `reps` (répétitions) **OU** `primary` + `primaryUnit`
-  (temps « sec », distance « m »/« mi »/…). `reps` et `primary` sont
-  **mutuellement exclusifs**.
-- **Slot secondaire** : `weight` (+ `weightUnit`, défaut « lb »).
+- **Primary slot:** `reps` (repetitions) **OR** `primary` + `primaryUnit`
+  (time `"sec"`, distance `"m"`/`"mi"`/…). `reps` and `primary` are **mutually
+  exclusive**.
+- **Secondary slot:** `weight` (+ `weightUnit`, default `"lb"`).
 
-Donc : rep + poids → `reps` + `weight`. Temps seul → `primary`/`primaryUnit`.
-Poids + temps (Farmer's Carry) → `primary`/`primaryUnit` + `weight`.
-« rep **et** poids **et** temps » sur un seul exercice est **impossible**
-(2 slots max) — le temps remplace l'un des deux.
+So: reps + weight → `reps` + `weight`. Time only → `primary`/`primaryUnit`.
+Weight + time (Farmer's Carry) → `primary`/`primaryUnit` + `weight`.
+"reps **and** weight **and** time" on a single exercise is **impossible**
+(2 slots max) — time replaces one of the two.
 
-`primaryUnit` est **requis** avec `primary`. L'unité attendue est celle de la
-bibliothèque : `halex_search_exercises` renvoie `units` **positionnelles**
-(ex. `["reps","lb"]`, `["sec",null]`) — à indiquer via `primaryUnit` (slot 1)
-et `weightUnit` (slot 2). Le SDK **lève avant d'écrire** si l'unité est
-inconnue ou ambigüe (ex. `sec`/`in`) et n'est pas le défaut de l'exercice.
+`primaryUnit` is **required** with `primary`. The expected unit comes from the
+library: `halex_search_exercises` returns **positional** `units` (e.g.,
+`["reps","lb"]`, `["sec",null]`) — pass them via `primaryUnit` (slot 1) and
+`weightUnit` (slot 2). The SDK **throws before writing** if the unit is
+unknown or ambiguous (e.g., `sec`/`in`) and does not match the exercise's
+default.
 
-## Le workflow STRUCTURÉ (toujours)
+## The STRUCTURED Workflow (Always)
 
-1. **`halex_search_exercises(athleteId, query)`** → « fait le lien » nom →
-   `exerciseId`. La bibliothèque est celle du **coach** (y compris les
-   exercices qu'il y a ajoutés). Résoudre **chaque** exercice.
-2. **Composer la proposition** : `exercises[]` avec `exerciseId`, `sets`,
-   `reps` (ou `primary`/`primaryUnit`), `weight`, `rpe`, et `superset` (même
-   libellé = un bloc, ex. un superset gainage).
-3. **`dryRun: true`** : HALex valide les unités contre la bibliothèque
-   **sans publier** et renvoie `preview` + `advisories` (notes/avertissements
-   de validation).
-4. **Confirmer** la preview au coach.
-5. **Resoumettre** sans `dryRun` → publication dans le calendrier de l'athlète
-   (visible dans son app).
+1. **`halex_search_exercises(athleteId, query)`** → maps name → `exerciseId`.
+   The library is the **coach's** (including custom exercises they added).
+   Resolve **every** exercise.
+2. **Build the proposal:** `exercises[]` with `exerciseId`, `sets`, `reps` (or
+   `primary`/`primaryUnit`), `weight`, `rpe`, and `superset` (same label = one
+   block, e.g., a core superset).
+3. **`dryRun: true`**: HALex validates units against the library **without
+   publishing** and returns `preview` + `advisories` (validation
+   notes/warnings).
+4. **Confirm** the preview with the coach.
+5. **Resubmit** without `dryRun` → published to the athlete's calendar
+   (visible in their app).
 
-## Garde-fous
+## Guardrails
 
-- **`exercises` sans `exerciseId` résolu** = refus. Toujours passer par
-  `halex_search_exercises` avant.
-- **`reps` + `primary`** ensemble → refus (un seul slot primaire).
-- **`primary` sans `primaryUnit`** → refus (l'unité du slot primaire est
-  requise).
-- **Passthrough `halex_platform_call` non implémenté** sur TrainHeroic —
-  utiliser les outils dédiés (pas de passthrough).
-- La forme **TEXTE** (pas d'`exercises`) est acceptée (bloc texte libre : titre
-  + note) — `sportName` optionnel ici.
-- **Lecture :** `halex_get_workouts(source: "trainheroic")` →
-  `summary.type: "strength"`, `main_lift`. `halex_get_metrics` → **RPE seul**
-  (pas de `free_text` ni de `body_weight` sur le chemin réel).
-- **`halex_get_training_history`** : `kind: "exercise"` (`exerciseId` requis),
-  `kind: "records"`, `kind: "analytics"` (`metric` requis). C'est la **seule**
-  source à l'historique. `analytics` = rapport **par athlète** : les
-  colonnes d'identité (User Id, prénoms/noms) du rapport brut sont **retirées
-  avant Zone 2** — aucun id externe, aucun nom réel à citer.
+- **`exercises` without a resolved `exerciseId`** = refused. Always call
+  `halex_search_exercises` first.
+- **`reps` + `primary`** together → refused (single primary slot).
+- **`primary` without `primaryUnit`** → refused (primary slot unit required).
+- **Passthrough `halex_platform_call` not implemented** on TrainHeroic — use
+  dedicated tools (no passthrough).
+- **TEXT** form (no `exercises`) is accepted (free-text block: title + note) —
+  `sportName` is optional here.
+- **Read:** `halex_get_workouts(source: "trainheroic")` →
+  `summary.type: "strength"`, `main_lift`. `halex_get_metrics` → **RPE only**
+  (no `free_text` or `body_weight` on the live path).
+- **`halex_get_training_history`**: `kind: "exercise"` (`exerciseId` required),
+  `kind: "records"`, `kind: "analytics"` (`metric` required). It is the
+  **only** source with history. `analytics` = **per-athlete** report: identity
+  columns (User Id, first/last names) from the raw report are **stripped before
+  Zone 2** — no external IDs or real names to cite.
 
-## Exemples
+## Examples
 
-**Squat (rep + poids, charge progressive) :** « programme une séance de squat
-pour Faucon : 5 × 5 à 100/102.5/105, plus un superset gainage » →
-`halex_search_exercises` pour le squat et l'exercice de gainage →
-`halex_plan_workout(athleteId, source: "trainheroic", name: "Squat structuré",
-date, exercises: [
+**Squat (reps + progressive weight):** "schedule a squat session for Falcon:
+5×5 at 100/102.5/105, plus a core superset" → `halex_search_exercises` for
+squat and the core exercise → `halex_plan_workout(athleteId,
+source: "trainheroic", name: "Structured Squat", date, exercises: [
   { exerciseId: <squat>, sets: 5, reps: 5, weight: [100, 102.5, 105], weightUnit: "lb" },
-  { exerciseId: <gainage>, sets: 3, reps: 8, rpe: 8, superset: "Accessoires" }
-])`, **`dryRun: true`** d'abord, `preview` + `advisories`, confirmer, resoumettre.
+  { exerciseId: <core>, sets: 3, reps: 8, rpe: 8, superset: "Accessories" }
+])`, **`dryRun: true`** first, `preview` + `advisories`, confirm, resubmit.
 
-**Temps (plancher) :** « ajoute 3 × 45 s de planche » →
+**Time (plank):** "add 3×45s plank" →
 `{ exerciseId: <plank>, sets: 3, primary: 45, primaryUnit: "sec" }`.
 
-**Farmer's Carry (poids + temps) :** `{ exerciseId: <carry>, sets: 3,
+**Farmer's Carry (weight + time):** `{ exerciseId: <carry>, sets: 3,
 primary: 60, primaryUnit: "sec", weight: 45 }`.
 
-**Distance :** « footing 5 miles » → `{ exerciseId: <run>, primary: 5,
-primaryUnit: "mi" }` (l'unité doit être celle de la bibliothèque — `units[0]`).
+**Distance:** "5-mile run" → `{ exerciseId: <run>, primary: 5,
+primaryUnit: "mi" }` (unit must match the library's `units[0]`).
 
-**Ce qu'il ne faut PAS faire :**
-- Soumettre une STRUCTURÉE sans avoir résolu les `exerciseId` par
+**What NOT to Do:**
+- Submitting a STRUCTURED workout without resolving `exerciseId` via
   `halex_search_exercises`.
-- Mélanger `reps` et `primary` sur le même exercice.
-- Poser `primary` sans `primaryUnit`.
-- Attendre un passthrough TrainHeroic (non implémenté) — rester sur
+- Mixing `reps` and `primary` on the same exercise.
+- Passing `primary` without `primaryUnit`.
+- Expecting a TrainHeroic passthrough (not implemented) — stick to
   `halex_plan_workout` / `halex_get_training_history`.
-- Traiter les `advisories` du dry-run comme du bruit : c'est là que le SDK
-  signale une unité posée hors du défaut de l'exercice.
+- Treating dry-run `advisories` as noise: that is where the SDK flags a unit
+  outside the exercise's default.

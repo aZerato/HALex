@@ -95,10 +95,10 @@ export const PUBLIC_PAGE_STRINGS: Record<PublicLang, PublicPageStrings> = {
     "revoke.title": "Révocation Garmin — HALex",
     "revoke.alreadySub": "Cette page porte sur votre compte Garmin (rattaché à la fiche <strong>{alias}</strong>).",
     "revoke.alreadyBody":
-      "<strong>L'accès a déjà été révoqué.</strong> La <strong>refresh_token</strong> est éliminée de HALex et plus aucune donnée ne transite. <strong>Pour la tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.",
+      "<strong>L'accès a déjà été révoqué.</strong> Le <strong>refresh_token</strong> est éliminé de HALex et plus aucune donnée ne transite. <strong>Pour le tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.",
     "revoke.pendingSub": "Cette page révoque l'accès HALex à votre compte Garmin (rattaché à la fiche <strong>{alias}</strong>).",
     "revoke.pendingBody":
-      "Après révocation : la <strong>refresh_token</strong> est éliminée de HALex et plus aucune donnée ne transite. <strong>Pour la tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.",
+      "Après révocation : le <strong>refresh_token</strong> est éliminé de HALex et plus aucune donnée ne transite. <strong>Pour le tuer aussi côté Garmin</strong> (en cas de fuite), changez votre mot de passe Garmin.",
     "revoke.btn": "Révoquer l'accès à mon compte Garmin",
     "revoke.revoking": "Révocation en cours…",
     "revoke.invalid": "Ce lien de révocation est invalide. Si vous venez de révoquer, l'accès est déjà coupé.",

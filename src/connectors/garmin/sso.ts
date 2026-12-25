@@ -31,8 +31,8 @@
  *
  * **Session EN MÉMOIRE** : les tokens ne sont JAMAIS persistés à disque
  * (secret changeant, révocable) — le login a lieu à la CRÉATION (vérification
- * d'office) ; ensuite l'e-mail + le mot de passe sont **JETÉS** et seule la
- * `refresh_token` DI persiste (chiffrée, re-chiffrée à la rotation) : la
+ * d'office) ; ensuite l'e-mail + le mot de passe sont **JETÉS** et seul le
+ * `refresh_token` DI persiste (chiffré, re-chiffré à la rotation) : la
  * session tient du rafraîchissement silencieux du DI — pas de re-login,
  * survit aux redémarrages (identique au mode lien temporaire).
  *
@@ -403,7 +403,7 @@ export async function openSsoSession(email: string, password: string, ep: SsoEnd
 
 /**
  * Session SSO en MÉMOIRE : les tokens ne sont JAMAIS persistés à disque — la
- * ligne de connexion ne tient QUE la `refresh_token` DI (chiffrée), jetés
+ * ligne de connexion ne tient QUE le `refresh_token` DI (chiffré), jetés
  * l'e-mail + le mot de passe après le 1er login abouti (l'app persiste
  * `currentTokens()` puis re-chiffre la ligne — identique au mode lien
  * temporaire). `getToken()` renvoie un `access_token` valide (re-login si
@@ -417,7 +417,7 @@ export class GarminSsoSession {
 
   /**
    * Tokens courants (après un login abouti) — lecture seule : l'app en
-   * persiste la `refresh_token` puis jette l'e-mail + le mot de passe.
+   * persiste le `refresh_token` puis jette l'e-mail + le mot de passe.
    */
   currentTokens(): SsoTokens | undefined {
     return this.tokens;

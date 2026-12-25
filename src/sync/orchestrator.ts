@@ -146,8 +146,8 @@ export function loadConnectionCredentials(
  * à l'objet déchiffré un `access_token` VALIDE — en mémoire (cache par
  * `connectionId`), obtenu par RAFRAÎCHISSEMENT SILENCIEUX du DI
  * (`grant_type=refresh_token`, `src/connectors/garmin/sso.ts`) : pas de
- * login, pas de username, pas de mot de passe — la session tient de la
- * `refresh_token` persistée (chiffrée), et survit aux redémarrages.
+ * login, pas de username, pas de mot de passe — la session tient du
+ * `refresh_token` persisté (chiffré), et survit aux redémarrages.
  *
  * ROTATION : si le serveur DI remplace le `refresh_token` au rafraîchissement
  * (l'ancien est mort), la ligne de connexion est RE-CHIFFRÉE avec la
@@ -170,7 +170,7 @@ export function seedLiveTokens(connectionId: string, tokens: SsoTokens): void {
 /**
  * Purge le cache « live » d'une connexion — à appeler quand la connexion ne
  * doit plus produire de données (RÉVOCATION auto-service) : sans ça, un
- * `access_token` déjà échangé en mémoire pourrait survivre au jet de la
+ * `access_token` déjà échangé en mémoire pourrait survivre au jet du
  * `refresh_token` au repos et faire transiter des données « après » la
  * révocation.
  */
@@ -180,8 +180,8 @@ export function clearLiveTokens(connectionId: string): void {
 
 /**
  * Garmin SSO — après le 1er login abouti (la vérification d'office), JETTE
- * l'e-mail + le mot de passe et ne persiste QUE la `refresh_token` DI
- * (chiffrée AES-256-GCM, même master key) : la ligne converge vers le mode
+ * l'e-mail + le mot de passe et ne persiste QUE le `refresh_token` DI
+ * (chiffré AES-256-GCM, même master key) : la ligne converge vers le mode
  * lien temporaire — la session tient ensuite du rafraîchissement silencieux
  * du DI (pas de re-login, survit aux redémarrages). Graine le cache « live »
  * : le sync qui suit ne refait PAS d'échange DI.
