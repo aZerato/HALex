@@ -11,6 +11,14 @@ export function registerAthleteTools(server: McpServer, filter: PrivacyFilter): 
       description:
         "Liste les athlètes suivis sous leur identifiant opaque (ATH-XXX), leur pseudo, et les plateformes reliées.",
       inputSchema: {},
+      // Lecture seule sur un jeu de données fermé (registre local du coach, aucune
+      // requête réseau) — répétition sans effet, pas de monde ouvert.
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async () => {
       const athletes = filter.listAthletes();

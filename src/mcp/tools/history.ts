@@ -83,6 +83,13 @@ export function registerHistoryTools(server: McpServer, reader: HistoryReader): 
           .optional()
           .describe("Fin de plage (analytics)"),
       },
+      // Lecture seule, mais sur des données EXTERNES live (SDK TrainHeroic).
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
     },
     async (input) => {
       const { athleteId, source, kind } = input;

@@ -116,6 +116,15 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
               "`results[].preview` porte le récapitulatif, `results[].advisories` les avertissements de validation (STRUCTURÉE).",
           ),
       },
+      // Écriture documentée : modifie l'environnement (séance créée sur la plateforme),
+      // mais de façon ADDITIVE (pas de suppression/écrasement) ; pas idempotent
+      // (un re-jeu duplique la séance) ; données EXTERNES.
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
     },
     async (input) => {
       // Validation croisée des slots d'exercice (le schéma porte les champs ;

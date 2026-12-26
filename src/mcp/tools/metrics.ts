@@ -21,6 +21,13 @@ export function registerMetricTools(server: McpServer, filter: PrivacyFilter): v
         source: z.string().default("all").describe("nolio | trainheroic | garmin | all (défaut all)"),
         days: z.number().int().min(1).max(90).default(14).describe("Fenêtre glissante en jours (1-90)"),
       },
+      // Lecture seule, mais sur des données EXTERNES live (API des plateformes).
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
     },
     async (input) => {
       const res = await filter.getMetrics({ opaqueCode: input.athleteId, source: input.source, days: input.days });
@@ -38,6 +45,13 @@ export function registerMetricTools(server: McpServer, filter: PrivacyFilter): v
         "afin d'éviter de redemander des données volontairement bloquées par le coach.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
+      },
+      // Lecture seule sur un jeu de données fermé (politiques du registre local du coach).
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
     async (input) => {

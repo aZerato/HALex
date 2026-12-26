@@ -36,6 +36,12 @@ Les deux respectent les mêmes garde-fous :
 
 Toutes les autres écritures (suppression, politique de confidentialité, création de fiche, gestion des connexions) restent réservées à l'interface Coach et à l'API privée (`127.0.0.1`).
 
+Chaque outil porte ses **annotations** de protocole (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`), alignées sur le comportement réel du handler :
+* les 6 outils de lecture — `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` ;
+* `openWorldHint: true` pour ceux qui lisent en live les plateformes (`halex_get_workouts`, `halex_get_metrics`, `halex_get_training_history`, `halex_search_exercises`) ; monde **fermé** (`openWorldHint: false`) pour `halex_list_athletes` et `halex_get_privacy_manifest` (registre local du coach) ;
+* `halex_plan_workout` — `readOnlyHint: false`, `destructiveHint: false` (écriture **additive** : crée une séance, ne supprime ni n'écrase), `idempotentHint: false`, `openWorldHint: true` ;
+* `halex_platform_call` — `readOnlyHint: false`, `destructiveHint: true` (méthodes arbitraires `POST`/`PATCH`/`DELETE`), `idempotentHint: false`, `openWorldHint: true`.
+
 ### `halex_list_athletes`
 * **Description :** liste les athlètes suivis sous leur code opaque, leur pseudo et leurs plateformes liées.
 * **Entrées :** aucune.

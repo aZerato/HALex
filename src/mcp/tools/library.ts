@@ -56,6 +56,13 @@ export function registerLibraryTools(server: McpServer, planner: Planner): void 
           .default(10)
           .describe("Nombre maximal de résultats"),
       },
+      // Lecture seule, mais sur des données EXTERNES (bibliothèque/catalogue de la source).
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
     },
     async (input) => {
       const out = await planner.searchLibrary(input.athleteId, input.source, input.query, input.limit);
