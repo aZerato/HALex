@@ -20,6 +20,13 @@ export function registerWorkoutTools(server: McpServer, filter: PrivacyFilter): 
         endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu"),
         summaryOnly: z.boolean().default(true).describe("omet le détail série par série (économie de contexte)"),
       },
+      // Lecture seule, mais sur des données EXTERNES live (API des plateformes).
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
     },
     async (input) => {
       const res = await filter.getWorkouts({

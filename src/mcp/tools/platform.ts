@@ -43,6 +43,14 @@ export function registerPlatformTools(server: McpServer, gateway: PassthroughGat
         params: z.record(z.string(), z.string()).optional().describe("Paramètres de requête (limit, date_from, with_description_html, …)"),
         body: z.unknown().optional().describe("Corps JSON natif, tel que documenté par l'API de la plateforme"),
       },
+      // Écriture documentée : requête NATIVE arbitraire (GET/POST/PATCH/DELETE) —
+      // peut supprimer/écraser (destructif), pas idempotent, données EXTERNES.
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
     },
     async (input) => {
       const out = await gateway.call({
