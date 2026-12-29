@@ -26,10 +26,15 @@
  *    observé en direct).
  *
  * Le flux complet est prouvé : capture (e-mail + code →
- * `twoFactor.getAutologinToken`) → resume (token prouvé) →
- * `named_query_getCoachClients` → performances datées → bibliothèque →
- * planCreate + planAssign (cookie). Les échecs remontent en message
- * lisible (jamais de secret, jamais de PII).
+ * `twoFactor.getAutologinToken`) → resume (token prouvé, `result`
+ * `{ id, token, tokenExpires }` — l'`id` = l'`_id` du coach) → les
+ * **clients du coach en 2 étapes** (la wire EXACT de l'app :
+ * `named_query_getCoachClientsIds` `{ filters: { _id: coachId } }` →
+ * `userIds`, puis `named_query_getCoachClients`
+ * `{ filters: { _id: { $in: userIds }, "profile.active": true } }`) →
+ * performances datées → bibliothèque → planCreate + planAssign (cookie).
+ * Les échecs remontent en message lisible (jamais de secret, jamais de
+ * PII).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import http from "node:http";
@@ -325,15 +330,28 @@ beforeAll(async () => {
           } else if (name === "twoFactor.loginByAutoLoginToken") {
             if (String(params[0] ?? "") === TOKEN) {
               sess.auth = true;
-              result(null);
+              // Le `result` du resume = `{ id, token, tokenExpires }` :
+              // l'`id` est l'`_id` du user (le compte du COACH) — le
+              // `result` du `makeClientLoggedIn(r.id, …)` du bundle.
+              result({ id: COACH_ID, token: TOKEN, tokenExpires: "2027-01-01T00:00:00Z" });
             } else err("Session inconnue (token expiré ou révoqué).");
           } else if (!sess.auth) {
             // Les named queries : l'auth est la SESSION (le cookie de
             // l'`Upgrade` l'a pré-authentifiée, sinon le login sur cette
             // session).
             err("Non connecté.");
+          } else if (name === "named_query_getCoachClientsIds") {
+            // Étape 1 du flux de l'app : `params: { filters: { _id:
+            // coachId } }` → les `userIds` (les `_id` des user clients).
+            const f = (params[0] as { filters?: { _id?: string } } | undefined)?.filters;
+            if (f?._id === COACH_ID) result([{ userIds: CLIENTS.map((c) => c._id) }]);
+            else err("Non connecté.");
           } else if (name === "named_query_getCoachClients") {
-            result(CLIENTS);
+            // Étape 2 : `params: { filters: { _id: { $in: userIds },
+            // "profile.active": true } }` → les clients actifs.
+            const f = (params[0] as { filters?: { _id?: { $in?: string[] } } } | undefined)?.filters;
+            const ids = f?._id?.$in ?? [];
+            result(CLIENTS.filter((c) => ids.includes(c._id)));
           } else if (name === "named_query_getCoachClientsWorkouts") {
             result(PERFORMANCES);
           } else if (name === "named_query_getExercisePerformanceCoach") {
@@ -526,7 +544,9 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     const client = new DdpClient(ep, TOKEN, 8000, "qcws0001");
     killNext("qcws0001");
     await client.resume(TOKEN); // la session est authentifiée par la méthode de LOGIN (pas le cookie)
-    const r = await client.call("named_query_getCoachClients", [{}]);
+    // La wire de l'app : l'objet de **params** (le `this.params` de la
+    // `NamedQuery`) — pas un `{}` nu.
+    const r = await client.call("named_query_getCoachClients", [{ filters: { _id: { $in: ["c-1", "c-2"] }, "profile.active": true } }]);
     expect(r).toEqual(CLIENTS);
     // La trame a bel et bien été servie (le renvoi APRÈS la récupération).
     expect(ddpLog.at(-1)).toBe("named_query_getCoachClients");
@@ -540,7 +560,7 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     await client.connect(); // 1re `Upgrade` : PAS de cookie → round-robin (I).
     killNext("qcsk0001"); // la 1re session meurt au 1er `method`.
     await client.resume(TOKEN); // le 1er `method` = la méthode de LOGIN (meurt → reprise).
-    await client.call("named_query_getCoachClients", [{}]); // reprise sur cookie.
+    await client.call("named_query_getCoachClients", [{ filters: { _id: { $in: ["c-1", "c-2"] } } }]); // reprise sur cookie.
     const first = upgrades.slice(before).find((x) => x.sid === "qcsk0001")!;
     const second = upgrades.at(-1)!;
     // La reprise est une **nouvelle** session (nouveau `sid` — comme l'app)…
@@ -626,7 +646,7 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     // puis le `967`) : sans le `connected` accusé, les `method` suivantes
     // n'iraient pas.
     await client.connect();
-    const r = await client.call("named_query_getCoachClients", [{}]);
+    const r = await client.call("named_query_getCoachClients", [{ filters: { _id: { $in: ["c-1", "c-2"] } } }]);
     expect(r).toEqual(CLIENTS);
     // La trame a bel et bien été servie APRÈS le repli sur le `967`.
     expect(ddpLog.at(-1)).toBe("named_query_getCoachClients");

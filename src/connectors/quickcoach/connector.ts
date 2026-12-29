@@ -172,7 +172,8 @@ async function doCapture(c: QuickCoachAuthCreds): Promise<string> {
  * (re-capture).
  */
 async function liveClient(c: QuickCoachAuthCreds): Promise<DdpClient> {
-  return resumeSessionClient(c.autologin_token!, epFor(c));
+  const { client } = await resumeSessionClient(c.autologin_token!, epFor(c));
+  return client;
 }
 
 /**
@@ -183,11 +184,52 @@ async function liveClient(c: QuickCoachAuthCreds): Promise<DdpClient> {
  * `clientId` est l'`_id` du **user** du client (l'identifiant porté par
  * `getCoachClientsWorkouts` / `planAssign`), le profil est sous
  * `client.profile` (toléré aussi en racine — forme émulée).
+ *
+ * **Wire EXACT de l'app (bundle v705) — flux en 2 étapes** : l'app ne fait
+ * JAMAIS `getCoachClients` sans filtre :
+ *  1. `named_query_getCoachClientsIds` — `params: { filters: { _id:
+ *     coachId } }` → `[{ userIds: […] }]` (les `userIds` = les `_id` des
+ *     user **clients** du coach) ;
+ *  2. `named_query_getCoachClients` — `params: { filters: { _id: { $in:
+ *     userIds }, "profile.active": true } }` → les clients (la projection
+ *     `{ clientId, client: { profile: { firstName, lastName, … } } }`).
+ * Le `coachId` est l'`id` du `result` du resume
+ * (`twoFactor.loginByAutoLoginToken`) — l'`_id` du user du COACH (le
+ * bundle : `makeClientLoggedIn(r.id, r.token, r.tokenExpires)` →
+ * `connection.setUserId(r.id)`).
+ * Le **seul** arg DDP de chaque named query est l'objet de **params**
+ * (`{ filters: { … } }`) — le `this.params` de la classe `NamedQuery`
+ * (`_fetchStatic` : `callAsync(this.name, this.params)` — le hook
+ * `useGrapherQuery` envoie `params: { filters: { … } }`) ; le merge
+ * `params.filters` → `$filters` du corps se fait **côté serveur**
+ * (`prepareForProcess`).
  */
-async function fetchClients(client: DdpClient): Promise<PlatformAccountRef[]> {
-  // La named query de l'app : `named_query_getCoachClients` — **un** arg,
-  // l'objet de paramètres.
-  const rows = (await client.call("named_query_getCoachClients", [{}])) as Record<string, unknown>[];
+async function fetchClients(client: DdpClient, coachId: string): Promise<PlatformAccountRef[]> {
+  if (!coachId) {
+    // Le `result` du resume ne portait pas l'`id` du compte (le format a
+    // changé ?) : pas de filtre `{ _id: coachId }` — pas de listing.
+    throw new Error(
+      "QuickCoach : le compte du coach n'a pas pu être établi (le « twoFactor.loginByAutoLoginToken » ne renvoie pas son « id ») — re-capture requise.",
+    );
+  }
+  // Étape 1 : `named_query_getCoachClientsIds` — les `userIds` des clients.
+  // Le `result` est toléré **en tableau** (le `fetchAsync` de l'app) OU en
+  // document unique (le `fetchOneAsync` — `single: true`) :
+  // `[{ userIds: [ …ids des user clients… ] }]`.
+  const idsRaw = (await client.call("named_query_getCoachClientsIds", [{ filters: { _id: coachId } }])) as Record<string, unknown> | Record<string, unknown>[];
+  const idsRows: Record<string, unknown>[] = Array.isArray(idsRaw) ? idsRaw : (idsRaw != null && typeof idsRaw === "object" ? [idsRaw] : []);
+  const userIds = idsRows
+    .flatMap((r) => {
+      const arr = Array.isArray(r.userIds) ? r.userIds : [];
+      return arr.map((x) => String(x)).filter((x) => x.length > 0);
+    })
+    .filter((v, i, a) => a.indexOf(v) === i); // dédoublonnage (ordre stable).
+  if (userIds.length === 0) return [];
+  // Étape 2 : `named_query_getCoachClients` — filtré sur ces `userIds`
+  // (les clients **actifs** — le filtre `"profile.active": true` de l'app).
+  const rows = (await client.call("named_query_getCoachClients", [
+    { filters: { _id: { $in: userIds }, "profile.active": true } },
+  ])) as Record<string, unknown>[];
   const list = Array.isArray(rows) ? rows : [];
   return list
     .map((r) => {
@@ -331,17 +373,18 @@ export const quickcoachConnector: PlatformConnector = {
     }
     if (isCaptureForm(creds)) {
       const token = await doCapture(creds);
-      // Le token est prouvé **sur la même session** qui lira les clients :
-      // `loginByAutoLoginToken` (méthode de **LOGIN** Meteor) est ce qui
-      // authentifie la session DDP — une session qui ne fait que `connect`
-      // (cookie à l'appui) reste **anonyme** et la named query est refusée
-      // live (« This request isn't allowed. »).
-      const client = await resumeSessionClient(token, epFor(creds));
-      return fetchClients(client);
+      // Le token est prouvé **sur une session** par `loginByAutoLoginToken`
+      // (méthode de **LOGIN** Meteor — ce qui authentifie la session DDP :
+      // une session qui ne fait que `connect` (cookie à l'appui) reste
+      // **anonyme** et la named query est refusée live). Le `result` du
+      // resume porte l'`id` du compte (le COACH) — le filtre de la 1re
+      // étape du flux `getCoachClients` (cf. `fetchClients`).
+      const { client, coachId } = await resumeSessionClient(token, epFor(creds));
+      return fetchClients(client, coachId);
     }
     // Forme PERSISTÉE : resume + clients.
-    const client = await liveClient(creds);
-    return fetchClients(client);
+    const { client, coachId } = await resumeSessionClient(creds.autologin_token!, epFor(creds));
+    return fetchClients(client, coachId);
   },
 
   async fetchWorkouts(

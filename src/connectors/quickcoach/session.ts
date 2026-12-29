@@ -218,15 +218,30 @@ export async function captureSession(
  * cookie) et c'est l'auth du **REST ampt** — il n'authentifie PAS la session
  * DDP (prouvé live : une session qui porte le cookie mais n'a PAS fait le
  * resume est ANONYME — la named query est refusée « This request isn't
- * allowed. » = le check de sécurité du namedQuery). À l'échec : la session
- * a expiré / été révoquée — message lisible, pas de repli (re-capture).
+ * allowed. » = le check de sécurité du namedQuery).
+ *
+ * **Renvoie aussi le `coachId`** : le `result` du resume est
+ * `{ id, token, tokenExpires }` — l'`id` est l'`_id` du user (le compte du
+ * COACH). C'est le filtre de la 1re étape du flux `getCoachClients` de
+ * l'app (`named_query_getCoachClientsIds` — `filters: { _id: coachId }`).
+ * À l'échec : la session a expiré / été révoquée — message lisible, pas de
+ * repli (re-capture).
  */
-export async function resumeSessionClient(token: string, ep: QuickCoachEndpoints): Promise<DdpClient> {
+export async function resumeSessionClient(
+  token: string,
+  ep: QuickCoachEndpoints,
+): Promise<{ client: DdpClient; coachId: string }> {
   const client = new DdpClient(
     { sockjsBase: ep.sockjsBase, service: ep.service, origin: ep.origin },
     token,
   );
   await client.connect();
-  await client.resume(token);
-  return client;
+  // Le `result` de `twoFactor.loginByAutoLoginToken` = `{ id, token,
+  // tokenExpires }` : l'`id` est l'`_id` du user (le compte du COACH) — le
+  // filtre de `named_query_getCoachClientsIds` (le flux 2 étapes de l'app,
+  // cf. `fetchClients`). Le bundle le prouve : `makeClientLoggedIn(r.id,
+  // r.token, r.tokenExpires)` → `connection.setUserId(r.id)`.
+  const raw = (await client.resume(token)) as { id?: string } | null | undefined;
+  const coachId = raw && typeof raw === "object" ? String((raw as { id?: string }).id ?? "") : "";
+  return { client, coachId };
 }
