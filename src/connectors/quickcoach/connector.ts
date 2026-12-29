@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { z } from "zod";
 import type {
   ExerciseMatch,
@@ -179,24 +180,36 @@ async function liveClient(c: QuickCoachAuthCreds): Promise<DdpClient> {
 /**
  * `getCoachClients` — les comptes du COACH (les clients). Chaque client = un
  * `PlatformAccountRef` à rattacher à une fiche `ATH-XXX` (l'anonymisation).
- * Parsed défensif : la ligne **réelle** (projection du bundle) est
- * `{ _id, clientId, client: { profile: { firstName, lastName, … }, … } }` —
- * `clientId` est l'`_id` du **user** du client (l'identifiant porté par
- * `getCoachClientsWorkouts` / `planAssign`), le profil est sous
- * `client.profile` (toléré aussi en racine — forme émulée).
  *
- * **Wire EXACT de l'app (bundle v705) — flux en 2 étapes** : l'app ne fait
- * JAMAIS `getCoachClients` sans filtre :
+ * **Primaire** — `named_query_getCustomers` : **scoped**. Le `result` est
+ * confirmé **live** (trames WS de l'app) :
+ * `[{ _id, createdAt, profile: { firstName, lastName, active },
+ * workoutsPending: […], coachClients: [{ _id, slug }] }]` — l'`_id` est
+ * l'`_id` du **user** du client (l'identifiant porté par
+ * `getCoachClientsWorkouts` / `planAssign`), le **nom** est dans `profile`
+ * (le libellé = l'`externalName` — le nom d'affichage du compte, comme
+ * Nolio/TrainHeroic, jamais le nom réel de l'athlète de la fiche). La forme
+ * **exacte** des `params` de l'app n'est pas lue (seule la trame `result`
+ * l'est) → HALex essaie les 2 formes fidèles au wrapper `NamedQuery` :
+ * `{ filters: {} }` puis `{ filters: { _id: { $in: userIds },
+ * "profile.active": true } }` (les `userIds` de l'étape 0).
+ *
+ * **Repli** — le flux 2 étapes de l'app (bundle v705 ; prouvé **live** —
+ * mais **sans nom** : les lignes sont `{ _id, profile: { active } }`
+ * seulement) :
  *  1. `named_query_getCoachClientsIds` — `params: { filters: { _id:
- *     coachId } }` → `[{ userIds: […] }]` (les `userIds` = les `_id` des
- *     user **clients** du coach) ;
+ *     coachId } }` → `[{ userIds: […] }]` ;
  *  2. `named_query_getCoachClients` — `params: { filters: { _id: { $in:
- *     userIds }, "profile.active": true } }` → les clients (la projection
- *     `{ clientId, client: { profile: { firstName, lastName, … } } }`).
+ *     userIds }, "profile.active": true } }`.
  * Le `coachId` est l'`id` du `result` du resume
  * (`twoFactor.loginByAutoLoginToken`) — l'`_id` du user du COACH (le
  * bundle : `makeClientLoggedIn(r.id, r.token, r.tokenExpires)` →
  * `connection.setUserId(r.id)`).
+ *
+ * **Écart** : `named_query_getUser` / `named_query_getClientName`
+ * (non-scoped, le profil d'un **autre** user) sont **refusés live** — le
+ * nom des clients ne se lit que via la query **scoped** `getCustomers`.
+ *
  * Le **seul** arg DDP de chaque named query est l'objet de **params**
  * (`{ filters: { … } }`) — le `this.params` de la classe `NamedQuery`
  * (`_fetchStatic` : `callAsync(this.name, this.params)` — le hook
@@ -204,7 +217,93 @@ async function liveClient(c: QuickCoachAuthCreds): Promise<DdpClient> {
  * `params.filters` → `$filters` du corps se fait **côté serveur**
  * (`prepareForProcess`).
  */
+
+
 async function fetchClients(client: DdpClient, coachId: string): Promise<PlatformAccountRef[]> {
+  // Étape 0 — `named_query_getCoachClientsIds` `{ filters: { _id: coachId } }`
+  // (prouvé **live**) : les `userIds` = les `_id` des user **clients** du
+  // coach (`[{ userIds: […] }]`). Sert à la forme `{ _id: { $in } }` de
+  // `getCustomers` ci-dessous (et au repli 2 étapes).
+  let userIds: string[] = [];
+  let idsErr: string | null = null;
+  if (coachId) {
+    try {
+      const idsRaw = (await client.call("named_query_getCoachClientsIds", [{ filters: { _id: coachId } }])) as Record<string, unknown> | Record<string, unknown>[];
+      const idsRows: Record<string, unknown>[] = Array.isArray(idsRaw) ? idsRaw : (idsRaw != null && typeof idsRaw === "object" ? [idsRaw] : []);
+      userIds = idsRows
+        .flatMap((r) => {
+          const arr = Array.isArray(r.userIds) ? r.userIds : [];
+          return arr.map((x) => String(x)).filter((x) => x.length > 0);
+        })
+        .filter((v, i, a) => a.indexOf(v) === i); // dédoublonnage (ordre stable).
+    } catch (e) {
+      idsErr = (e as Error).message ?? String(e);
+    }
+  }
+  // Primaire — `named_query_getCustomers` (**scoped**) : le `result` live
+  // (trames WS de l'app, confirmé en direct) porte les **noms** :
+  // `[{ _id, createdAt, profile: { firstName, lastName, active },
+  // workoutsPending, coachClients }]`. La forme **exacte** des `params`
+  // de l'app n'est pas lue (seule la trame `result` l'est) → HALex essaie
+  // les 2 formes fidèles à l'app : `{ filters: {} }` puis, si vide/échec,
+  // `{ filters: { _id: { $in: userIds }, "profile.active": true } }` (le
+  // scope du coach — la même contrainte que le repli 2 étapes).
+  const callCustomers = async (arg: Record<string, unknown>) => {
+    const rows = (await client.call("named_query_getCustomers", [arg])) as Record<string, unknown>[];
+    return Array.isArray(rows) ? rows : [];
+  };
+  const hasNames = (rs: Record<string, unknown>[]) =>
+    rs.some((r) => {
+      const p = (r.profile ?? null) as Record<string, unknown> | null;
+      return p != null && (typeof p.firstName === "string" || typeof p.lastName === "string");
+    });
+  let rows: Record<string, unknown>[] = [];
+  let customersNote: string;
+  try {
+    rows = await callCustomers({ filters: {} });
+    customersNote = "« { filters: {} } » appelé";
+  } catch (e) {
+    customersNote = "« { filters: {} } » échec — " + ((e as Error).message ?? String(e));
+  }
+  if (!hasNames(rows) && userIds.length > 0) {
+    try {
+      const r2 = await callCustomers({ filters: { _id: { $in: userIds }, "profile.active": true } });
+      if (hasNames(r2) || rows.length === 0) rows = r2;
+      customersNote += " ; « { filters: { _id: { $in }, \"profile.active\" } } » appelé";
+    } catch (e) {
+      if (rows.length === 0) customersNote += " ; « { filters: { _id: { $in }, … } } » échec — " + ((e as Error).message ?? String(e));
+    }
+  }
+  // PROBE LIVE TEMPORAIRE (à supprimer après la validation) : les résultats
+  // BRUTS des tentatives `getCustomers` (+ les `userIds` + les messages) —
+  // jamais de secret, écriture locale sans effet sur le flux.
+  try {
+    writeFileSync(
+      "C:/Users/jeanp/AppData/Local/Temp/opencode/qc-live-probe.json",
+      JSON.stringify({ ts: new Date().toISOString(), coachId, userIds, idsErr, customers: rows, note: customersNote }, null, 2),
+      "utf8",
+    );
+  } catch {
+    /* la probe est sans effet sur le flux */
+  }
+  if (rows.length > 0) {
+    const out: PlatformAccountRef[] = [];
+    for (const r of rows) {
+      const profile = (r.profile && typeof r.profile === "object" ? r.profile : null) as Record<string, unknown> | null;
+      if (profile?.active === false) continue; // inactif (le filtre `"profile.active": true` de l'app)
+      const id = String(r._id ?? "");
+      if (!id) continue;
+      const name =
+        [profile?.firstName, profile?.lastName]
+          .filter((x): x is string => typeof x === "string" && x.length > 0)
+          .join(" ")
+          .trim() || "Client QuickCoach";
+      out.push({ externalId: id, externalName: name });
+    }
+    return out;
+  }
+  // Repli : le flux 2 étapes de l'app (prouvé live) — **sans nom** dans les
+  // lignes (`{ _id, profile: { active } }`).
   if (!coachId) {
     // Le `result` du resume ne portait pas l'`id` du compte (le format a
     // changé ?) : pas de filtre `{ _id: coachId }` — pas de listing.
@@ -212,34 +311,20 @@ async function fetchClients(client: DdpClient, coachId: string): Promise<Platfor
       "QuickCoach : le compte du coach n'a pas pu être établi (le « twoFactor.loginByAutoLoginToken » ne renvoie pas son « id ») — re-capture requise.",
     );
   }
-  // Étape 1 : `named_query_getCoachClientsIds` — les `userIds` des clients.
-  // Le `result` est toléré **en tableau** (le `fetchAsync` de l'app) OU en
-  // document unique (le `fetchOneAsync` — `single: true`) :
-  // `[{ userIds: [ …ids des user clients… ] }]`.
-  const idsRaw = (await client.call("named_query_getCoachClientsIds", [{ filters: { _id: coachId } }])) as Record<string, unknown> | Record<string, unknown>[];
-  const idsRows: Record<string, unknown>[] = Array.isArray(idsRaw) ? idsRaw : (idsRaw != null && typeof idsRaw === "object" ? [idsRaw] : []);
-  const userIds = idsRows
-    .flatMap((r) => {
-      const arr = Array.isArray(r.userIds) ? r.userIds : [];
-      return arr.map((x) => String(x)).filter((x) => x.length > 0);
-    })
-    .filter((v, i, a) => a.indexOf(v) === i); // dédoublonnage (ordre stable).
   if (userIds.length === 0) return [];
-  // Étape 2 : `named_query_getCoachClients` — filtré sur ces `userIds`
-  // (les clients **actifs** — le filtre `"profile.active": true` de l'app).
-  const rows = (await client.call("named_query_getCoachClients", [
+  // `named_query_getCoachClients` — filtré sur ces `userIds` (les clients
+  // **actifs** — le filtre `"profile.active": true` de l'app).
+  const rows2 = (await client.call("named_query_getCoachClients", [
     { filters: { _id: { $in: userIds }, "profile.active": true } },
   ])) as Record<string, unknown>[];
-  const list = Array.isArray(rows) ? rows : [];
-  return list
-    .map((r) => {
-      const link = ((r.client ?? r) as Record<string, unknown>);
-      const profile = (link.profile ?? {}) as Record<string, unknown>;
-      const id = ((r.clientId as string) ?? (r._id as string) ?? "");
-      const name = [profile.firstName, profile.lastName].filter((x): x is string => !!x).join(" ").trim() || "Client QuickCoach";
-      return { externalId: id, externalName: name };
-    })
-    .filter((r) => r.externalId.length > 0);
+  const list2 = Array.isArray(rows2) ? rows2 : [];
+  const out: PlatformAccountRef[] = [];
+  for (const r of list2) {
+    const id = String(r._id ?? r.clientId ?? "");
+    if (!id) continue;
+    out.push({ externalId: id, externalName: "Client QuickCoach" });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -397,8 +482,10 @@ export const quickcoachConnector: PlatformConnector = {
       return readWorkouts("quickcoach", account.externalId, "strength", window);
     }
     const client = await liveClient(creds);
-    // Les performances datées du client (la named query de l'app).
-    const rows = (await client.call("named_query_getCoachClientsWorkouts", [{ clientId: account.externalId }])) as PerformanceRow[];
+    // Les performances datées du client (la named query de l'app) — l'arg est
+    // le **corps params** `{ filters: { clientId } }` (le `this.params` de la
+    // `NamedQuery` — le même mécanisme que `getCoachClients`, cf. §2 du doc).
+    const rows = (await client.call("named_query_getCoachClientsWorkouts", [{ filters: { clientId: account.externalId } }])) as PerformanceRow[];
     const list = Array.isArray(rows) ? rows : [];
     return list
       .filter((p) => {
@@ -418,8 +505,9 @@ export const quickcoachConnector: PlatformConnector = {
       return readMetrics("quickcoach", account.externalId, "strength", window);
     }
     const client = await liveClient(creds);
-    // Les métriques du client (RPE / poids) — la named query de l'app.
-    const rows = (await client.call("named_query_getExercisePerformanceCoach", [{ clientId: account.externalId }])) as Record<string, unknown>[];
+    // Les métriques du client (RPE / poids) — la named query de l'app,
+    // l'arg `{ filters: { clientId } }` (cf. `fetchWorkouts`).
+    const rows = (await client.call("named_query_getExercisePerformanceCoach", [{ filters: { clientId: account.externalId } }])) as Record<string, unknown>[];
     const list = Array.isArray(rows) ? rows : [];
     const byDate: Record<string, Record<string, number | string | null>> = {};
     for (const r of list) {
@@ -461,7 +549,10 @@ export const quickcoachConnector: PlatformConnector = {
         .map((e) => ({ title: e.title, quickcoachExerciseId: e.id }));
     }
     const client = await liveClient(creds);
-    const rows = (await client.call("named_query_getExercises", [{ query }])) as Record<string, unknown>[];
+    // La named query de l'app — l'arg `{ filters: { search } }` : le `$filter`
+    // du corps de `getExercises` lit `filters.search` (regex sur le `text`)
+    // et merge le reste des `filters` dans les `$filters` du corps.
+    const rows = (await client.call("named_query_getExercises", [{ filters: { search: query } }])) as Record<string, unknown>[];
     const list = Array.isArray(rows) ? rows : [];
     return list.slice(0, limit).map((e) => ({
       title: ((e.name ?? e.movement ?? e.title) as string) || "Exercice",
@@ -526,7 +617,8 @@ export const quickcoachConnector: PlatformConnector = {
     // compris en dry-run — le dryRun valide SANS écrire).
     {
       const client = await liveClient(creds);
-      const rows = (await client.call("named_query_getExercises", [{}])) as Record<string, unknown>[];
+      // Toute la bibliothèque (pas de filtre) : l'arg `{ filters: {} }`.
+      const rows = (await client.call("named_query_getExercises", [{ filters: {} }])) as Record<string, unknown>[];
       const lib = new Map<string, string>(Array.isArray(rows) ? rows.map((e) => [((e._id ?? e.id) as string), ((e.name ?? e.title) as string) ?? ""]) : []);
       const err = validateQuickcoachPlan(plan, lib);
       if (err) return { ok: false, date: plan.date, name: plan.name, message: err };

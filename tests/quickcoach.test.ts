@@ -28,10 +28,13 @@
  * Le flux complet est prouvé : capture (e-mail + code →
  * `twoFactor.getAutologinToken`) → resume (token prouvé, `result`
  * `{ id, token, tokenExpires }` — l'`id` = l'`_id` du coach) → les
- * **clients du coach en 2 étapes** (la wire EXACT de l'app :
- * `named_query_getCoachClientsIds` `{ filters: { _id: coachId } }` →
- * `userIds`, puis `named_query_getCoachClients`
- * `{ filters: { _id: { $in: userIds }, "profile.active": true } }`) →
+ * **clients du coach** (primaire : la query de listing de l'app
+ * `named_query_getCustomers` — **scoped** (l'émulé applique le check live :
+ * le filtre **doit** contraindre `_id` → `{ filters: { _id: { $in: userIds } } }`,
+ * les `userIds` d'abord via `getCoachClientsIds` `{ filters: { _id: coachId } }`)
+ * — live : `[{ _id, createdAt, profile: { firstName, lastName, active } }]`
+ * avec les **noms** ; repli : le flux 2 étapes `getCoachClients`
+ * `{ filters: { _id: { $in: userIds }, "profile.active": true } }` (sans nom)) →
  * performances datées → bibliothèque → planCreate + planAssign (cookie).
  * Les échecs remontent en message lisible (jamais de secret, jamais de
  * PII).
@@ -352,12 +355,24 @@ beforeAll(async () => {
             const f = (params[0] as { filters?: { _id?: { $in?: string[] } } } | undefined)?.filters;
             const ids = f?._id?.$in ?? [];
             result(CLIENTS.filter((c) => ids.includes(c._id)));
+          } else if (name === "named_query_getCustomers") {
+            // La query de listing de l'app — **scoped** : l'émulé applique
+            // le **check de scope** live — le filtre **doit** contraindre
+            // `_id` (la même règle qui a refusé le `[{}]` nu de
+            // `getCoachClients`) : `{ filters: { _id: { $in: userIds } } }`
+            // — sinon « This request isn't allowed. ». Le `result` live :
+            // `[{ _id, createdAt, profile: { firstName, lastName, active },
+            // … }]` — l'émulé renvoie les lignes `CLIENTS` (les noms).
+            const f = (params[0] as { filters?: { _id?: { $in?: string[] } } } | undefined)?.filters;
+            const ids = f?._id?.$in ?? [];
+            if (ids.length === 0) err("This request isn't allowed.");
+            else result(CLIENTS.filter((c) => ids.includes(c._id)));
           } else if (name === "named_query_getCoachClientsWorkouts") {
             result(PERFORMANCES);
           } else if (name === "named_query_getExercisePerformanceCoach") {
             result(PERF_METRICS);
           } else if (name === "named_query_getExercises") {
-            const q = String((params[0] as { query?: string } | undefined)?.query ?? "").toLowerCase();
+            const q = String((params[0] as { filters?: { search?: string } } | undefined)?.filters?.search ?? "").toLowerCase();
             result(EXERCISES.filter((e) => q === "" || e.name.toLowerCase().includes(q)));
           } else {
             err("méthode DDP inconnue");
