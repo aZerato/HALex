@@ -59,7 +59,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         "d'identifiant externe.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
-        source: z.enum(["nolio", "trainheroic", "garmin", "all"]).default("all").describe("Plateforme cible (défaut : toutes les sources liées)"),
+        source: z.enum(["nolio", "trainheroic", "garmin", "quickcoach", "all"]).default("all").describe("Plateforme cible (défaut : toutes les sources liées)"),
         name: z.string().min(1).describe("Titre de la séance, ex. « Sortie 10 km endurance »"),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format YYYY-MM-DD attendu"),
         sportName: z.string().min(1).optional().describe("Sport du catalogue de la plateforme, ex. « Course » / « Cyclisme » — REQUIS sur Nolio (TEXTE **et** STRUCTURÉE, résolu vers l'id du sport) ; ignoré pour une STRUCTURÉE Garmin (le sport est dérivé du template) ; optionnel pour un bloc texte TrainHeroic"),
@@ -77,6 +77,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
                 .optional()
                 .describe("Référence **Garmin** : les clés `{ category, exerciseName }` du catalogue embarqué (résultat de `halex_search_exercises` source `garmin`)"),
               nolioExerciseId: z.string().optional().describe("Référence **Nolio** : l'id `exf_…` de l'exercice (résultat de `halex_search_exercises` source `nolio`)"),
+              quickcoachExerciseId: z.string().optional().describe("Référence **QuickCoach** : l'`_id` Mongo de l'exercice de la bibliothèque du coach (résultat de `halex_search_exercises` source `quickcoach`)"),
               sets: z.number().int().min(1).max(10).optional().describe("Nombre de séries (1-10)"),
               reps: z
                 .union([z.number().int().min(0), z.array(z.number().int().min(0)).min(1).max(10)])
@@ -104,7 +105,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
           )
           .min(1)
           .optional()
-          .describe("Planification STRUCTURÉE — la référence de source vient de `halex_search_exercises` : `exerciseId` (TrainHeroic) / `garminExercise` (Garmin : category + exerciseName) / `nolioExerciseId` (Nolio : exf_…). À l'absence : planification TEXTE"),
+          .describe("Planification STRUCTURÉE — la référence de source vient de `halex_search_exercises` : `exerciseId` (TrainHeroic) / `garminExercise` (Garmin : category + exerciseName) / `nolioExerciseId` (Nolio : exf_…) / `quickcoachExerciseId` (QuickCoach). À l'absence : planification TEXTE"),
         dryRun: z
           .boolean()
           .optional()
@@ -130,12 +131,12 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
       // Validation croisée des slots d'exercice (le schéma porte les champs ;
       // les règles EXCLUSION/REQUIS sont ici — message lisible avant Zone 1).
       for (const e of input.exercises ?? []) {
-        const refs = (e.exerciseId != null ? 1 : 0) + (e.garminExercise ? 1 : 0) + (e.nolioExerciseId ? 1 : 0);
+        const refs = (e.exerciseId != null ? 1 : 0) + (e.garminExercise ? 1 : 0) + (e.nolioExerciseId ? 1 : 0) + (e.quickcoachExerciseId ? 1 : 0);
         if (refs === 0) {
-          return err("Chaque exercice STRUCTURÉ doit porter sa référence de source : `exerciseId` (TrainHeroic) OU `garminExercise` (Garmin : category + exerciseName) OU `nolioExerciseId` (Nolio : exf_…) — cf. halex_search_exercises.");
+          return err("Chaque exercice STRUCTURÉ doit porter sa référence de source : `exerciseId` (TrainHeroic) OU `garminExercise` (Garmin) OU `nolioExerciseId` (Nolio) OU `quickcoachExerciseId` (QuickCoach) — cf. halex_search_exercises.");
         }
         if (refs > 1) {
-          return err("Chaque exercice STRUCTURÉ porte UNE SEULE référence de source (`exerciseId` OU `garminExercise` OU `nolioExerciseId`) — pas de mélange (cf. halex_search_exercises).");
+          return err("Chaque exercice STRUCTURÉ porte UNE SEULE référence de source (`exerciseId` OU `garminExercise` OU `nolioExerciseId` OU `quickcoachExerciseId`) — pas de mélange (cf. halex_search_exercises).");
         }
         if (e.reps != null && e.primary != null) {
           return err("reps et primary sont mutuellement exclusifs (un seul slot primaire) — pour du temps/distance, n'envoyez que primary + primaryUnit.");

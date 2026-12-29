@@ -87,7 +87,9 @@ halex/
 │       ├── garmin.md             # Garmin : 3 modes d'auth, lien temporaire,
 │       │                           #   révocation, catalogue d'exercices
 │       ├── mcp.md                # Serveur MCP & API anonymisée (Zone 2)
-│       └── mock.md               # Mode brouillon (sandbox en mémoire)
+│       ├── mock.md               # Mode brouillon (sandbox en mémoire)
+│       └── quickcoach.md         # QuickCoach : capture unique du autologin_token
+│                                 #   (DDP/SockJS + REST « ampt », API non-officielle)
 ├── src/
 │   ├── index.ts                      # Point d'entrée principal (App Web/API + MCP HTTP)
 │   ├── app.ts                        # Assemblage Fastify : UI statique + API privées + /mcp
@@ -107,6 +109,8 @@ halex/
 │   │   │                               #   + SSO « sans mot de passe » [lien temporaire, refresh_token
 │   │   │                               #   DI, refresh silencieux], sso.ts, exercises.json embarqué)
 │   │   ├── nolio/                    # Connecteur Nolio + manifeste de champs
+│   │   ├── quickcoach/               # Connecteur QuickCoach (API non-officielle : DDP/SockJS
+│   │   │                               #   + REST « ampt », capture unique du autologin_token)
 │   │   └── trainheroic/              # Connecteur TrainHeroic (@trainheroic-unofficial)
 │   ├── sync/orchestrator.ts          # Vérification des comptes (lecture en direct, sans copie)
 │   ├── privacy/
@@ -117,7 +121,7 @@ halex/
 │   │   ├── server.ts / format.ts     # Définition des outils MCP et formatage JSON
 │   │   └── tools/                    # athletes, workouts, metrics, history, library, plans, platform
 │   └── web/ui/                       # Interface Coach (React + Vite + Tailwind)
-├── tests/                            # Tests unitaires et intégration (vault, filter, scrub, auth, mock, nolio-v2, garmin)
+├── tests/                            # Tests unitaires et intégration (vault, filter, scrub, auth, mock, nolio-v2, garmin, quickcoach)
 ├── e2e-e2e.ts                        # Tests E2E (multi-coach, isolation, MCP, bootstrap, auth)
 ├── Dockerfile / docker-compose.yml / Caddyfile.template
 ├── .env.example

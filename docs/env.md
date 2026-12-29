@@ -27,7 +27,7 @@ Toutes les variables `HALEX_*` sont documentées ici — source unique de vérit
 
 ## Mode brouillon (sandbox en mémoire)
 
-`HALEX_MOCK_NOLIO`, `HALEX_MOCK_TRAINHEROIC`, `HALEX_MOCK_GARMIN` (`true`/`false`, indépendantes par source) : chacune active la fausse API en mémoire de la source correspondante (zéro requête réseau). Dès qu'au moins une est active, l'application et le MCP basculent sur `HALEX_MOCK_DB_PATH` sans jamais polluer la base réelle. Détail : [mock.md](features/mock.md).
+`HALEX_MOCK_NOLIO`, `HALEX_MOCK_TRAINHEROIC`, `HALEX_MOCK_GARMIN`, `HALEX_MOCK_QUICKCOACH` (`true`/`false`, indépendantes par source) : chacune active la fausse API en mémoire de la source correspondante (zéro requête réseau). Dès qu'au moins une est active, l'application et le MCP basculent sur `HALEX_MOCK_DB_PATH` sans jamais polluer la base réelle. Détail : [mock.md](features/mock.md).
 
 ## Authentification & premier lancement
 

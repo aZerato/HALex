@@ -17,7 +17,7 @@ export type FieldClassification =
   | "sensitive_hidden_by_default"
   | "standard";
 
-export type SourceId = "nolio" | "trainheroic" | "garmin";
+export type SourceId = "nolio" | "trainheroic" | "garmin" | "quickcoach";
 
 export interface FieldManifestEntry {
   /** Clé canonique du champ, ex. `metrics.hrv_rmssd`. */
@@ -199,6 +199,8 @@ export interface ExerciseMatch {
   garminExercise?: { category: string; exerciseName: string };
   /** Référence **Nolio** : l'id `exf_…` de l'exercice. */
   nolioExerciseId?: string;
+  /** Référence **QuickCoach** : l'`_id` Mongo de l'exercice de la bibliothèque du coach. */
+  quickcoachExerciseId?: string;
   /**
    * Groupes musculaires (libellés FR lisibles) — **Garmin** uniquement
    * (le catalogue Garmin porte `primaryMuscles`/`secondaryMuscles`).
@@ -257,6 +259,8 @@ export interface PlannedExercise {
   garminExercise?: { category: string; exerciseName: string };
   /** Référence **Nolio** : l'id `exf_…` de l'exercice. */
   nolioExerciseId?: string;
+  /** Référence **QuickCoach** : l'`_id` Mongo de l'exercice de la bibliothèque du coach. */
+  quickcoachExerciseId?: string;
   /** Nombre de séries (1-10). */
   sets?: number;
   /**

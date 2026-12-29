@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api, type ConnectionRow, type ConnectorInfo } from "../api.js";
 import { Btn, Field, Masked, Modal, Panel, Section, Status, inputClass } from "../ui.js";
 import { fmtDateTime, useLang, useT } from "../i18n";
@@ -25,6 +25,7 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
   const [form, setForm] = useState<Record<string, string>>({});
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [codeSent, setCodeSent] = useState(false);
   const [result, setResult] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<ConnectionRow | null>(null);
@@ -54,18 +55,49 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
 
   function pickConnector(id: string) {
     setSelected(id);
+    setCodeSent(false);
     const c = connectors.find((x) => x.id === id);
-    setForm(Object.fromEntries(c?.authSchema.map((f) => [f.name, ""] as const) ?? []));
+    // `base_url` n'est PAS saisi dans l'UI (l'URL par défaut de la plateforme
+    // est toujours utilisée) — l'émulation passe par l'API / les tests.
+    setForm(Object.fromEntries((c?.authSchema ?? []).filter((f) => f.name !== "base_url").map((f) => [f.name, ""] as const)));
   }
 
-  /** Brouillon : crée la connexion `mock://<source>` (credentials fictifs). */
+  /**
+   * QuickCoach — « Envoyer le code » (le 1er pas de la capture) : HALex
+   * appelle `sendLogInCode` côté serveur ; le code à usage unique arrive
+   * dans la boîte mail du compte (jamais affiché). Puis : coller le code +
+   * Enregistrer (la capture — plus de double e-mail : l'Enregistrer ne
+   * ré-envoie PAS le code).
+   */
+  async function sendLoginCode() {
+    if (!current) return;
+    setBusy("qc-code");
+    setCodeSent(false);
+    try {
+      // Pas de `base_url` : l'URL de référence QuickCoach (défaut).
+      await api.post("/api/v1/connections/quickcoach/login-code", {
+        email: form.email ?? "",
+      });
+      setCodeSent(true);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /**
+   * Brouillon : crée la connexion `mock://<source>` (credentials fictifs).
+   * L'autorité du brouillon est la clé d'env par source — pas de `base_url`
+   * (plus d'URL saisie dans l'UI).
+   */
   async function activateMock(sourceId: string) {
     const c = connectors.find((x) => x.id === sourceId);
     if (!c) return;
     setBusy("mock:" + sourceId);
     try {
       const credentials = Object.fromEntries(
-        c.authSchema.map((f) => [f.name, f.name === "base_url" ? `mock://${sourceId}` : "mock"] as const),
+        c.authSchema.filter((f) => f.name !== "base_url").map((f) => [f.name, "mock"] as const),
       );
       await api.post("/api/v1/connections", {
         source: sourceId,
@@ -197,25 +229,41 @@ export function Connections({ onGoToAthletes }: { onGoToAthletes: () => void }) 
                   </button>
                 </div>
                 <div className="space-y-3">
-                  {current?.authSchema.map((f) => (
-                    <Field
-                      key={f.name}
-                      label={f.label}
-                      hint={
-                        f.type === "password" || f.type === "apiKey"
-                          ? t("conn.hintEncrypted")
-                          : f.name === "base_url"
-                            ? t("conn.hintBaseUrl")
+                  {/* Ordre cohérent QuickCoach : e-mail → bouton « Envoyer le
+                      code » → code. Le champ `base_url` n'est PAS rendu (toutes
+                      plateformes — l'URL par défaut est toujours utilisée). */}
+                  {(current?.authSchema ?? []).filter((f) => f.name !== "base_url").map((f) => (
+                    <Fragment key={f.name}>
+                      <Field
+                        label={f.label}
+                        hint={
+                          f.type === "password" || f.type === "apiKey"
+                            ? t("conn.hintEncrypted")
                             : undefined
-                      }
-                    >
-                      <input
-                        className={inputClass}
-                        type={f.type === "password" ? "password" : "text"}
-                        value={form[f.name] ?? ""}
-                        onChange={(e) => setForm((p) => ({ ...p, [f.name]: e.target.value }))}
-                      />
-                    </Field>
+                        }
+                      >
+                        <input
+                          className={inputClass}
+                          type={f.type === "password" ? "password" : "text"}
+                          value={form[f.name] ?? ""}
+                          onChange={(e) => setForm((p) => ({ ...p, [f.name]: e.target.value }))}
+                        />
+                      </Field>
+                      {current.id === "quickcoach" && f.name === "email" && (
+                        <div>
+                          <Btn
+                            kind="ghost"
+                            disabled={busy !== null || !form.email?.trim()}
+                            onClick={() => void sendLoginCode()}
+                          >
+                            {busy === "qc-code" ? t("conn.qcCodeSending") : t("conn.qcSendCode")}
+                          </Btn>
+                          <p className="mt-2 font-mono text-[10px] text-paper-faint leading-relaxed">
+                            {codeSent ? t("conn.qcCodeSent") : t("conn.qcSendCodeHint")}
+                          </p>
+                        </div>
+                      )}
+                    </Fragment>
                   ))}
                   <Field label={t("conn.labelField")}>
                     <input className={inputClass} value={label} onChange={(e) => setLabel(e.target.value)} placeholder={current?.label} />

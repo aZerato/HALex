@@ -37,12 +37,13 @@ export function registerLibraryTools(server: McpServer, planner: Planner): void 
       inputSchema: {
         athleteId: z.string().min(1).describe("Identifiant opaque, ex. ATH-042"),
         source: z
-          .enum(["trainheroic", "garmin", "nolio"])
+          .enum(["trainheroic", "garmin", "nolio", "quickcoach"])
           .default("trainheroic")
           .describe(
             "Source de la bibliothèque : « trainheroic » (défaut — la bibliothèque du compte, y compris les exercices du coach), " +
-              "« garmin » (catalogue embarqué : nom / catégorie / groupe musculaire → { category, exerciseName }) " +
-              "ou « nolio » (catalogue `GET /library/exercises/` → `exf_…`).",
+              "« garmin » (catalogue embarqué : nom / catégorie / groupe musculaire → { category, exerciseName }), " +
+              "« nolio » (catalogue `GET /library/exercises/` → `exf_…`) " +
+              "ou « quickcoach » (bibliothèque du coach → `quickcoachExerciseId`, l'`_id` Mongo de l'exercice).",
           ),
         query: z
           .string()

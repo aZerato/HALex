@@ -49,7 +49,7 @@ src/mcp-stdio.ts        # Point d'entrée MCP STDIO (1 processus = 1 coach)
 src/mcp/server.ts       # Outils MCP (Zone 2)
 src/planner.ts          # Planification (écriture) — résolution opaque en Zone 1
 src/passthrough.ts      # Passthrough natif — cible imposée + réponse épurée
-src/connectors/         # Connecteurs (garmin, nolio, trainheroic, mock) + registre
+src/connectors/         # Connecteurs (garmin, nolio, quickcoach, trainheroic, mock) + registre
 src/privacy/            # Filtre + épureur (frontière Zone 2)
 src/web/ui/             # UI Coach (React + Vite + Tailwind)
 ```

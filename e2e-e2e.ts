@@ -13,6 +13,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "halex-e2e-"));
 process.env.HALEX_MOCK_NOLIO = "true";
 process.env.HALEX_MOCK_TRAINHEROIC = "true";
 process.env.HALEX_MOCK_GARMIN = "true";
+process.env.HALEX_MOCK_QUICKCOACH = "true";
 process.env.HALEX_MASTER_KEY = "a".repeat(64);
 process.env.HALEX_LOG_LEVEL = "silent";
 
@@ -85,7 +86,7 @@ const created = await createApp({
   port: 0,
   host: "127.0.0.1",
   mcpHttpEnabled: true,
-  mock: { nolio: true, trainheroic: true, garmin: true },
+  mock: { nolio: true, trainheroic: true, garmin: true, quickcoach: true },
   bootstrap: BOOTSTRAP,
 });
 const { app, ctx } = created;
@@ -158,8 +159,9 @@ ok(sync.source === "nolio" && sync.accounts === 2, `vérification (passe unique)
   ok(
     ct.find((c) => c.id === "nolio")!.mockActive === true &&
       ct.find((c) => c.id === "trainheroic")!.mockActive === true &&
-      ct.find((c) => c.id === "garmin")!.mockActive === true,
-    "brouillon : catalogue — clés par source (ON : nolio + trainheroic + garmin)",
+      ct.find((c) => c.id === "garmin")!.mockActive === true &&
+      ct.find((c) => c.id === "quickcoach")!.mockActive === true,
+    "brouillon : catalogue — clés par source (ON : nolio + trainheroic + garmin + quickcoach)",
   );
   const rows = (await api.get("/api/v1/connections", coachACookie)).body as { mock: boolean }[];
   ok(rows.every((r) => r.mock === true), "brouillon : la connexion est marquée mock (drapeau UI)");
@@ -317,6 +319,37 @@ let garminConnId = "";
   ok(connsG2.find((c) => c.id === garminConnId)!.label === "Garmin — Buse", "garmin relier : libellé = alias de la fiche courante");
   const availG2 = (await api.get("/api/v1/links/available", coachACookie)).body as { connection_id: string }[];
   ok(!availG2.some((a) => a.connection_id === garminConnId), "garmin relier : l'orphelin n'est plus dans « non liés »");
+}
+
+// 3j. Connexion QuickCoach (mock) — la fiche du COACH : les clients du coach,
+//     chacun rattachable à une ATH-XXX (comme le roster Nolio/TrainHeroic).
+let qcConnId = "";
+{
+  const qcConn = (await api.post("/api/v1/connections", {
+    source: "quickcoach",
+    label: "QuickCoach E2E",
+    credentials: { email: "coach@mock.qc", code: "000000" },
+  }, coachACookie)).body as { id: string; check: { ok: boolean; accounts?: number } };
+  qcConnId = qcConn.id;
+  ok(qcConn.check?.ok === true && qcConn.check.accounts === 3, `connexion QuickCoach : vérif. auto à la création (${qcConn.check.accounts} comptes découverts — les clients du coach)`);
+  const qcRows = (await api.get("/api/v1/connections", coachACookie)).body as { id: string; mock: boolean }[];
+  ok(qcRows.find((r) => r.id === qcConnId)!.mock === true, "brouillon QuickCoach : la clé HALEX_MOCK_QUICKCOACH active la fausse API");
+  const qcAccounts = (await api.get(`/api/v1/connections/${qcConnId}/accounts`, coachACookie)).body as { id: string; label: string }[];
+  ok(qcAccounts.length === 3 && qcAccounts.every((a) => a.label.length > 0), "QuickCoach : 3 comptes découverts (1 self + 2 clients démo)");
+  // « Envoyer le code » : en BROUILLON, refusé (zéro réseau — pas de boîte mail mock).
+  const qcCode = await api.post("/api/v1/connections/quickcoach/login-code", { email: "coach@mock.qc" }, coachACookie);
+  ok(qcCode.status === 400, "brouillon QuickCoach : « Envoyer le code » refusé (zéro réseau)");
+  // Un CLIENT du coach se rattache à ATH-002 (déjà nolio + garmin).
+  await api.post(`/api/v1/athletes/${ath2.id}/links`, { source: "quickcoach", platform_account_id: qcAccounts[1]!.id }, coachACookie);
+  const athQ = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
+  const linkedQ = JSON.parse(athQ.find((a) => a.opaque_code === "ATH-002")!.linked) as { source: string }[];
+  ok(linkedQ.some((s) => s.source === "nolio") && linkedQ.some((s) => s.source === "garmin") && linkedQ.some((s) => s.source === "quickcoach"), "fiche ATH-002 liée sur nolio + garmin ET quickcoach (multi-sources)");
+  // Confidentialité par défaut (Loi 25) : rpe exposé, body_weight masqué.
+  const privQ = (await api.get(`/api/v1/privacy?scope=athlete&athlete_id=${ath2.id}`, coachACookie)).body as { source: string; fieldKey: string; classification: string; isExposed: 0 | 1 }[];
+  const qRpe = privQ.find((p) => p.source === "quickcoach" && p.fieldKey === "metrics.rpe");
+  const qWeight = privQ.find((p) => p.source === "quickcoach" && p.fieldKey === "metrics.body_weight");
+  ok(qRpe?.classification === "standard" && qRpe?.isExposed === 1, "privacy QuickCoach : `metrics.rpe` standard, exposé par défaut");
+  ok(qWeight?.classification === "sensitive_hidden_by_default" && qWeight?.isExposed === 0, "privacy QuickCoach : `metrics.body_weight` sensible, masqué par défaut");
 }
 
 // 3j. NOUVELLE FICHE VIDE : `POST /api/v1/athletes` (pseudo, sans compte lié) —
@@ -1027,6 +1060,55 @@ let garminConnId = "";
   ok(delAth3.status === 200, "Garmin SSO : fiche ATH-003 supprimée (nettoyage)");
 }
 
+// 4m. QuickCoach (mock) — MCP : bibliothèque du COACH, plan STRUCTURÉ
+//     (développé couché + dips en superset, comme le plan de test), lecture
+//     LIVE des performances, métriques filtrées, passthrough REFUSÉ.
+{
+  const clientQ = new Client({ name: "e2e-quickcoach", version: "0" });
+  await clientQ.connect(mcpTransport(base, keyA));
+  const qcSearch = (await clientQ.callTool({
+    name: "halex_search_exercises",
+    arguments: { athleteId: "ATH-002", source: "quickcoach", query: "dips", limit: 5 },
+  })) as { content: { text: string }[] };
+  const qcSearchJson = JSON.parse(qcSearch.content[0]!.text) as { alias: string; matches: { title: string; quickcoachExerciseId?: string }[] };
+  ok(
+    qcSearchJson.matches.length === 1 && qcSearchJson.matches[0]!.title === "Dips" && typeof qcSearchJson.matches[0]!.quickcoachExerciseId === "string",
+    "QuickCoach : la bibliothèque du coach répond (réf quickcoachExerciseId)",
+  );
+  const qcPlan = (await clientQ.callTool({
+    name: "halex_plan_workout",
+    arguments: {
+      athleteId: "ATH-002", source: "quickcoach", name: "Force Pecs E2E", date: "2026-12-26",
+      exercises: [
+        { quickcoachExerciseId: qcSearchJson.matches[0]!.quickcoachExerciseId, sets: 3, reps: 8, superset: "S1" },
+        { quickcoachExerciseId: "qcex_bench", sets: 4, reps: 5, superset: "S1" },
+      ],
+    },
+  })) as { content: { text: string }[]; isError: boolean };
+  const qcPlanJson = JSON.parse(qcPlan.content[0]!.text) as { alias: string; results: { source: string; ok: boolean }[] };
+  ok(!qcPlan.isError && qcPlanJson.alias === "Buse" && qcPlanJson.results.length === 1 && qcPlanJson.results.every((r) => r.source === "quickcoach" && r.ok === true), "QuickCoach : plan STRUCTURÉ (dips+bench superset) écrit côté mock");
+  ok(!/qcex_|client|Client QuickCoach/.test(qcPlan.content[0]!.text), "QuickCoach : aucun identifiant externe ni PII dans le résultat");
+  const qcW = (await clientQ.callTool({
+    name: "halex_get_workouts",
+    arguments: { athleteId: "ATH-002", source: "quickcoach", startDate: "2026-12-01", endDate: "2026-12-31" },
+  })) as { content: { text: string }[] };
+  const qcWJson = JSON.parse(qcW.content[0]!.text) as { workouts: { title: string; source: string }[] };
+  ok(qcWJson.workouts.some((w) => w.source === "quickcoach" && w.title === "Force Pecs E2E"), "QuickCoach : la séance planifiée est lue LIVE sur la fiche");
+  const qcM = (await clientQ.callTool({
+    name: "halex_get_metrics",
+    arguments: { athleteId: "ATH-002", source: "quickcoach", days: 14 },
+  })) as { content: { text: string }[] };
+  const qcMJson = JSON.parse(qcM.content[0]!.text) as { metrics: { values: Record<string, unknown> }[] };
+  const qcKeys = new Set(qcMJson.metrics.flatMap((m) => Object.keys(m.values)));
+  ok(qcMJson.metrics.length > 0 && qcKeys.has("rpe") && !qcKeys.has("body_weight"), "QuickCoach : métriques — rpe exposé, body_weight masqué par défaut");
+  const qcPt = (await clientQ.callTool({
+    name: "halex_platform_call",
+    arguments: { source: "quickcoach", athleteId: "ATH-002", method: "GET", path: "/app/clients" },
+  })) as { content: { text: string }[]; isError: boolean };
+  ok(qcPt.isError === true && /Passthrough natif non implémenté/.test(qcPt.content[0]!.text), "QuickCoach : passthrough natif REFUSÉ (lecture seule DDP + ampt — pas d'API publique)");
+  await clientQ.close();
+}
+
 // 4k. GARMIN SSO — LIEN TEMPORAIRE (mode « sans mot de passe ») : le coach
 //     génère un code à usage unique, l'athlète l'ouvre SANS session et y
 //     saisit SON e-mail + mot de passe Garmin ; HALex fait le flux SSO
@@ -1288,7 +1370,7 @@ let coachBId = "";
   const coachesList = (await api.get("/api/v1/admin/coaches", adminCookie)).body as { username: string; athleteCount: number; connectionCount: number; isAdmin: boolean }[];
   const a = coachesList.find((c) => c.username === "coach-a")!;
   const b = coachesList.find((c) => c.username === "coach-b")!;
-  ok(a.athleteCount === 2 && a.connectionCount === 3, "admin : compteurs coach A (2 athlètes, 3 connexions)");
+  ok(a.athleteCount === 2 && a.connectionCount === 4, "admin : compteurs coach A (2 athlètes, 4 connexions)");
   ok(b.athleteCount === 2 && b.connectionCount === 1, "admin : compteurs coach B (2 athlètes, 1 connexion)");
   ok(!/real_name|opaque_code/.test(JSON.stringify(coachesList)), "admin : jamais de donnée athlète dans la liste");
 }
@@ -1313,7 +1395,7 @@ let coachBId = "";
   ok(rowsA.length === 2, "coach A : INTACT après suppression de B");
   const rawM = (await import("./src/db/client.js")).openDb(path.join(tmp, "halex-mock.db")).raw;
   ok((rawM.prepare("SELECT COUNT(*) c FROM athletes").get() as { c: number }).c === 2, "cascade : athletes = 2 (ceux de A)");
-  ok((rawM.prepare("SELECT COUNT(*) c FROM platform_connections").get() as { c: number }).c === 3, "cascade : connexions = 3 (celles de A)");
+  ok((rawM.prepare("SELECT COUNT(*) c FROM platform_connections").get() as { c: number }).c === 4, "cascade : connexions = 4 (celles de A)");
   rawM.close();
   const goneB = await login(base, "coach-b", "pass-b-12345", totpCode(totpA, new Date()));
   ok(goneB.status === 401, "coach B : plus connectable après suppression");
@@ -1343,6 +1425,8 @@ let coachBId = "";
   ok(r4.status === 200, "DELETE de la connexion TrainHeroic");
   const r5 = await api.del(`/api/v1/connections/${garminConnId}`, coachACookie);
   ok(r5.status === 200, "DELETE de la connexion Garmin");
+  const r6 = await api.del(`/api/v1/connections/${qcConnId}`, coachACookie);
+  ok(r6.status === 200, "DELETE de la connexion QuickCoach");
 }
 {
   const conns = (await api.get("/api/v1/connections", coachACookie)).body as unknown[];
@@ -1368,7 +1452,7 @@ let coachBId = "";
     port: 0,
     host: "127.0.0.1",
     mcpHttpEnabled: false,
-    mock: { nolio: false, trainheroic: false, garmin: false },
+    mock: { nolio: false, trainheroic: false, garmin: false, quickcoach: false },
     bootstrap: BOOTSTRAP,
   });
   const app2 = created2.app;
@@ -1427,7 +1511,7 @@ let coachBId = "";
     host: "127.0.0.1",
     mcpHttpEnabled: true,
     trustProxy: true,
-    mock: { nolio: false, trainheroic: false, garmin: false },
+    mock: { nolio: false, trainheroic: false, garmin: false, quickcoach: false },
     bootstrap: {
       adminUser: "admin2",
       adminPass: "admin-pass-2-123",

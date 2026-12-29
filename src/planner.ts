@@ -198,5 +198,6 @@ function matchKey(m: ExerciseMatch): string {
   if (m.exerciseId != null) return "th:" + m.exerciseId;
   if (m.garminExercise) return "gm:" + m.garminExercise.category + ":" + m.garminExercise.exerciseName;
   if (m.nolioExerciseId) return "nolio:" + m.nolioExerciseId;
+  if (m.quickcoachExerciseId) return "qc:" + m.quickcoachExerciseId;
   return "unknown:" + m.title;
 }

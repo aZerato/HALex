@@ -11,12 +11,13 @@ import { bootstrapIfFresh } from "./db/migrate.js";
 import { CoachService } from "./coaches.js";
 import { PolicyService, SensitiveFieldError } from "./privacy/policy-service.js";
 import { PrivacyFilter } from "./privacy/filter.js";
-import { SyncOrchestrator, clearLiveTokens, loadConnectionCredentials, persistGarminRefreshOnly, resolveLiveCredentials, seedLiveTokens } from "./sync/orchestrator.js";
+import { SyncOrchestrator, clearLiveTokens, loadConnectionCredentials, persistGarminRefreshOnly, persistQuickCoachToken, resolveLiveCredentials, seedLiveTokens } from "./sync/orchestrator.js";
 import { Planner } from "./planner.js";
 import { PassthroughGateway } from "./passthrough.js";
 import { HistoryReader } from "./history.js";
 import { registry } from "./connectors/registry.js";
 import { ssoSessionTokens } from "./connectors/garmin/connector.js";
+import { quickcoachCapturedToken, quickcoachSendLoginCode } from "./connectors/quickcoach/connector.js";
 import type { SourceId } from "./connectors/contract.js";
 import { encryptCredentials } from "./crypto/vault.js";
 import { DEFAULT_SSO_ENDPOINTS, openSsoSession, type SsoTokens } from "./connectors/garmin/sso.js";
@@ -751,7 +752,7 @@ document.getElementById("go").addEventListener("click", async (ev) => {
   });
 
   const connectionSchema = z.object({
-    source: z.enum(["nolio", "trainheroic", "garmin"]),
+    source: z.enum(["nolio", "trainheroic", "garmin", "quickcoach"]),
     label: z.string().min(1),
     credentials: z.record(z.string(), z.string()),
   });
@@ -813,7 +814,51 @@ document.getElementById("go").addEventListener("click", async (ev) => {
         check = { ok: false, error: "Garmin : l'échange DI n'a pas émis de refresh_token — connexion refusée." };
       }
     }
+    // QUICKCOACH (e-mail + code — pas de mot de passe) : la vérification
+    // d'office a abouti (la CAPTURE a eu lieu) → JETER l'e-mail + le code et ne
+    // persister QUE le `autologin_token` (chiffré) — IDENTIQUE au mode lien
+    // temporaire Garmin : plus aucun secret de niveau compte n'est tenu au
+    // repos, la session tient du `autologin_token` (pas de re-login, survit
+    // aux redémarrages — le resume est `twoFactor.loginByAutoLoginToken`).
+    // En BROUILLON : pas de capture (pas de réseau) → pas de re-encodage :
+    // la ligne garde ses credentials mock (le connecteur les ignore).
+    if (
+      check.ok === true &&
+      body.source === "quickcoach" &&
+      !!body.credentials.email &&
+      !!body.credentials.code &&
+      !body.credentials.autologin_token
+    ) {
+      const email = body.credentials.email!;
+      const token = quickcoachCapturedToken(email);
+      if (token) {
+        persistQuickCoachToken(db, config.masterKey, id, token, body.credentials.base_url ?? "");
+      }
+    }
     return { id, source: body.source, label: body.label, check };
+  });
+
+  // QUICKCOACH — « Envoyer le code » (le 1er pas de la capture) : le coach
+  // saisit l'e-mail du compte QuickCoach et HALex appelle `sendLogInCode`
+  // côté serveur → le code à usage unique arrive dans la **boîte mail** du
+  // compte (jamais affiché par HALex). L'URL n'est plus saisie dans l'UI —
+  // `base_url` vide = l'URL de référence (le corps de l'API le tolère pour
+  // l'émulation/tests). Action sans état : rien à scoper à l'identifiant
+  // (le hook d'auth garde l'accès — session coach requise).
+  app.post("/api/v1/connections/quickcoach/login-code", async (req, reply) => {
+    const body = z
+      .object({ email: z.string().min(1), base_url: z.union([z.string().min(1), z.literal("")]).optional() })
+      .parse(req.body);
+    // Brouillon : ZÉRO RÉSEAU — pas de boîte mail mock, refus explicite.
+    if (config.mock?.quickcoach === true) {
+      return reply.code(400).send({ error: "Brouillon QuickCoach actif : pas d'envoi de code (zéro réseau)." });
+    }
+    try {
+      await quickcoachSendLoginCode(body.email, body.base_url ?? "");
+    } catch (e) {
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+    return { ok: true };
   });
 
   app.post("/api/v1/connections/:id/sync", async (req) => {
@@ -976,7 +1021,7 @@ document.getElementById("go").addEventListener("click", async (ev) => {
   });
 
   // --- Liaison de comptes (unification ATH-XXX) ----------------------------
-  const linkSchema = z.object({ source: z.enum(["nolio", "trainheroic", "garmin"]), platform_account_id: z.string() });
+  const linkSchema = z.object({ source: z.enum(["nolio", "trainheroic", "garmin", "quickcoach"]), platform_account_id: z.string() });
 
   app.post("/api/v1/athletes/:id/links", async (req, reply) => {
     const me = authed(req)!;

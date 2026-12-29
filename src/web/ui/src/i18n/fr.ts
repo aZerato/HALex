@@ -91,7 +91,12 @@ const fr = {
   "conn.configure": "Configurer la connexion",
   "conn.heading": "Connexion {label}",
   "conn.hintEncrypted": "Chiffré, jamais réaffiché",
-  "conn.hintBaseUrl": "Vide = URL de référence",
+  "conn.qcSendCode": "Envoyer le code (e-mail QuickCoach)",
+  "conn.qcCodeSending": "Envoi du code…",
+  "conn.qcSendCodeHint":
+    "HALex envoie le code à usage unique à l'e-mail du compte QuickCoach — collez-le ensuite dans le champ « Code », puis Enregistrer.",
+  "conn.qcCodeSent":
+    "Code envoyé — vérifiez la boîte mail du compte (y compris le spam). Collez-le, puis Enregistrer.",
   "conn.labelField": "Libellé",
   "conn.saving": "Enregistrement…",
   "conn.save": "Enregistrer (chiffré)",
@@ -216,9 +221,6 @@ const fr = {
   "ath.passField": "Mot de passe Garmin",
   "ath.passHint":
     "Jeté après la vérification (mémoire uniquement) — seul le refresh_token persiste, chiffré",
-  "ath.baseUrlField": "URL de base",
-  "ath.baseUrlHintMock": "Brouillon actif : `mock://garmin` (aucun réseau)",
-  "ath.baseUrlHintReal": "Vide = URL de référence du mode",
   "ath.creating": "Création + liaison…",
   "ath.createLink": "Créer + lier à {code}",
   "ath.garminLabel": "Garmin — {alias}",

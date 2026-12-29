@@ -134,7 +134,6 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   const [garminKey, setGarminKey] = useState("");
   const [garminUser, setGarminUser] = useState("");
   const [garminPass, setGarminPass] = useState("");
-  const [garminBase, setGarminBase] = useState("");
   const [garminBusy, setGarminBusy] = useState(false);
   // Brouillon Garmin actif (clé HALEX_MOCK_GARMIN) : le formulaire est
   // pré-rempli `mock://garmin` (aucun réseau, 1 compte `self`).
@@ -400,7 +399,6 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     setGarminKey(mode === "key" ? (garminMock ? "mock" : "") : "");
     setGarminUser(mode === "sso" ? (garminMock ? "mock" : "") : "");
     setGarminPass(mode === "sso" ? (garminMock ? "mock" : "") : "");
-    setGarminBase(garminMock ? "mock://garmin" : "");
   }
 
   /**
@@ -417,10 +415,11 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     setGarminBusy(true);
     setError("");
     try {
+      // Pas de `base_url` : l'URL de référence du mode (défaut).
       const credentials =
         garminMode === "key"
-          ? { api_key: garminKey.trim(), base_url: garminBase }
-          : { username: garminUser.trim(), password: garminPass, base_url: garminBase };
+          ? { api_key: garminKey.trim() }
+          : { username: garminUser.trim(), password: garminPass };
       const r = await api.post<{ id: string; check: { ok: boolean; accounts?: number; error?: string } }>(
         "/api/v1/connections",
         {
@@ -440,7 +439,6 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
       setGarminKey("");
       setGarminUser("");
       setGarminPass("");
-      setGarminBase("");
       await refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -1010,23 +1008,7 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                 </Field>
               </>
             )}
-            <Field
-              label={t("ath.baseUrlField")}
-              hint={garminMock ? t("ath.baseUrlHintMock") : t("ath.baseUrlHintReal")}
-            >
-              <input
-                className={inputClass}
-                value={garminBase}
-                onChange={(e) => setGarminBase(e.target.value)}
-                placeholder={
-                  garminMock
-                    ? "mock://garmin"
-                    : garminMode === "key"
-                      ? "https://personal.connectapi.garmin.com"
-                      : ""
-                }
-              />
-            </Field>
+            {/* Pas de saisie d'URL : l'URL de référence du mode (défaut). */}
           </div>
           <div className="mt-5 flex items-center justify-end gap-3">
             <Btn kind="ghost" onClick={() => setGarmin(null)} disabled={garminBusy}>

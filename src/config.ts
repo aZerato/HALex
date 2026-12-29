@@ -41,6 +41,7 @@ const envSchema = z.object({
   HALEX_MOCK_NOLIO: z.enum(["true", "false"]).default("false"),
   HALEX_MOCK_TRAINHEROIC: z.enum(["true", "false"]).default("false"),
   HALEX_MOCK_GARMIN: z.enum(["true", "false"]).default("false"),
+  HALEX_MOCK_QUICKCOACH: z.enum(["true", "false"]).default("false"),
   // --- Bootstrap multi-coach (uniquement au 1er lancement) --------------
   //   Le 1er ADMIN (gère les coachs, aucune donnée à lui) :
   HALEX_ADMIN_USERNAME: z.string().min(1).optional(),
@@ -64,7 +65,7 @@ export interface Config {
    * `loadConfig` le calcule ; une app test peut l'omettre (les connecteurs
    * lisent l'environnement via `isMockSource`).
    */
-  mock?: { nolio: boolean; trainheroic: boolean; garmin: boolean };
+  mock?: { nolio: boolean; trainheroic: boolean; garmin: boolean; quickcoach: boolean };
   /**
    * Bootstrap multi-coach — UNIQUEMENT au 1er lancement (base vide).
    *  - `adminUser`/`adminPass` : le 1er ADMIN (gère les coachs, aucune
@@ -158,6 +159,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
         `HALEX_MOCK_NOLIO=${env.HALEX_MOCK_NOLIO}`,
         `HALEX_MOCK_TRAINHEROIC=${env.HALEX_MOCK_TRAINHEROIC}`,
         `HALEX_MOCK_GARMIN=${env.HALEX_MOCK_GARMIN}`,
+        `HALEX_MOCK_QUICKCOACH=${env.HALEX_MOCK_QUICKCOACH}`,
         "",
         "# --- Bootstrap multi-coach (1er lancement UNIQUEMENT) --------------",
         "# Le 1er ADMIN (gère les coachs — aucune donnée à lui) :",
@@ -200,6 +202,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
       nolio: env.HALEX_MOCK_NOLIO === "true",
       trainheroic: env.HALEX_MOCK_TRAINHEROIC === "true",
       garmin: env.HALEX_MOCK_GARMIN === "true",
+      quickcoach: env.HALEX_MOCK_QUICKCOACH === "true",
     },
   };
 }
@@ -210,7 +213,7 @@ export function loadConfig(cwd: string = process.cwd()): Config {
  * l'app web ET le MCP (pas de lecture sur la « mauvaise » instance).
  */
 export function mockModeOf(config: Pick<Config, "mock">): boolean {
-  return (config.mock?.nolio ?? false) || (config.mock?.trainheroic ?? false) || (config.mock?.garmin ?? false);
+  return (config.mock?.nolio ?? false) || (config.mock?.trainheroic ?? false) || (config.mock?.garmin ?? false) || (config.mock?.quickcoach ?? false);
 }
 
 /**

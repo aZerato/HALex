@@ -207,6 +207,32 @@ export function persistGarminRefreshOnly(
   seedLiveTokens(connectionId, tokens);
 }
 
+/**
+ * QuickCoach — après la CAPTURE aboutie (la vérification d'office), JETTE
+ * l'e-mail + le code et ne persiste QUE le
+ * `autologin_token` (chiffré AES-256-GCM, même master key) : la ligne
+ * converge vers la forme persistée — la session tient du `autologin_token`
+ * (pas de re-login, survit aux redémarrages — le resume est
+ * `twoFactor.loginByAutoLoginToken`). Identique au mode lien temporaire Garmin.
+ *
+ * Forme persistée : `{ autologin_token, base_url }`.
+ */
+export function persistQuickCoachToken(
+  db: Db,
+  masterKey: string,
+  connectionId: string,
+  autologinToken: string,
+  baseUrl: string,
+): void {
+  const creds: Record<string, string> = {
+    autologin_token: autologinToken,
+    base_url: baseUrl,
+  };
+  db.raw
+    .prepare("UPDATE platform_connections SET credentials_ciphertext = ? WHERE id = ?")
+    .run(encryptCredentials(creds, masterKey), connectionId);
+}
+
 export async function resolveLiveCredentials(
   db: Db,
   masterKey: string,

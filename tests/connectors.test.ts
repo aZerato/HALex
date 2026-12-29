@@ -6,9 +6,9 @@ import type { RawWorkout } from "../src/connectors/contract.js";
 const window = { startDate: "2026-11-01", endDate: "2026-12-01" };
 
 describe("registres des connecteurs", () => {
-  it("expose Garmin, Nolio et TrainHeroic", () => {
+  it("expose Garmin, Nolio, TrainHeroic et QuickCoach", () => {
     const ids = registry.list().map((c) => c.id).sort();
-    expect(ids).toEqual(["garmin", "nolio", "trainheroic"]);
+    expect(ids).toEqual(["garmin", "nolio", "quickcoach", "trainheroic"]);
   });
 
   it("chaque manifeste contient au moins un champ sensible masqué par défaut", () => {
