@@ -344,12 +344,12 @@ let qcConnId = "";
   const athQ = (await api.get("/api/v1/athletes", coachACookie)).body as { opaque_code: string; linked: string }[];
   const linkedQ = JSON.parse(athQ.find((a) => a.opaque_code === "ATH-002")!.linked) as { source: string }[];
   ok(linkedQ.some((s) => s.source === "nolio") && linkedQ.some((s) => s.source === "garmin") && linkedQ.some((s) => s.source === "quickcoach"), "fiche ATH-002 liée sur nolio + garmin ET quickcoach (multi-sources)");
-  // Confidentialité par défaut (Loi 25) : rpe exposé, body_weight masqué.
+  // Confidentialité par défaut (Loi 25) : result + weight exposés (standard).
   const privQ = (await api.get(`/api/v1/privacy?scope=athlete&athlete_id=${ath2.id}`, coachACookie)).body as { source: string; fieldKey: string; classification: string; isExposed: 0 | 1 }[];
-  const qRpe = privQ.find((p) => p.source === "quickcoach" && p.fieldKey === "metrics.rpe");
-  const qWeight = privQ.find((p) => p.source === "quickcoach" && p.fieldKey === "metrics.body_weight");
-  ok(qRpe?.classification === "standard" && qRpe?.isExposed === 1, "privacy QuickCoach : `metrics.rpe` standard, exposé par défaut");
-  ok(qWeight?.classification === "sensitive_hidden_by_default" && qWeight?.isExposed === 0, "privacy QuickCoach : `metrics.body_weight` sensible, masqué par défaut");
+  const qResult = privQ.find((p) => p.source === "quickcoach" && p.fieldKey === "metrics.result");
+  const qWeight = privQ.find((p) => p.source === "quickcoach" && p.fieldKey === "metrics.weight");
+  ok(qResult?.classification === "standard" && qResult?.isExposed === 1, "privacy QuickCoach : `metrics.result` standard, exposé par défaut");
+  ok(qWeight?.classification === "standard" && qWeight?.isExposed === 1, "privacy QuickCoach : `metrics.weight` standard, exposé par défaut");
 }
 
 // 3j. NOUVELLE FICHE VIDE : `POST /api/v1/athletes` (pseudo, sans compte lié) —
@@ -1100,7 +1100,7 @@ let qcConnId = "";
   })) as { content: { text: string }[] };
   const qcMJson = JSON.parse(qcM.content[0]!.text) as { metrics: { values: Record<string, unknown> }[] };
   const qcKeys = new Set(qcMJson.metrics.flatMap((m) => Object.keys(m.values)));
-  ok(qcMJson.metrics.length > 0 && qcKeys.has("rpe") && !qcKeys.has("body_weight"), "QuickCoach : métriques — rpe exposé, body_weight masqué par défaut");
+  ok(qcMJson.metrics.length > 0 && qcKeys.has("result") && qcKeys.has("weight"), "QuickCoach : métriques — result + weight exposés (clés du manifeste)");
   const qcPt = (await clientQ.callTool({
     name: "halex_platform_call",
     arguments: { source: "quickcoach", athleteId: "ATH-002", method: "GET", path: "/app/clients" },

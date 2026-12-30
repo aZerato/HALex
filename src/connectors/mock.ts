@@ -276,6 +276,18 @@ export function mockMetrics(opts: MockWindow): RawMetric[] {
             body_weight: Math.round((68 + Math.sin(day / 9) * 1.2 + rand() * 0.3) * 10) / 10,
           },
         });
+      } else if (profile === "strength" && source === "quickcoach") {
+        // QuickCoach (strength) : le **Historique** des performances —
+        // par date, `result` (la chaîne de la dernière réponse — ex.
+        // « 4×5 ») + `weight` (la charge levée ; l'unité = celle du
+        // client, kg/lb). Les clés du manifeste QuickCoach.
+        out.push({
+          date,
+          values: {
+            result: `${3 + Math.floor(rand() * 4)}×${4 + Math.floor(rand() * 5)}`,
+            weight: Math.round(40 + rand() * 60),
+          },
+        });
       } else if (profile === "strength") {
         out.push({
           date,

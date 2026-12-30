@@ -1,4 +1,3 @@
-import { writeFileSync } from "node:fs";
 import { z } from "zod";
 import type {
   ExerciseMatch,
@@ -27,14 +26,18 @@ import {
  *
  * QuickCoach est une SPA Meteor 3.1.2 (React). Il n'existe **pas d'API
  * publique** : le plan de données est un **DDP** sur SockJS
- * (`app.quickcoach.fit/sockjs/…` — transport **WebSocket**, trames **objets**
- * `{msg:…}`), et les écritures passent par un REST interne « ampt »
- * (`api.quickcoach.fit/api/v1/…`). Le connecteur porte ces deux plans :
- *  - **Lecture** (clients, performances, bibliothèque) : DDP — les
+ * (`app.quickcoach.fit/sockjs/…` — transport **WebSocket**, trames **tableaux
+ * de chaînes JSON** (le double-encodage, cf. `ddp.ts`)), et les écritures
+ * passent par un REST interne « ampt » (`api.quickcoach.fit/api/v1/…`). Le
+ * connecteur porte ces deux plans :
+ *  - **Lecture** (clients, séances, métriques, bibliothèque) : DDP — les
  *    **named queries** de l'app, des **méthodes** `named_query_<nom>`
- *    (`named_query_getCoachClients` / `named_query_getCoachClientsWorkouts`
- *    / `named_query_getExercisePerformanceCoach` / `named_query_getExercises`) ;
- *  - **Écriture** (plans) : REST ampt (`planCreate` + `planAssign`).
+ *    (`named_query_getCustomers` / `named_query_getWorkouts`
+ *    / `named_query_getExercisePerformanceCoach` / `named_query_getExercises`
+ *    + la méthode plain `exercises.searchForPlanBuilder`) ;
+ *  - **Écriture** (plans) : REST ampt (`planCreate` + `planAssign` — la forme
+ *    **exacte** du `planAssign` : bundle v705, la commande publish/copy de
+ *    l'app).
  *
  * **Auth = capture unique du `autologin_token` (le « lien temporaire »
  * Garmin).** Le login QuickCoach est un **flux DDP** : `sendLogInCode`
@@ -80,13 +83,17 @@ const quickcoachManifest: FieldManifestEntry[] = [
     classification: "sensitive_hidden_by_default",
     riskNote: "Texte libre pouvant contenir des informations de santé ou d'identité.",
   },
-  { key: "metrics.rpe", label: "RPE (effort perçu)", category: "metrics", classification: "standard" },
   {
-    key: "metrics.body_weight",
-    label: "Poids corporel",
+    key: "metrics.result",
+    label: "Résultat de la dernière réponse (ex. « 4×5 »)",
     category: "metrics",
-    classification: "sensitive_hidden_by_default",
-    riskNote: "Donnée physiologique — donnée de santé.",
+    classification: "standard",
+  },
+  {
+    key: "metrics.weight",
+    label: "Charge levée (l'unité est celle du client — kg/lb)",
+    category: "metrics",
+    classification: "standard",
   },
 ];
 
@@ -172,9 +179,8 @@ async function doCapture(c: QuickCoachAuthCreds): Promise<string> {
  * session a expiré / été révoquée — message lisible, pas de repli
  * (re-capture).
  */
-async function liveClient(c: QuickCoachAuthCreds): Promise<DdpClient> {
-  const { client } = await resumeSessionClient(c.autologin_token!, epFor(c));
-  return client;
+async function liveClient(c: QuickCoachAuthCreds): Promise<{ client: DdpClient; coachId: string }> {
+  return resumeSessionClient(c.autologin_token!, epFor(c));
 }
 
 /**
@@ -185,8 +191,9 @@ async function liveClient(c: QuickCoachAuthCreds): Promise<DdpClient> {
  * confirmé **live** (trames WS de l'app) :
  * `[{ _id, createdAt, profile: { firstName, lastName, active },
  * workoutsPending: […], coachClients: [{ _id, slug }] }]` — l'`_id` est
- * l'`_id` du **user** du client (l'identifiant porté par
- * `getCoachClientsWorkouts` / `planAssign`), le **nom** est dans `profile`
+ * l'`_id` du **user** du client (le `clientId` de la query
+ * `named_query_getWorkouts` / le `clientIds` du `planAssign`), le **nom**
+ * est dans `profile`
  * (le libellé = l'`externalName` — le nom d'affichage du compte, comme
  * Nolio/TrainHeroic, jamais le nom réel de l'athlète de la fiche). La forme
  * **exacte** des `params` de l'app n'est pas lue (seule la trame `result`
@@ -225,7 +232,6 @@ async function fetchClients(client: DdpClient, coachId: string): Promise<Platfor
   // coach (`[{ userIds: […] }]`). Sert à la forme `{ _id: { $in } }` de
   // `getCustomers` ci-dessous (et au repli 2 étapes).
   let userIds: string[] = [];
-  let idsErr: string | null = null;
   if (coachId) {
     try {
       const idsRaw = (await client.call("named_query_getCoachClientsIds", [{ filters: { _id: coachId } }])) as Record<string, unknown> | Record<string, unknown>[];
@@ -236,8 +242,10 @@ async function fetchClients(client: DdpClient, coachId: string): Promise<Platfor
           return arr.map((x) => String(x)).filter((x) => x.length > 0);
         })
         .filter((v, i, a) => a.indexOf(v) === i); // dédoublonnage (ordre stable).
-    } catch (e) {
-      idsErr = (e as Error).message ?? String(e);
+    } catch {
+      /* `getCoachClientsIds` en échec — pas de `userIds` : la forme
+         contraint `_id` de `getCustomers` (ci-dessous) est sautée, le
+         repli 2 étapes reste disponible. */
     }
   }
   // Primaire — `named_query_getCustomers` (**scoped**) : le `result` live
@@ -258,33 +266,18 @@ async function fetchClients(client: DdpClient, coachId: string): Promise<Platfor
       return p != null && (typeof p.firstName === "string" || typeof p.lastName === "string");
     });
   let rows: Record<string, unknown>[] = [];
-  let customersNote: string;
   try {
     rows = await callCustomers({ filters: {} });
-    customersNote = "« { filters: {} } » appelé";
-  } catch (e) {
-    customersNote = "« { filters: {} } » échec — " + ((e as Error).message ?? String(e));
+  } catch {
+    /* `{ filters: {} }` refusé — on tente la forme contraint `_id` ci-dessous. */
   }
   if (!hasNames(rows) && userIds.length > 0) {
     try {
       const r2 = await callCustomers({ filters: { _id: { $in: userIds }, "profile.active": true } });
       if (hasNames(r2) || rows.length === 0) rows = r2;
-      customersNote += " ; « { filters: { _id: { $in }, \"profile.active\" } } » appelé";
-    } catch (e) {
-      if (rows.length === 0) customersNote += " ; « { filters: { _id: { $in }, … } } » échec — " + ((e as Error).message ?? String(e));
+    } catch {
+      /* la forme contraint a aussi échoué — repli 2 étapes. */
     }
-  }
-  // PROBE LIVE TEMPORAIRE (à supprimer après la validation) : les résultats
-  // BRUTS des tentatives `getCustomers` (+ les `userIds` + les messages) —
-  // jamais de secret, écriture locale sans effet sur le flux.
-  try {
-    writeFileSync(
-      "C:/Users/jeanp/AppData/Local/Temp/opencode/qc-live-probe.json",
-      JSON.stringify({ ts: new Date().toISOString(), coachId, userIds, idsErr, customers: rows, note: customersNote }, null, 2),
-      "utf8",
-    );
-  } catch {
-    /* la probe est sans effet sur le flux */
   }
   if (rows.length > 0) {
     const out: PlatformAccountRef[] = [];
@@ -331,67 +324,127 @@ async function fetchClients(client: DdpClient, coachId: string): Promise<Platfor
 // SÉANCES / MÉTRIQUES — performances datées (DDP).
 // ---------------------------------------------------------------------------
 
+/**
+ * Une ligne `named_query_getExercisePerformanceCoach` (le **Historique**
+ * des performances — la query de l'app, bundle v705
+ * `exercisePerformanceLogs_Q.js`) : la performance d'UN **exercice** du
+ * client. `last.createdAt` = la date de la **dernière** réponse ;
+ * `lastResponse` = le log de cette réponse (le schema
+ * `exercisePerformanceLogs` du bundle : `result`, `sets: [{ reps, weight,
+ * unit, note }]`, `isCompleted`, …).
+ */
 interface PerformanceRow {
   _id?: string;
-  movement?: string;
-  sets?: number;
-  reps?: number;
-  weight?: number;
-  rest?: number;
-  rpe?: number;
-  superset?: string;
-  statusCompleteDate?: string;
-  title?: string;
-  notes?: string;
-  durationMin?: number;
+  exerciseId?: string;
+  exercise?: { text?: string };
+  clientId?: string;
+  last?: { exerciseName?: string; createdAt?: string };
+  lastResponse?: {
+    result?: string;
+    isCompleted?: boolean;
+    sets?: { reps?: number; weight?: number; unit?: string; note?: string }[];
+  };
+  trend?: unknown;
 }
 
-function toRawWorkout(p: PerformanceRow): RawWorkout {
-  const date = (p.statusCompleteDate ?? "").slice(0, 10);
+/**
+ * Une ligne `named_query_getWorkouts` (la **liste** des séances du client —
+ * la query de l'app). Le `statusCompleteDate` est porté **seulement** par
+ * les séances **terminées** (le plan assigné réalisé par le client). Le
+ * détail « série par série » est dans `details[]` (les exercices du plan).
+ */
+interface WorkoutRow {
+  _id?: string;
+  title?: string;
+  notes?: string;
+  statusCompleteDate?: string;
+  creationStatus?: string;
+  clientId?: string;
+  details?: {
+    movement?: string;
+    sets?: number | string;
+    reps?: number | string;
+    rest?: number;
+    rpe?: number;
+    superset?: string;
+    part?: number;
+    order?: number;
+    suborder?: number;
+    notes?: string;
+  }[];
+}
+
+function toRawWorkout(r: WorkoutRow): RawWorkout {
+  const date = (r.statusCompleteDate ?? "").slice(0, 10);
+  const details = Array.isArray(r.details) ? r.details : [];
+  const first = details[0] ?? null;
+  const movement = first?.movement ?? r.title ?? "Performance";
+  const sets = first?.sets ?? null;
+  const reps = first?.reps ?? null;
+  const rest = first?.rest ?? null;
+  const rpe = first?.rpe ?? null;
+  const superset = first?.superset ?? null;
   return {
-    externalWorkoutId: p._id ?? `qc-${date}`,
+    externalWorkoutId: r._id ?? `qc-${date}`,
     date,
-    title: p.title ?? p.movement ?? "Performance",
-    summary: {
-      type: "strength",
-      movement: p.movement,
-      sets: p.sets ?? null,
-      reps: p.reps ?? null,
-      rpe: p.rpe ?? null,
+    title: r.title ?? movement,
+    summary: { type: "strength", movement, sets, reps, rpe },
+    detail: {
+      sets,
+      reps,
+      rest,
+      rpe,
+      superset,
+      // « série par série » : les exercices du plan (jamais de nom d'athlète).
+      exercises: details
+        .filter((d) => (d.movement ?? "").length > 0)
+        .map((d) => ({ movement: d.movement, sets: d.sets, reps: d.reps, rest: d.rest, rpe: d.rpe, superset: d.superset })),
     },
-    detail: { sets: p.sets ?? null, reps: p.reps ?? null, rest: p.rest ?? null, rpe: p.rpe ?? null, superset: p.superset ?? null },
-    durationMin: p.durationMin ?? null,
-    ...(p.notes?.trim() ? { comments: p.notes } : {}),
+    durationMin: null,
+    ...(r.notes?.trim() ? { comments: r.notes } : {}),
   };
 }
 
 // ---------------------------------------------------------------------------
-// ÉCRITURE — REST ampt (plans).
+// ÉCRITURE — plans : **création** par REST ampt `planCreate` (route prouvée
+// — `AmptRoutes` du bundle v705 ; corps aligné sur les schemas
+// `workouts`/`workoutDetails` — à valider live) + **publication** par la
+// méthode **live** `workout.publishWorkoutToClient` `{ clientId,
+// workoutId }` (méthode plain DDP — trame devtools ; l'ampt `planAssign`
+// de v705 n'est plus appelé par l'app live).
 // ---------------------------------------------------------------------------
 
 /**
- * `PlanInput` → corps natif QuickCoach (`planCreate`). Le `movement` de chaque
- * exercice est le **libellé libre** du plan (pas une référence bibliothèque)
- * — la validation contre la bibliothèque a lieu AVANT (échec = rien d'écrit).
- * Les `other`/`other1`/`other2` sont les slots libres du plan QuickCoach.
+ * `PlanInput` → corps du `planCreate` — aligné sur les **schemas**
+ * `workouts` / `workoutDetails` (bundle v705) : `title` (pas `name`),
+ * `notes` (pas `description`), `details[]` = des lignes `workoutDetails`
+ * (`text` + `movement` = le **titre** de l'exercice de la bibliothèque —
+ * pas la référence), `sets`/`reps`/`rest`/`rpe`, `superset` (le libellé du
+ * groupement), `order` (l'ordre dans le plan), `notes`. Les slots
+ * `other`/`other1`/`other2` (« Autres×3 » du formulaire) restent vides.
+ * **À valider live** : l'app v705 ne l'appelle PAS (le builder écrit via ses
+ * méthodes DDP live) — cf. §2 du doc.
  */
-function buildPlanBody(plan: PlanInput): Record<string, unknown> {
+function buildPlanBody(plan: PlanInput, lib: Map<string, string>): Record<string, unknown> {
   const details: Record<string, unknown>[] = [];
+  let order = 0;
   for (const e of plan.exercises ?? []) {
-    const title = e.quickcoachExerciseId ? e.quickcoachExerciseId : (e.instruction ?? "Exercice");
+    const title = lib.get(e.quickcoachExerciseId ?? "") ?? e.instruction?.trim() ?? "Exercice";
     details.push({
+      text: title,
       movement: title,
       sets: e.sets ?? 1,
       reps: e.reps != null ? (Array.isArray(e.reps) ? e.reps[e.reps.length - 1] : e.reps) : null,
       rest: e.rest ?? null,
       rpe: e.rpe ?? null,
       superset: e.superset ?? null,
+      order: order++,
       notes: e.instruction?.trim() || null,
     });
   }
   return {
-    name: plan.name,
-    description: plan.description?.trim() || null,
+    title: plan.name,
+    notes: plan.description?.trim() || null,
     details,
   };
 }
@@ -481,15 +534,28 @@ export const quickcoachConnector: PlatformConnector = {
     if (isMockBase()) {
       return readWorkouts("quickcoach", account.externalId, "strength", window);
     }
-    const client = await liveClient(creds);
-    // Les performances datées du client (la named query de l'app) — l'arg est
-    // le **corps params** `{ filters: { clientId } }` (le `this.params` de la
-    // `NamedQuery` — le même mécanisme que `getCoachClients`, cf. §2 du doc).
-    const rows = (await client.call("named_query_getCoachClientsWorkouts", [{ filters: { clientId: account.externalId } }])) as PerformanceRow[];
+    const { client } = await liveClient(creds);
+    // Les séances du client — la named query de **liste** de l'app
+    // `named_query_getWorkouts` `{ filters: { clientId } }` (bundle v705,
+    // `workouts_Q.js` ; le pluriel du `getWorkoutDetails` que l'app appelle
+    // par `workoutId`). Chaque ligne = un **workout** du client : `title`,
+    // `details[]` (les exercices), et **`statusCompleteDate` seulement si le
+    // plan a été RÉALISÉ** par le client (les plans « à venir »/brouillon
+    // n'en portent pas). HALex ne lit que les séances **terminées** (une
+    // séance = une `statusCompleteDate`) — les plans en attente ne sont pas
+    // des « séances » au sens de la fenêtre. `getCoachClientsWorkouts` est
+    // le MAUVAIS nom (l'app ne l'appelle PAS — live : « Method not found »).
+    let rows: WorkoutRow[];
+    try {
+      rows = (await client.call("named_query_getWorkouts", [{ filters: { clientId: account.externalId } }])) as WorkoutRow[];
+    } catch {
+      return [];
+    }
     const list = Array.isArray(rows) ? rows : [];
     return list
-      .filter((p) => {
-        const d = (p.statusCompleteDate ?? "").slice(0, 10);
+      .filter((w) => (w.statusCompleteDate ?? "").length > 0) // séances TERMINÉES seulement
+      .filter((w) => {
+        const d = (w.statusCompleteDate ?? "").slice(0, 10);
         return d >= window.startDate && d <= window.endDate;
       })
       .map(toRawWorkout);
@@ -504,20 +570,40 @@ export const quickcoachConnector: PlatformConnector = {
     if (isMockBase()) {
       return readMetrics("quickcoach", account.externalId, "strength", window);
     }
-    const client = await liveClient(creds);
-    // Les métriques du client (RPE / poids) — la named query de l'app,
-    // l'arg `{ filters: { clientId } }` (cf. `fetchWorkouts`).
-    const rows = (await client.call("named_query_getExercisePerformanceCoach", [{ filters: { clientId: account.externalId } }])) as Record<string, unknown>[];
+    const { client } = await liveClient(creds);
+    // Les performances passées du client — `named_query_getExercisePerformanceCoach`
+    // (la query du **Historique** de l'app — **forme live** : l'app l'appelle
+    // `{ filters: { clientId }, options: { limit, skip } }` ; trames devtools).
+    // Une ligne = la performance d'UN **exercice** du client (bundle v705,
+    // `exercisePerformanceLogs_Q.js`) : `{ _id, exerciseId, exercise: { text },
+    // clientId, last: { exerciseName, createdAt }, lastResponse, trend }` —
+    // `last.createdAt` est la date de la **dernière** réponse (tri live :
+    // `sort: { "last.createdAt": -1 }`), `lastResponse` = le log de la
+    // dernière réponse (`{ result, sets: [{ reps, weight, unit }], … }` —
+    // le schema `exercisePerformanceLogs` du bundle). HALex agrège **par
+    // date** (la 1ʳᵉ valeur non nulle par clé — les lignes sont triées
+    // par `last.createdAt` décroissant). **Dégradation** : un déploiement
+    // peut ne PAS l'exposer (live : « Method not found » — écart de version
+    // SERVEUR) → la lecture est **vide** (PAS d'échec).
+    let rows: PerformanceRow[];
+    try {
+      rows = (await client.call("named_query_getExercisePerformanceCoach", [
+        { filters: { clientId: account.externalId }, options: { limit: 200, skip: 0 } },
+      ])) as PerformanceRow[];
+    } catch {
+      return [];
+    }
     const list = Array.isArray(rows) ? rows : [];
-    const byDate: Record<string, Record<string, number | string | null>> = {};
+    const byDate: Record<string, Record<string, string | number | null>> = {};
     for (const r of list) {
-      const date = ((r.date ?? r.statusCompleteDate ?? "") as string).slice(0, 10);
+      const date = (r.last?.createdAt ?? "").slice(0, 10);
       if (!date) continue;
       const bucket = byDate[date] ?? (byDate[date] = {});
-      const rpe = typeof r.rpe === "number" ? r.rpe : null;
-      if (rpe != null) bucket["rpe"] = rpe;
-      const bw = typeof r.body_weight === "number" ? r.body_weight : null;
-      if (bw != null) bucket["body_weight"] = bw;
+      const result = typeof r.lastResponse?.result === "string" ? r.lastResponse.result.trim() : "";
+      if (result && bucket["result"] == null) bucket["result"] = result;
+      const sets = Array.isArray(r.lastResponse?.sets) ? r.lastResponse!.sets : [];
+      const weight = sets.map((s) => s.weight).find((w): w is number => typeof w === "number");
+      if (weight != null && bucket["weight"] == null) bucket["weight"] = weight;
     }
     return Object.keys(byDate)
       .sort()
@@ -548,14 +634,17 @@ export const quickcoachConnector: PlatformConnector = {
         .slice(0, limit)
         .map((e) => ({ title: e.title, quickcoachExerciseId: e.id }));
     }
-    const client = await liveClient(creds);
-    // La named query de l'app — l'arg `{ filters: { search } }` : le `$filter`
-    // du corps de `getExercises` lit `filters.search` (regex sur le `text`)
-    // et merge le reste des `filters` dans les `$filters` du corps.
-    const rows = (await client.call("named_query_getExercises", [{ filters: { search: query } }])) as Record<string, unknown>[];
+    const { client, coachId } = await liveClient(creds);
+    // La bibliothèque du COACH — la méthode **live** de l'app
+    // `exercises.searchForPlanBuilder` `{ query, coachId }` (les trames
+    // devtools) : la **recherche** d'exercices du builder de plan (le
+    // `quickcoachExerciseId` = le `_id` de l'exercice, cf. `planWorkout`). Le
+    // résultat = les exercices du coach (réf `_id` + `text` — la même forme
+    // que `named_query_getExercises`).
+    const rows = (await client.call("exercises.searchForPlanBuilder", [{ query: query.trim(), coachId }])) as Record<string, unknown>[];
     const list = Array.isArray(rows) ? rows : [];
     return list.slice(0, limit).map((e) => ({
-      title: ((e.name ?? e.movement ?? e.title) as string) || "Exercice",
+      title: ((e.text ?? e.name ?? e.movement) as string) || "Exercice",
       quickcoachExerciseId: ((e._id ?? e.id) as string) || undefined,
     }));
   },
@@ -564,10 +653,16 @@ export const quickcoachConnector: PlatformConnector = {
    * ÉCRITURE — planifier une séance (un PLAN QuickCoach, **pas daté**). Le
    * `date` de `PlanInput` est **ignoré** (un plan QuickCoach n'est pas une
    * entrée d'agenda : il devient daté à la réalisation, `statusCompleteDate`).
-   * Le corps est `planCreate` + `planAssign` (REST ampt, cookie
-   * `autologin_token`). La cible est le **client** rattaché à l'ATH-XXX.
-   * STRUCTURÉE : validation contre la bibliothèque AVANT écriture
-   * (échec = rien d'écrit), y compris en dry-run.
+   * Deux étapes : **création** — REST ampt `planCreate` (cookie
+   * `autologin_token` ; le corps suit les **schemas** `workouts`/
+   * `workoutDetails` du bundle — **à valider live** : l'app v705 **et**
+   * l'app live créent par le builder sur le **DDP**) ; **publication** —
+   * la méthode **live** `workout.publishWorkoutToClient` `{ clientId,
+   * workoutId }` (méthode **plain** DDP, trame devtools — pas l'ampt
+   * `planAssign` de v705, que l'app live n'appelle plus). La cible est le
+   * **client** rattaché à l'ATH-XXX. STRUCTURÉE : validation contre la
+   * bibliothèque AVANT écriture (échec = rien d'écrit), y compris en
+   * dry-run.
    */
   async planWorkout(credsRaw: Record<string, string>, account: PlatformAccountRef, plan: PlanInput): Promise<PlanResult> {
     const creds = credsSchema.parse(credsRaw);
@@ -615,28 +710,41 @@ export const quickcoachConnector: PlatformConnector = {
     }
     // Réel : validation STRUCTURÉE contre la bibliothèque AVANT tout (y
     // compris en dry-run — le dryRun valide SANS écrire).
-    {
-      const client = await liveClient(creds);
-      // Toute la bibliothèque (pas de filtre) : l'arg `{ filters: {} }`.
-      const rows = (await client.call("named_query_getExercises", [{ filters: {} }])) as Record<string, unknown>[];
-      const lib = new Map<string, string>(Array.isArray(rows) ? rows.map((e) => [((e._id ?? e.id) as string), ((e.name ?? e.title) as string) ?? ""]) : []);
-      const err = validateQuickcoachPlan(plan, lib);
-      if (err) return { ok: false, date: plan.date, name: plan.name, message: err };
-      if (plan.dryRun) {
-        return {
-          ok: true,
-          dryRun: true,
-          date: plan.date,
-          name: plan.name,
-          message: "Dry-run QuickCoach : validation OK (références vérifiées dans la bibliothèque du coach), rien d'écrit.",
-          preview: quickcoachPlanPreview(plan),
-        };
-      }
+    const { client, coachId } = await liveClient(creds);
+    // Toute la bibliothèque du COACH : `named_query_getExercises`
+    // `params: [{ filters: { userId: <coach>, active: true } }]` (la forme
+    // **live** de l'app — PAS de filtre nu, la query n'est PAS auto-scopée).
+    // Le **titre** est dans `text` (PAS `name`).
+    const rows = (await client.call("named_query_getExercises", [{ filters: { userId: coachId, active: true } }])) as Record<string, unknown>[];
+    const lib = new Map<string, string>(Array.isArray(rows) ? rows.map((e) => [((e._id ?? e.id) as string), ((e.text ?? e.name) as string) ?? ""]) : []);
+    const err = validateQuickcoachPlan(plan, lib);
+    if (err) return { ok: false, date: plan.date, name: plan.name, message: err };
+    if (plan.dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        date: plan.date,
+        name: plan.name,
+        message: "Dry-run QuickCoach : validation OK (références vérifiées dans la bibliothèque du coach), rien d'écrit.",
+        preview: quickcoachPlanPreview(plan),
+      };
     }
-    // REST ampt : `planCreate` puis `planAssign` (cookie `autologin_token`).
+    // ÉCRITURE — 2 étapes :
+    //  1. **création** du plan (= un workout pour le client) : REST ampt
+    //     `planCreate` (route prouvée — le tableau `AmptRoutes` du bundle
+    //     v705) — le corps suit les **schemas** `workouts`/`workoutDetails`
+    //     (bundle v705). **À valider live** : l'app v705 (ET l'app live,
+    //     plus récente) ne l'appelle PAS — la création passe par le
+    //     builder sur le **DDP** (les trames `method` de la séquence
+    //     create→publier sont à valider ; cf. §2 du doc).
+    //  2. **publication** : la méthode **live** de l'app
+    //     `workout.publishWorkoutToClient` `{ clientId, workoutId }`
+    //     (méthode **plain** DDP — trame devtools) — sur la session DDP
+    //     authentifiée (le **cookie `autologin_token` n'authentifie PAS**
+    //     la session DDP).
     const ep = epFor(creds);
     const headers = browserHeaders(creds.autologin_token!, ep.origin);
-    const body = buildPlanBody(plan);
+    const body = buildPlanBody(plan, lib);
     const createRes = await fetch(`${ep.amptBase}/api/v1/plans/create`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
@@ -652,24 +760,20 @@ export const quickcoachConnector: PlatformConnector = {
       }
       throw new Error(`QuickCoach : création du plan refusée (HTTP ${createRes.status})${detail}.`);
     }
-    const created = (await createRes.json()) as { _id?: string; planId?: string };
-    const planId = created._id ?? created.planId;
-    if (planId) {
-      const assignRes = await fetch(`${ep.amptBase}/api/v1/plans/assign`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ planId, clientId: account.externalId }),
-      });
-      if (!assignRes.ok) {
-        throw new Error(`QuickCoach : le plan a été créé mais l'ASSIGN a échoué (HTTP ${assignRes.status}).`);
-      }
+    const created = (await createRes.json()) as { _id?: string; planId?: string; workoutId?: string };
+    const workoutId = created._id ?? created.planId ?? created.workoutId;
+    if (workoutId) {
+      // La **publication** live : DDP `workout.publishWorkoutToClient`.
+      await client.call("workout.publishWorkoutToClient", [
+        { clientId: account.externalId, workoutId },
+      ]);
     }
     return {
       ok: true,
-      externalEventId: planId,
+      externalEventId: workoutId,
       date: plan.date,
       name: plan.name,
-      message: `Séance « ${plan.name} » planifiée sur QuickCoach (plan créé et assigné au client — pas daté).`,
+      message: `Séance « ${plan.name} » planifiée sur QuickCoach (plan créé et publié au client — pas daté).`,
     };
   },
 };

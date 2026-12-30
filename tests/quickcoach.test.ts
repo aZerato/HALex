@@ -35,7 +35,8 @@
  * — live : `[{ _id, createdAt, profile: { firstName, lastName, active } }]`
  * avec les **noms** ; repli : le flux 2 étapes `getCoachClients`
  * `{ filters: { _id: { $in: userIds }, "profile.active": true } }` (sans nom)) →
- * performances datées → bibliothèque → planCreate + planAssign (cookie).
+ * performances datées → bibliothèque → planCreate (ampt, cookie) +
+ * `workout.publishWorkoutToClient` (DDP live).
  * Les échecs remontent en message lisible (jamais de secret, jamais de
  * PII).
  */
@@ -65,53 +66,83 @@ const CLIENTS = [
   { _id: "c-1", profile: { firstName: "Émilie", lastName: "Marcil" } },
   { _id: "c-2", profile: { firstName: "Yan", lastName: "Bélanger" } },
 ];
+// La bibliothèque d'exercices du COACH — la forme **live** de l'app :
+// `[{ _id, text, userId, active, createdAt }]` — le **titre** est dans
+// `text` (PAS `name`), scoping sur l'`userId` du coach.
 const EXERCISES = [
-  { _id: "ex-bench", name: "Développé couché" },
-  { _id: "ex-dips", name: "Dips" },
-  { _id: "ex-squat", name: "Squat" },
+  { _id: "ex-bench", text: "Développé couché", userId: COACH_ID, active: true },
+  { _id: "ex-dips", text: "Dips", userId: COACH_ID, active: true },
+  { _id: "ex-squat", text: "Squat", userId: COACH_ID, active: true },
 ];
-// Les performances RÉALISÉES (datées) du client c-1.
-const PERFORMANCES = [
+// Les séances du client c-1 — la forme **live** de `named_query_getWorkouts` :
+// une ligne = un **workout** du client, `title` + `details[]` (les
+// exercices) + `statusCompleteDate` **seulement si le plan a été RÉALISÉ**
+// (les plans « à venir »/brouillon n'en portent pas). HALex ne lit que les
+// séances **terminées** (une `statusCompleteDate`).
+const WORKOUTS = [
   {
     _id: "w-1",
     title: "Pectoraux",
-    movement: "Développé couché",
-    sets: 4,
-    reps: 5,
-    rest: 90,
-    rpe: 7,
+    clientId: "c-1",
     statusCompleteDate: "2026-11-20T18:00:00Z",
+    details: [{ movement: "Développé couché", sets: 4, reps: 5, rest: 90, rpe: 7, order: 0, suborder: 0 }],
   },
   {
     _id: "w-2",
     title: "Jambes",
-    movement: "Squat",
-    sets: 5,
-    reps: 5,
-    rest: 120,
-    rpe: 8,
+    clientId: "c-1",
     statusCompleteDate: "2026-12-02T17:30:00Z",
+    details: [{ movement: "Squat", sets: 5, reps: 5, rest: 120, rpe: 8, order: 0, suborder: 0 }],
   },
   {
     _id: "w-3",
     title: "Hors fenêtre",
-    movement: "Tractions",
-    sets: 3,
-    reps: 8,
-    rest: 60,
-    rpe: 6,
+    clientId: "c-1",
     statusCompleteDate: "2020-01-15T15:00:00Z",
+    details: [{ movement: "Tractions", sets: 3, reps: 8, rest: 60, rpe: 6, order: 0, suborder: 0 }],
   },
+  // Un plan **en attente** (pas de `statusCompleteDate`) — DOIT être écarté
+  // de la lecture (ce n'est pas une « séance » réalisée).
+  { _id: "w-4", title: "Plan à venir", clientId: "c-1", creationStatus: "DRAFT", details: [{ movement: "Plank", sets: 5, reps: 0, rest: 90 }] },
 ];
-const PERF_METRICS = [
-  { date: "2026-11-20", rpe: 7, body_weight: 82 },
-  { date: "2026-12-02", rpe: 8, body_weight: 81.5 },
+// Les performances du client c-1 — la forme **live** de
+// `named_query_getExercisePerformanceCoach` (le **Historique** de l'app) :
+// une ligne = la performance d'UN **exercice**, `{ _id, exerciseId,
+// exercise: { text }, clientId, last: { exerciseName, createdAt },
+// lastResponse: { result, sets: [{ reps, weight, unit }] } }` — le tri
+// live est `last.createdAt` décroissant.
+const PERF_ROWS = [
+  {
+    _id: "perf-1",
+    exerciseId: "ex-bench",
+    exercise: { text: "Développé couché" },
+    clientId: "c-1",
+    last: { exerciseName: "Développé couché", createdAt: "2026-11-20T18:00:00Z" },
+    lastResponse: { result: "4×5", isCompleted: true, sets: [{ reps: 5, weight: 82.5, unit: "kg" }, { reps: 5, weight: 82.5, unit: "kg" }] },
+  },
+  {
+    _id: "perf-2",
+    exerciseId: "ex-squat",
+    exercise: { text: "Squat" },
+    clientId: "c-1",
+    last: { exerciseName: "Squat", createdAt: "2026-12-02T17:30:00Z" },
+    lastResponse: { result: "5×5", isCompleted: true, sets: [{ reps: 5, weight: 81.5, unit: "kg" }] },
+  },
+  {
+    // Hors fenêtre — DOIT être écarté par `fetchMetrics`.
+    _id: "perf-3",
+    exerciseId: "ex-dips",
+    exercise: { text: "Dips" },
+    clientId: "c-1",
+    last: { exerciseName: "Dips", createdAt: "2020-01-15T15:00:00Z" },
+    lastResponse: { result: "3×8", sets: [{ reps: 8, weight: 60, unit: "kg" }] },
+  },
 ];
 
 // --- Journal des requêtes (assertions de contrat) --------------------------
 const ddpLog: string[] = []; // noms des méthodes DDP servies.
 const createdPlans: { planId: string; body: Record<string, unknown> }[] = [];
-const assigned: Record<string, unknown>[] = [];
+const published: Record<string, unknown>[] = []; // les `workout.publishWorkoutToClient`.
 let planCounter = 0;
 
 // --- Load-balancer émulé (la session SockJS est par **instance**) -----------
@@ -181,27 +212,10 @@ beforeAll(async () => {
       });
       return;
     }
-    if (req.method === "POST" && p === "/api/v1/plans/assign") {
-      if (!hasToken) {
-        res.writeHead(401, { "content-type": "application/json" });
-        res.end(JSON.stringify({ message: "Coach not found" }));
-        return;
-      }
-      let body = "";
-      req.on("data", (c) => (body += c));
-      req.on("end", () => {
-        const b = JSON.parse(body) as Record<string, unknown>;
-        if (!createdPlans.some((x) => x.planId === b.planId)) {
-          res.writeHead(404, { "content-type": "application/json" });
-          res.end(JSON.stringify({ message: "plan inconnu" }));
-          return;
-        }
-        assigned.push(b);
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true }));
-      });
-      return;
-    }
+    // **PAS** de route `/api/v1/plans/assign` : la **publication** passe par
+    // la méthode **live** DDP `workout.publishWorkoutToClient` (le `result`
+    // DDP, pas le REST ampt — l'app live n'appelle plus l'ampt `planAssign`
+    // de v705).
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ message: "not found" }));
   });
@@ -367,13 +381,51 @@ beforeAll(async () => {
             const ids = f?._id?.$in ?? [];
             if (ids.length === 0) err("This request isn't allowed.");
             else result(CLIENTS.filter((c) => ids.includes(c._id)));
-          } else if (name === "named_query_getCoachClientsWorkouts") {
-            result(PERFORMANCES);
+          } else if (name === "named_query_getWorkouts") {
+            // La **liste** des séances du client — `{ filters: { clientId } }`
+            // (scoped). Le `result` = les workout docs (`title`, `details[]`,
+            // `statusCompleteDate` seulement si RÉALISÉ). L'émulé scope sur
+            // le `clientId` et renvoie `WORKOUTS`.
+            const cid = (params[0] as { filters?: { clientId?: string } } | undefined)?.filters?.clientId;
+            result(WORKOUTS.filter((w) => w.clientId === cid));
+          } else if (name === "exercises.searchForPlanBuilder") {
+            // La **recherche** d'exercices du builder de plan — la méthode
+            // **live** de l'app `{ query, coachId }` (méthode plain, pas une
+            // named query). L'émulé scope sur `coachId` et filtre `EXERCISES`
+            // sur `query` (le `text`).
+            const p = params[0] as { query?: string; coachId?: string };
+            if (p?.coachId !== COACH_ID) err("This request isn't allowed.");
+            const q = String(p?.query ?? "").toLowerCase();
+            result(EXERCISES.filter((e) => q === "" || e.text.toLowerCase().includes(q)));
           } else if (name === "named_query_getExercisePerformanceCoach") {
-            result(PERF_METRICS);
+            // Le **Historique** des performances — la forme **live** de
+            // l'app : `{ filters: { clientId }, options: { limit, skip } }`
+            // (scoped sur le `clientId`).
+            const f = (params[0] as { filters?: { clientId?: string } } | undefined)?.filters;
+            result(PERF_ROWS.filter((r) => r.clientId === f?.clientId));
+          } else if (name === "workout.publishWorkoutToClient") {
+            // La **publication** live (méthode plain DDP) — `{ clientId,
+            // workoutId }`. L'émulé scope : le `workoutId` doit être un plan
+            // créé (via l'ampt `planCreate`).
+            const p = params[0] as { clientId?: string; workoutId?: string };
+            if (!createdPlans.some((x) => x.planId === p?.workoutId)) err("workout inconnu");
+            published.push({ clientId: p?.clientId, workoutId: p?.workoutId });
+            result(null);
           } else if (name === "named_query_getExercises") {
-            const q = String((params[0] as { filters?: { search?: string } } | undefined)?.filters?.search ?? "").toLowerCase();
-            result(EXERCISES.filter((e) => q === "" || e.name.toLowerCase().includes(q)));
+            // La bibliothèque du coach — la forme **live** de l'app :
+            // `params: [{ filters: { userId: <coach>, active: true },
+            // options: { skip, limit, sort } }]`. Le `result` live :
+            // `[{ _id, text, userId, active, createdAt }]` — le **titre**
+            // est dans `text`. L'émulé applique le scope : `userId` doit être
+            // le coach ; `active` filtre ; `search` → regex sur `text`.
+            const f = (params[0] as { filters?: { userId?: string; active?: boolean; search?: string } } | undefined)?.filters;
+            if (f?.userId !== COACH_ID) err("This request isn't allowed.");
+            const q = String(f?.search ?? "").toLowerCase();
+            result(
+              EXERCISES.filter(
+                (e) => (f?.active === undefined || (f.active ? e.active : !e.active)) && (q === "" || e.text.toLowerCase().includes(q)),
+              ),
+            );
           } else {
             err("méthode DDP inconnue");
           }
@@ -439,14 +491,21 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     await expect(connector.listAccounts(TOKEN_CREDS("dead-beef"))).rejects.toThrow(/Session inconnue/);
   });
 
-  it("fetchWorkouts : les performances datées de la fenêtre", async () => {
+  it("fetchWorkouts : les séances TERMINÉES du client (named_query_getWorkouts)", async () => {
     const rows = await connector.fetchWorkouts(TOKEN_CREDS(TOKEN), C1, WINDOW);
     expect(rows.length).toBe(2);
     const first = rows[0]!;
     expect(first.date).toBe("2026-11-20");
     expect(first.title).toBe("Pectoraux");
     expect(first.summary).toMatchObject({ movement: "Développé couché", sets: 4, reps: 5, rpe: 7 });
+    // Le détail « série par série » est dans `details[]` (les exercices du plan).
     expect(first.detail).toMatchObject({ sets: 4, reps: 5, rest: 90, rpe: 7 });
+    expect((first.detail as { exercises?: unknown[] }).exercises).toHaveLength(1);
+  });
+
+  it("fetchWorkouts : un plan EN ATTENTE (sans statusCompleteDate) est écarté", async () => {
+    const rows = await connector.fetchWorkouts(TOKEN_CREDS(TOKEN), C1, WINDOW);
+    expect(rows.some((w) => w.title === "Plan à venir")).toBe(false);
   });
 
   it("fetchWorkouts : la fenêtre est stricte (2020 hors plage)", async () => {
@@ -458,12 +517,15 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(rows[0]!.title).toBe("Hors fenêtre");
   });
 
-  it("fetchMetrics : RPE + poids par date (clés manifeste)", async () => {
+  it("fetchMetrics : les performances par date (result + weight — clés manifeste)", async () => {
     const rows = await connector.fetchMetrics(TOKEN_CREDS(TOKEN), C1, WINDOW);
+    // 2 exercices dans la fenêtre (le 3ᵉ, 2020, est écarté).
+    expect(rows.length).toBe(2);
     const d1 = rows.find((m) => m.date === "2026-11-20")?.values ?? {};
     const d2 = rows.find((m) => m.date === "2026-12-02")?.values ?? {};
-    expect(d1).toMatchObject({ rpe: 7, body_weight: 82 });
-    expect(d2).toMatchObject({ rpe: 8, body_weight: 81.5 });
+    // `lastResponse.result` (la chaîne « 4×5 ») + la `weight` du 1ᵉʳ set.
+    expect(d1).toMatchObject({ result: "4×5", weight: 82.5 });
+    expect(d2).toMatchObject({ result: "5×5", weight: 81.5 });
   });
 
   it("searchLibrary : la bibliothèque du coach (réf quickcoachExerciseId)", async () => {
@@ -473,7 +535,7 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(matches[0]!.quickcoachExerciseId).toBe("ex-dips");
   });
 
-  it("planWorkout : STRUCTURÉE → planCreate + planAssign (cookie, PAS de date)", async () => {
+  it("planWorkout : STRUCTURÉE → planCreate (ampt) + workout.publishWorkoutToClient (DDP live, PAS de date)", async () => {
     const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
       name: "Force Pecs",
       date: "2026-12-26",
@@ -484,12 +546,21 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     });
     expect(res.ok).toBe(true);
     expect(res.externalEventId).toBe("plan-1");
-    // Le corps écrit côté ampt : le client ciblé + les 2 exercices (superset).
+    // Le corps `planCreate` — le **titre** du plan (le `workouts.title`), le
+    // client ciblé + les 2 exercices (le `text` = le **titre** de la
+    // bibliothèque, PAS la référence).
     const created = createdPlans[0]!;
     expect(created.body.clientId).toBe("c-1");
-    expect((created.body.details as { movement: string }[]).length).toBe(2);
-    expect(assigned[0]!.planId).toBe("plan-1");
-    expect(assigned[0]!.clientId).toBe("c-1");
+    expect(created.body.title).toBe("Force Pecs");
+    const details = created.body.details as { text: string; movement: string }[];
+    expect(details).toHaveLength(2);
+    expect(details[0]!.text).toBe("Développé couché");
+    expect(details[0]!.movement).toBe("Développé couché");
+    // La **publication** — la méthode **live** `workout.publishWorkoutToClient`
+    // `{ clientId, workoutId }` (méthode plain DDP — trame devtools).
+    expect(ddpLog).toContain("workout.publishWorkoutToClient");
+    expect(published[0]!.clientId).toBe("c-1");
+    expect(published[0]!.workoutId).toBe("plan-1");
   });
 
   it("planWorkout : exercice inconnu de la bibliothèque → rien d'écrit", async () => {

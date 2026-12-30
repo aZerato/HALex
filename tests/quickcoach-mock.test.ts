@@ -54,12 +54,12 @@ describe("connecteur QuickCoach — brouillon (fausse API en mémoire)", () => {
     }
   });
 
-  it("fetchMetrics : rpe + poids corporel (clés manifeste)", async () => {
+  it("fetchMetrics : result + weight (clés manifeste)", async () => {
     const rows = await connector.fetchMetrics(CREDS(), C1, window());
     expect(rows.length).toBeGreaterThan(0);
     for (const m of rows) {
-      expect("body_weight" in m.values).toBe(true);
-      expect("rpe" in m.values).toBe(true);
+      expect("result" in m.values).toBe(true);
+      expect("weight" in m.values).toBe(true);
     }
   });
 
