@@ -20,7 +20,8 @@ import { PolicyService } from "./policy-service.js";
  * le pare-feu les lit EN DIRECT sur la plateforme (Zone 1 : résolution du
  * compte lié → credentials déchiffrés → `fetchWorkouts`/`fetchMetrics` du
  * connecteur), puis façonne (politique par champ, `planned` dérivée de la
- * date) AVANT Zone 2. La plateforme est en panne ⇒ la lecture échoue
+ * date — jamais `true` pour une séance `completed`) AVANT Zone 2. La
+ * plateforme est en panne ⇒ la lecture échoue
  * (jamais de repli sur une copie locale — il n'y en a plus).
  *
  * MULTI-COACH : un `PrivacyFilter` est CONSTRUIT pour UN `coachId`. Il ne
@@ -43,7 +44,10 @@ export interface SafeWorkout {
   /**
    * Séance PLANIFIÉE (le « futur ») : dérivée de la date (`date >= aujourd'hui`),
    * AUCUNE colonne BDD (HALex n'a pas de moteur de migrations). `true` =
-   * à venir (prescrite, pas encore faite), `false` = déjà faite.
+   * à venir (prescrite, pas encore faite), `false` = déjà faite. Une
+   * séance **réalisée** (le `completed` du connecteur — ex. QuickCoach
+   * `statusCompleteDate`) est **jamais** `planned`, même si sa date est
+   * aujourd'hui.
    */
   planned?: boolean;
   detail?: Record<string, unknown>;
@@ -160,7 +164,9 @@ export class PrivacyFilter {
    *  - `source` : "all" ou un source lié ;
    *  - `summaryOnly` : omet `detail` (économie de contexte LLM) ;
    *  - `workouts.detail` / `workouts.comments` : inclus uniquement si exposés ;
-   *  - `planned` : dérivée de la date (`date >= aujourd'hui`) — AUCUNE
+   *  - `planned` : dérivée de la date (`date >= aujourd'hui`) —
+   *    **contrecarrée** par le `completed` de la séance (jamais `planned`
+   *    si réalisée — ex. QuickCoach, complétion d'aujourd'hui) — AUCUNE
    *    colonne BDD (HALex n'a pas de moteur de migrations).
    * Jamais renvoyé : `externalWorkoutId`, `rawAthleteLabel`, PII.
    */
@@ -210,7 +216,7 @@ export class PrivacyFilter {
             source: src,
             summary: r.summary,
             durationMin: r.durationMin,
-            planned: r.date >= todayIso,
+            planned: r.completed === true ? false : r.date >= todayIso,
             ...(exposedDetail && !input.summaryOnly && r.detail ? { detail: r.detail } : {}),
             ...(exposedComments && r.comments ? { comments: r.comments } : {}),
           });

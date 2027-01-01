@@ -32,12 +32,14 @@ import {
  * connecteur porte ces deux plans :
  *  - **Lecture** (clients, séances, métriques, bibliothèque) : DDP — les
  *    **named queries** de l'app, des **méthodes** `named_query_<nom>`
- *    (`named_query_getCustomers` / `named_query_getWorkouts`
+ *    (`named_query_getCustomers` / `named_query_getPlanOverview`
+ *    (+ `named_query_getWorkoutDetails` par plan — les lignes)
  *    / `named_query_getExercisePerformanceCoach` / `named_query_getExercises`
  *    + la méthode plain `exercises.searchForPlanBuilder`) ;
- *  - **Écriture** (plans) : REST ampt (`planCreate` + `planAssign` — la forme
- *    **exacte** du `planAssign` : bundle v705, la commande publish/copy de
- *    l'app).
+ *  - **Écriture** (plans) : REST ampt `planCreate` (le plan créé **vide**)
+ *    + les **mutations** DDP `workoutDetails.update*` + DDP
+ *    `workout.publishWorkoutToClient` (la **publication** live — l'ampt
+ *    `planAssign` de v705 n'est plus appelé par l'app).
  *
  * **Auth = capture unique du `autologin_token` (le « lien temporaire »
  * Garmin).** Le login QuickCoach est un **flux DDP** : `sendLogInCode`
@@ -75,7 +77,7 @@ import {
 
 const quickcoachManifest: FieldManifestEntry[] = [
   { key: "workouts.summary", label: "Résumé de séance (exercices / séries / répétitions)", category: "workouts", classification: "standard" },
-  { key: "workouts.detail", label: "Détail de séance (séries / tempo / repos / RPE)", category: "workouts", classification: "standard" },
+  { key: "workouts.detail", label: "Détail de séance (séries / répétitions / repos)", category: "workouts", classification: "standard" },
   {
     key: "workouts.comments",
     label: "Commentaires libres de l'athlète",
@@ -192,7 +194,8 @@ async function liveClient(c: QuickCoachAuthCreds): Promise<{ client: DdpClient; 
  * `[{ _id, createdAt, profile: { firstName, lastName, active },
  * workoutsPending: […], coachClients: [{ _id, slug }] }]` — l'`_id` est
  * l'`_id` du **user** du client (le `clientId` de la query
- * `named_query_getWorkouts` / le `clientIds` du `planAssign`), le **nom**
+ * `named_query_getPlanOverview` / du `planCreate` / de la
+ * `publishWorkoutToClient`), le **nom**
  * est dans `profile`
  * (le libellé = l'`externalName` — le nom d'affichage du compte, comme
  * Nolio/TrainHeroic, jamais le nom réel de l'athlète de la fiche). La forme
@@ -348,119 +351,188 @@ interface PerformanceRow {
 }
 
 /**
- * Une ligne `named_query_getWorkouts` (la **liste** des séances du client —
- * la query de l'app). Le `statusCompleteDate` est porté **seulement** par
- * les séances **terminées** (le plan assigné réalisé par le client). Le
- * détail « série par série » est dans `details[]` (les exercices du plan).
+ * Une ligne `named_query_getPlanOverview` — la **liste live** des plans du
+ * client (la query de liste de l'app — `named_query_getWorkouts` et
+ * `previewGetWorkouts` n'existent **pas** en production : sonde live
+ * « Method not found »). Clés live :
+ * `{ _id, userId, createdAt, title, clientId, orderWorkout,
+ * statusCompleteDate? }` — `statusCompleteDate` = **epoch ms (nombre)**,
+ * porté **seulement** si le client a **TERMINÉ** le plan (le compteur
+ * « Terminés » de l'app est dérivé côté client de ce champ).
  */
-interface WorkoutRow {
+interface PlanOverviewRow {
   _id?: string;
   title?: string;
-  notes?: string;
-  statusCompleteDate?: string;
-  creationStatus?: string;
   clientId?: string;
-  details?: {
-    movement?: string;
-    sets?: number | string;
-    reps?: number | string;
-    rest?: number;
-    rpe?: number;
-    superset?: string;
-    part?: number;
-    order?: number;
-    suborder?: number;
-    notes?: string;
-  }[];
+  /** Epoch ms (nombre) — seulement si le plan a été réalisé. */
+  statusCompleteDate?: number;
 }
 
-function toRawWorkout(r: WorkoutRow): RawWorkout {
-  const date = (r.statusCompleteDate ?? "").slice(0, 10);
-  const details = Array.isArray(r.details) ? r.details : [];
-  const first = details[0] ?? null;
-  const movement = first?.movement ?? r.title ?? "Performance";
+/**
+ * Une ligne `named_query_getWorkoutDetails` — les **lignes** du plan
+ * (`{ filters: { workoutId }, options: { sort: { order: 1, suborder: 1 } } }`).
+ * Forme live : `sets`/`reps`/`rest` sont des **chaînes** (`"3"`, `"15"`,
+ * `"90sec"`), le superset est une **ligne d'en-tête** (`superset: "true"`,
+ * sans `movement`), pas de `rpe`.
+ */
+interface WorkoutDetailRow {
+  _id?: string;
+  workoutId?: string;
+  movement?: string;
+  sets?: string;
+  reps?: string;
+  rest?: string;
+  superset?: string;
+  order?: number;
+  suborder?: number;
+  exerciseId?: string;
+}
+
+function toRawWorkout(o: PlanOverviewRow, details: WorkoutDetailRow[]): RawWorkout {
+  const date = new Date(o.statusCompleteDate ?? 0).toISOString().slice(0, 10);
+  // Seules les lignes « exercice » — la ligne d'en-tête de superset
+  // n'a pas de `movement`.
+  const rows = details.filter((d) => (d.movement ?? "").length > 0);
+  const first = rows[0] ?? null;
+  const movement = first?.movement ?? o.title ?? "Performance";
   const sets = first?.sets ?? null;
   const reps = first?.reps ?? null;
   const rest = first?.rest ?? null;
-  const rpe = first?.rpe ?? null;
-  const superset = first?.superset ?? null;
   return {
-    externalWorkoutId: r._id ?? `qc-${date}`,
+    externalWorkoutId: o._id ?? `qc-${date}`,
     date,
-    title: r.title ?? movement,
-    summary: { type: "strength", movement, sets, reps, rpe },
+    title: o.title ?? movement,
+    summary: { type: "strength", movement, sets, reps },
     detail: {
       sets,
       reps,
       rest,
-      rpe,
-      superset,
       // « série par série » : les exercices du plan (jamais de nom d'athlète).
-      exercises: details
-        .filter((d) => (d.movement ?? "").length > 0)
-        .map((d) => ({ movement: d.movement, sets: d.sets, reps: d.reps, rest: d.rest, rpe: d.rpe, superset: d.superset })),
+      exercises: rows.map((d) => ({ movement: d.movement, sets: d.sets, reps: d.reps, rest: d.rest })),
     },
     durationMin: null,
-    ...(r.notes?.trim() ? { comments: r.notes } : {}),
+    // Seules les séances **terminées** rentrent ici → jamais `planned`.
+    completed: true,
   };
 }
 
 // ---------------------------------------------------------------------------
-// ÉCRITURE — plans : **création** par REST ampt `planCreate` (route prouvée
-// — `AmptRoutes` du bundle v705 ; corps aligné sur les schemas
-// `workouts`/`workoutDetails` — à valider live) + **publication** par la
-// méthode **live** `workout.publishWorkoutToClient` `{ clientId,
-// workoutId }` (méthode plain DDP — trame devtools ; l'ampt `planAssign`
-// de v705 n'est plus appelé par l'app live).
+// ÉCRITURE — plans : le flux **live** (trames devtools de l'app) :
+//  1. **création** : REST ampt `planCreate` (`POST /api/v1/plans/create`)
+//     → `{ clientId, coachId, title, workoutConfig }` → `{ res: "Success",
+//     _id }` (l'`_id` = le `workoutId`). Le corps **n'apporte PAS** les
+//     exercices : le plan est créé **vide** (`workoutConfig` = les colonnes
+//     activées — `sets`/`reps`/`rest`/`other`/`other1`/`other2`).
+//  2. **lecture** des lignes : `named_query_getWorkoutDetails`
+//     `{ filters: { workoutId }, options: { sort: { order: 1, suborder: 1 } } }`
+//     → les lignes `workoutDetails` (vides à la création — leur `_id` est
+//     la cible des mutations ci-dessous).
+//  3. **mutations** (DDP, par exercice) :
+//     `workoutDetails.updateMovementWithExercise { _id, movement,
+//     exerciseId }` (le **titre** de la bibliothèque + l'`_id` de
+//     l'exercice) + `workoutDetails.updateField { _id, field, value }` pour
+//     `reps`/`sets`/`rest` (les `value` sont des **chaînes** : `"10"`,
+//     `"3"`, `"90sec"`).
+//  4. **publication** : `workout.publishWorkoutToClient { clientId,
+//     workoutId }` (méthode plain DDP — trame devtools).
 // ---------------------------------------------------------------------------
 
 /**
- * `PlanInput` → corps du `planCreate` — aligné sur les **schemas**
- * `workouts` / `workoutDetails` (bundle v705) : `title` (pas `name`),
- * `notes` (pas `description`), `details[]` = des lignes `workoutDetails`
- * (`text` + `movement` = le **titre** de l'exercice de la bibliothèque —
- * pas la référence), `sets`/`reps`/`rest`/`rpe`, `superset` (le libellé du
- * groupement), `order` (l'ordre dans le plan), `notes`. Les slots
- * `other`/`other1`/`other2` (« Autres×3 » du formulaire) restent vides.
- * **À valider live** : l'app v705 ne l'appelle PAS (le builder écrit via ses
- * méthodes DDP live) — cf. §2 du doc.
+ * **IMPORT SILENCIEUX** — un template du **catalogue intégré** → la
+ * bibliothèque du coach. Le flux **natif de l'app** (source décodée :
+ * `TemplateLibrary` + les modales `checkForConflicts`/`applyResolutions`,
+ * prouvé **live**) : le builder de l'app, quand le coach sélectionne une
+ * variante du catalogue, *importe* exactement cela — HALex le reproduit pour
+ * qu'un `quickcoachExerciseId` de **catalogue** (le `halex_search_exercises`
+ * en renvoie aussi : ce sont les « templates ») soit planifiable directement.
+ *
+ *  - `exerciseTemplates.checkForConflicts { exercises: [templateId] }` —
+ *    **importe** le template (une **nouvelle** ligne bibliothèque) et renvoie
+ *    les **conflits** : les templates dont le coach a déjà une copie
+ *    (`[null, [{ template: { _id, … }, _id, text, … }]]` — le `result` DDP
+ *    est un **tableau** `[erreur, données]`, `[]` = pas de conflit) ;
+ *  - **conflit** → la **copie existante** est utilisée directement (pas de
+ *    nouvelle ligne — pas de `applyResolutions` nécessaire : la copie du
+ *    coach suffit à planifier) ;
+ *  - **pas de conflit** → la **nouvelle** ligne est la ligne de la
+ *    bibliothèque qui n'existait pas avant (le **diff** — le champ
+ *    `templateId` n'est PAS exposé par la projection de
+ *    `named_query_getExercises`, seul le diff par `_id` est fiable).
+ *
+ * Le résultat entre dans `lib` (`_id` → `{ text, urlVideo, notes }`) et dans
+ * `resolved` (l'id du **template** → l'`_id` de la **bibliothèque**) : la
+ * planification continue comme pour une ligne bibliothèque ordinaire
+ * (la `movement` = la `text` de la ligne, l'`exerciseId` = l'`_id` de la
+ * **bibliothèque** — l'app n'écrit **que** des ids bibliothèque).
  */
-function buildPlanBody(plan: PlanInput, lib: Map<string, string>): Record<string, unknown> {
-  const details: Record<string, unknown>[] = [];
-  let order = 0;
-  for (const e of plan.exercises ?? []) {
-    const title = lib.get(e.quickcoachExerciseId ?? "") ?? e.instruction?.trim() ?? "Exercice";
-    details.push({
-      text: title,
-      movement: title,
-      sets: e.sets ?? 1,
-      reps: e.reps != null ? (Array.isArray(e.reps) ? e.reps[e.reps.length - 1] : e.reps) : null,
-      rest: e.rest ?? null,
-      rpe: e.rpe ?? null,
-      superset: e.superset ?? null,
-      order: order++,
-      notes: e.instruction?.trim() || null,
-    });
+async function resolveCatalogExercise(
+  client: DdpClient,
+  coachId: string,
+  ref: string,
+  lib: Map<string, { text: string; urlVideo?: string; notes?: string }>,
+  resolved: Map<string, string>,
+): Promise<void> {
+  // Le snapshot **avant** import (le diff par `_id` — pas d'horloge : la
+  // `createdAt` est côté serveur).
+  const before = new Set([...lib.keys()]);
+  const res = (await client.call("exerciseTemplates.checkForConflicts", [
+    { exercises: [ref] },
+  ])) as unknown;
+  // Le `result` DDP est un **tableau** `[erreur, données]` : `[]` = pas de
+  // conflit (l'import est fait) ; `[null, conflits]` = les copies
+  // existantes du coach pour ce template.
+  let conflicts: Record<string, unknown>[] = [];
+  if (Array.isArray(res)) {
+    if (res.length > 0 && res[0]) {
+      throw new Error("QuickCoach : l'import de l'exercice du catalogue a été refusé (checkForConflicts) — vérifiez la référence via halex_search_exercises.");
+    }
+    const c = res[1];
+    if (Array.isArray(c)) conflicts = c as Record<string, unknown>[];
   }
-  return {
-    title: plan.name,
-    notes: plan.description?.trim() || null,
-    details,
-  };
+  if (conflicts.length > 0) {
+    // **Conflit** : le coach a déjà une copie → on la planifie directement
+    // (son `_id` est l'`exerciseId` des mutations — comme l'app le ferait).
+    const c =
+      conflicts.find((x) => ((x.template as Record<string, unknown> | undefined)?._id ?? undefined) === ref) ??
+      conflicts[0]!;
+    const libId = String(c._id ?? "");
+    lib.set(libId, {
+      text: String(c.text ?? ""),
+      urlVideo: (c.urlVideo as string | undefined) ?? undefined,
+      notes: (c.notes as string | undefined) ?? undefined,
+    });
+    resolved.set(ref, libId);
+    return;
+  }
+  // **Pas de conflit** : l'import est fait — la **nouvelle** ligne de la
+  // bibliothèque (le diff par `_id`).
+  const rows = (await client.call("named_query_getExercises", [
+    { filters: { userId: coachId } },
+  ])) as Record<string, unknown>[];
+  const fresh = (Array.isArray(rows) ? rows : []).filter((r) => !before.has(String(r._id ?? "")));
+  if (fresh.length === 0) {
+    throw new Error(
+      `QuickCoach : l'import de l'exercice du catalogue dans la bibliothèque n'a pas abouti (réf inconnue du catalogue intégré ?) — vérifiez la référence via halex_search_exercises.`,
+    );
+  }
+  const row = fresh.at(-1)!;
+  const libId = String(row._id ?? "");
+  lib.set(libId, {
+    text: String(row.text ?? row.name ?? ""),
+    urlVideo: row.urlVideo as string | undefined,
+    notes: row.notes as string | undefined,
+  });
+  resolved.set(ref, libId);
 }
 
-/** Validation STRUCTURÉE QuickCoach contre la bibliothèque (échec = rien d'écrit). */
-function validateQuickcoachPlan(plan: PlanInput, lib: Map<string, string>): string | null {
+/** Validation STRUCTURÉE QuickCoach (échec = rien d'écrit). */
+function validateQuickcoachPlan(plan: PlanInput): string | null {
   const exs: PlannedExercise[] = plan.exercises ?? [];
   if (exs.length === 0) return "QuickCoach : planification STRUCTURÉE vide (aucun exercice).";
   for (let i = 0; i < exs.length; i++) {
     const e = exs[i]!;
-    const ref = e.quickcoachExerciseId;
-    if (!ref) {
+    if (!e.quickcoachExerciseId) {
       return `QuickCoach : exercice n°${i + 1} sans référence « quickcoachExerciseId » (via halex_search_exercises).`;
-    }
-    if (!lib.has(ref)) {
-      return `QuickCoach : exercice n°${i + 1} inconnu de la bibliothèque — vérifiez la référence via halex_search_exercises.`;
     }
   }
   return null;
@@ -535,30 +607,37 @@ export const quickcoachConnector: PlatformConnector = {
       return readWorkouts("quickcoach", account.externalId, "strength", window);
     }
     const { client } = await liveClient(creds);
-    // Les séances du client — la named query de **liste** de l'app
-    // `named_query_getWorkouts` `{ filters: { clientId } }` (bundle v705,
-    // `workouts_Q.js` ; le pluriel du `getWorkoutDetails` que l'app appelle
-    // par `workoutId`). Chaque ligne = un **workout** du client : `title`,
-    // `details[]` (les exercices), et **`statusCompleteDate` seulement si le
-    // plan a été RÉALISÉ** par le client (les plans « à venir »/brouillon
-    // n'en portent pas). HALex ne lit que les séances **terminées** (une
-    // séance = une `statusCompleteDate`) — les plans en attente ne sont pas
-    // des « séances » au sens de la fenêtre. `getCoachClientsWorkouts` est
-    // le MAUVAIS nom (l'app ne l'appelle PAS — live : « Method not found »).
-    let rows: WorkoutRow[];
-    try {
-      rows = (await client.call("named_query_getWorkouts", [{ filters: { clientId: account.externalId } }])) as WorkoutRow[];
-    } catch {
-      return [];
-    }
+    // Les séances du client — la **liste live** est
+    // `named_query_getPlanOverview` `{ filters: { clientId } }` (sonde
+    // live : `named_query_getWorkouts` / `previewGetWorkouts` — les noms
+    // du bundle v705 — n'existent **pas** en production : « Method not
+    // found » ; `getCoachClientsWorkouts` est un 3ᵉ écart). Une ligne = un
+    // **plan** : `{ _id, title, createdAt, orderWorkout,
+    // statusCompleteDate? }` — `statusCompleteDate` en **epoch ms**,
+    // **seulement** si le client l'a **TERMINÉ** (les plans « à venir »/
+    // brouillon n'en portent pas). HALex ne lit que les séances
+    // **terminées** (une séance = une `statusCompleteDate`), puis les
+    // **lignes** de chaque plan via `named_query_getWorkoutDetails`
+    // (`{ filters: { workoutId }, options: { sort: { order: 1,
+    // suborder: 1 } } }` — valeurs **chaînes**). **Aucun avalage** : un
+    // refus de méthode remonte en message lisible (le « Method not found
+    // silencieux → [] » est précisément le bug qui a masqué la mauvaise
+    // lecture).
+    const rows = (await client.call("named_query_getPlanOverview", [
+      { filters: { clientId: account.externalId } },
+    ])) as PlanOverviewRow[];
     const list = Array.isArray(rows) ? rows : [];
-    return list
-      .filter((w) => (w.statusCompleteDate ?? "").length > 0) // séances TERMINÉES seulement
-      .filter((w) => {
-        const d = (w.statusCompleteDate ?? "").slice(0, 10);
-        return d >= window.startDate && d <= window.endDate;
-      })
-      .map(toRawWorkout);
+    const out: RawWorkout[] = [];
+    for (const r of list) {
+      if (typeof r.statusCompleteDate !== "number") continue; // plan en attente
+      const date = new Date(r.statusCompleteDate).toISOString().slice(0, 10);
+      if (date < window.startDate || date > window.endDate) continue;
+      const details = (await client.call("named_query_getWorkoutDetails", [
+        { filters: { workoutId: r._id }, options: { sort: { order: 1, suborder: 1 } } },
+      ])) as WorkoutDetailRow[];
+      out.push(toRawWorkout(r, Array.isArray(details) ? details : []));
+    }
+    return out;
   },
 
   async fetchMetrics(
@@ -635,32 +714,53 @@ export const quickcoachConnector: PlatformConnector = {
         .map((e) => ({ title: e.title, quickcoachExerciseId: e.id }));
     }
     const { client, coachId } = await liveClient(creds);
-    // La bibliothèque du COACH — la méthode **live** de l'app
-    // `exercises.searchForPlanBuilder` `{ query, coachId }` (les trames
-    // devtools) : la **recherche** d'exercices du builder de plan (le
-    // `quickcoachExerciseId` = le `_id` de l'exercice, cf. `planWorkout`). Le
-    // résultat = les exercices du coach (réf `_id` + `text` — la même forme
-    // que `named_query_getExercises`).
-    const rows = (await client.call("exercises.searchForPlanBuilder", [{ query: query.trim(), coachId }])) as Record<string, unknown>[];
-    const list = Array.isArray(rows) ? rows : [];
-    return list.slice(0, limit).map((e) => ({
-      title: ((e.text ?? e.name ?? e.movement) as string) || "Exercice",
-      quickcoachExerciseId: ((e._id ?? e.id) as string) || undefined,
-    }));
+    // La méthode **live** de l'app `exercises.searchForPlanBuilder`
+    // `{ query, coachId }` : le `result` est un **objet** `{ tasks,
+    // templates }` (PAS un tableau — l'attendre tel quel donnait `[]`) :
+    //  - `tasks` : la **bibliothèque du coach** (les exercices
+    //    **planifiables** — le `quickcoachExerciseId` = l'`_id` de la
+    //    bibliothèque du coach, cf. la trame live `exerciseId:
+    //    cDQJpJkXTmS8FJ66M` = l'`_id` de la bibliothèque) ;
+    //  - `templates` : le **catalogue intégré** de l'app (les variantes de
+    //    l'exercice — « squat » → 144 entrées). **Planifiables
+    //    directement** par HALex : `planWorkout` les *importe*
+    //    silencieusement dans la bibliothèque du coach (le flux natif de
+    //    l'app — un **nouvel** `_id` est créé à l'import).
+    // HALex renvoie les **deux** (la **liste complète** que l'app montre),
+    // dédoublonnés par titre — la **bibliothèque passe d'abord** (ce qui est
+    // planifiable directement ; un même titre en bibliothèque + catalogue
+    // ne remonte qu'une fois, sur l'entrée planifiable).
+    const res = (await client.call("exercises.searchForPlanBuilder", [
+      { query: query.trim(), coachId },
+    ])) as { tasks?: Record<string, unknown>[]; templates?: Record<string, unknown>[] };
+    const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
+    const templates = Array.isArray(res?.templates) ? res.templates : [];
+    const seen = new Set<string>();
+    const out: { title: string; quickcoachExerciseId?: string }[] = [];
+    const push = (e: Record<string, unknown>): void => {
+      const title = ((e.text ?? e.title ?? e.name) as string) || "Exercice";
+      const key = title.trim().toLowerCase();
+      if (key.length === 0 || seen.has(key)) return;
+      seen.add(key);
+      out.push({ title, quickcoachExerciseId: ((e._id ?? e.id) as string) || undefined });
+    };
+    for (const e of tasks) push(e); // la bibliothèque d'abord (planifiable)
+    for (const e of templates) push(e); // puis le catalogue intégré
+    return out.slice(0, limit);
   },
 
   /**
    * ÉCRITURE — planifier une séance (un PLAN QuickCoach, **pas daté**). Le
    * `date` de `PlanInput` est **ignoré** (un plan QuickCoach n'est pas une
    * entrée d'agenda : il devient daté à la réalisation, `statusCompleteDate`).
-   * Deux étapes : **création** — REST ampt `planCreate` (cookie
-   * `autologin_token` ; le corps suit les **schemas** `workouts`/
-   * `workoutDetails` du bundle — **à valider live** : l'app v705 **et**
-   * l'app live créent par le builder sur le **DDP**) ; **publication** —
-   * la méthode **live** `workout.publishWorkoutToClient` `{ clientId,
-   * workoutId }` (méthode **plain** DDP, trame devtools — pas l'ampt
-   * `planAssign` de v705, que l'app live n'appelle plus). La cible est le
-   * **client** rattaché à l'ATH-XXX. STRUCTURÉE : validation contre la
+   * Le flux **live** (trames devtools de l'app) : **création** par REST
+   * ampt `planCreate` (`{ clientId, coachId, title, workoutConfig }` — le
+   * plan est créé **vide**) → **lecture** des lignes
+   * `named_query_getWorkoutDetails` → **mutations** par exercice
+   * `workoutDetails.updateMovementWithExercise` +
+   * `workoutDetails.updateField` (reps/sets/rest) → **publication**
+   * `workout.publishWorkoutToClient` (méthode **plain** DDP). La cible est
+   * le **client** rattaché à l'ATH-XXX. STRUCTURÉE : validation contre la
    * bibliothèque AVANT écriture (échec = rien d'écrit), y compris en
    * dry-run.
    */
@@ -712,43 +812,89 @@ export const quickcoachConnector: PlatformConnector = {
     // compris en dry-run — le dryRun valide SANS écrire).
     const { client, coachId } = await liveClient(creds);
     // Toute la bibliothèque du COACH : `named_query_getExercises`
-    // `params: [{ filters: { userId: <coach>, active: true } }]` (la forme
-    // **live** de l'app — PAS de filtre nu, la query n'est PAS auto-scopée).
+    // `params: [{ filters: { userId: <coach> } }]` — la forme **live**
+    // (sonde live : le filtre `active` est **refusé** « This request isn't
+    // allowed. » — le champ de la ligne s'appelle `activate`, pas `active` ;
+    // la query n'est PAS auto-scopée : le filtre **doit** porter `userId`).
     // Le **titre** est dans `text` (PAS `name`).
-    const rows = (await client.call("named_query_getExercises", [{ filters: { userId: coachId, active: true } }])) as Record<string, unknown>[];
-    const lib = new Map<string, string>(Array.isArray(rows) ? rows.map((e) => [((e._id ?? e.id) as string), ((e.text ?? e.name) as string) ?? ""]) : []);
-    const err = validateQuickcoachPlan(plan, lib);
+    const rows = (await client.call("named_query_getExercises", [{ filters: { userId: coachId } }])) as Record<string, unknown>[];
+    // La bibliothèque : `_id` → `{ text, urlVideo, notes }` — le **titre**
+    // est dans `text` (PAS `name`) ; `urlVideo`/`notes` sont portés par la
+    // ligne (la forme **live** de la mutation ci-dessous).
+    const lib = new Map<string, { text: string; urlVideo?: string; notes?: string }>(
+      (Array.isArray(rows) ? rows : []).map((e) => [
+        ((e._id ?? e.id) as string),
+        { text: ((e.text ?? e.name) as string) ?? "", urlVideo: e.urlVideo as string | undefined, notes: e.notes as string | undefined },
+      ]),
+    );
+    // Les références **non bibliothèques** = les templates du **catalogue
+    // intégré** (le `halex_search_exercises` en renvoie aussi) : l'**import
+    // silencieux** dans la bibliothèque du coach (le flux **natif de
+    // l'app** — le builder fait exactement cela quand le coach sélectionne
+    // une variante du catalogue, plus d'étape « importez-le d'abord »).
+    // **Réal** uniquement : le dry-run n'écrit **rien** (pas d'import).
+    const unresolved = (plan.exercises ?? [])
+      .map((e) => e.quickcoachExerciseId)
+      .filter((ref): ref is string => !!ref && !lib.has(ref));
+    // id du **template** → l'`_id` de la **bibliothèque** (l'import résout
+    // l'un vers l'autre — les mutations n'écrivent que des ids
+    // bibliothèque).
+    const resolved = new Map<string, string>();
+    if (unresolved.length > 0 && !plan.dryRun) {
+      for (const ref of [...new Set(unresolved)]) {
+        try {
+          await resolveCatalogExercise(client, coachId, ref, lib, resolved);
+        } catch (e) {
+          return { ok: false, date: plan.date, name: plan.name, message: e instanceof Error ? e.message : String(e) };
+        }
+      }
+    }
+    const err = validateQuickcoachPlan(plan);
     if (err) return { ok: false, date: plan.date, name: plan.name, message: err };
     if (plan.dryRun) {
+      const catalogNote =
+        unresolved.length > 0
+          ? ` — ${unresolved.length === 1 ? "1 référence catalogue sera" : unresolved.length + " références catalogue seront"} importée${unresolved.length > 1 ? "s" : ""} silencieusement dans la bibliothèque du coach à l'exécution`
+          : "";
       return {
         ok: true,
         dryRun: true,
         date: plan.date,
         name: plan.name,
-        message: "Dry-run QuickCoach : validation OK (références vérifiées dans la bibliothèque du coach), rien d'écrit.",
+        message: `Dry-run QuickCoach : validation OK (références vérifiées dans la bibliothèque du coach${catalogNote}), rien d'écrit.`,
         preview: quickcoachPlanPreview(plan),
       };
     }
-    // ÉCRITURE — 2 étapes :
-    //  1. **création** du plan (= un workout pour le client) : REST ampt
-    //     `planCreate` (route prouvée — le tableau `AmptRoutes` du bundle
-    //     v705) — le corps suit les **schemas** `workouts`/`workoutDetails`
-    //     (bundle v705). **À valider live** : l'app v705 (ET l'app live,
-    //     plus récente) ne l'appelle PAS — la création passe par le
-    //     builder sur le **DDP** (les trames `method` de la séquence
-    //     create→publier sont à valider ; cf. §2 du doc).
-    //  2. **publication** : la méthode **live** de l'app
-    //     `workout.publishWorkoutToClient` `{ clientId, workoutId }`
-    //     (méthode **plain** DDP — trame devtools) — sur la session DDP
-    //     authentifiée (le **cookie `autologin_token` n'authentifie PAS**
-    //     la session DDP).
+    // ÉCRITURE — le flux **live** (trames devtools de l'app) :
+    //  1. **création** : REST ampt `planCreate` → `{ clientId, coachId,
+    //     title, workoutConfig }` → `{ res: "Success", _id }` (l'`_id` = le
+    //     `workoutId`). Le corps **n'apporte PAS** les exercices : le plan
+    //     est créé **vide** (`workoutConfig` = les colonnes activées).
+    //  2. **lecture** des lignes : `named_query_getWorkoutDetails`
+    //     `{ filters: { workoutId }, options: { sort: { order: 1,
+    //     suborder: 1 } } }` → les lignes `workoutDetails` (vides à la
+    //     création — leur `_id` est la cible des mutations ci-dessous).
+    //  3. **mutations** (DDP, par exercice) :
+    //     `workoutDetails.updateMovementWithExercise { _id, movement,
+    //     exerciseId }` (le **titre** de la bibliothèque + l'`_id` de
+    //     l'exercice) + `workoutDetails.updateField { _id, field, value }`
+    //     pour `reps`/`sets`/`rest` (les `value` sont des **chaînes** :
+    //     `"10"`, `"3"`, `"90sec"`).
+    //  4. **publication** : `workout.publishWorkoutToClient { clientId,
+    //     workoutId }` (méthode **plain** DDP).
     const ep = epFor(creds);
     const headers = browserHeaders(creds.autologin_token!, ep.origin);
-    const body = buildPlanBody(plan, lib);
     const createRes = await fetch(`${ep.amptBase}/api/v1/plans/create`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, clientId: account.externalId }),
+      body: JSON.stringify({
+        clientId: account.externalId,
+        coachId,
+        title: plan.name,
+        // Les colonnes du plan (le « Champs activés » du formulaire) —
+        // tout activé (Séries / Rép. / Repos / Autres×3).
+        workoutConfig: { sets: true, reps: true, rest: true, other: true, other1: true, other2: true },
+      }),
     });
     if (!createRes.ok) {
       let detail = "";
@@ -760,20 +906,73 @@ export const quickcoachConnector: PlatformConnector = {
       }
       throw new Error(`QuickCoach : création du plan refusée (HTTP ${createRes.status})${detail}.`);
     }
-    const created = (await createRes.json()) as { _id?: string; planId?: string; workoutId?: string };
-    const workoutId = created._id ?? created.planId ?? created.workoutId;
-    if (workoutId) {
-      // La **publication** live : DDP `workout.publishWorkoutToClient`.
-      await client.call("workout.publishWorkoutToClient", [
-        { clientId: account.externalId, workoutId },
-      ]);
+    const created = (await createRes.json()) as { res?: string; _id?: string };
+    const workoutId = created._id;
+    if (!workoutId) {
+      throw new Error("QuickCoach : le `planCreate` a abouti mais ne renvoie pas d'`_id` (le `workoutId`).");
     }
+    // Les lignes du plan (vides à la création) — la lecture du builder.
+    const detailRows = (await client.call("named_query_getWorkoutDetails", [
+      { filters: { workoutId }, options: { sort: { order: 1, suborder: 1 } } },
+    ])) as { _id?: string }[];
+    const startRows = Array.isArray(detailRows) ? detailRows : [];
+    const exs: PlannedExercise[] = plan.exercises ?? [];
+    if (startRows.length < exs.length) {
+      // Le plan est créé mais vide : sans les lignes de départ, on ne peut
+      // PAS ajouter les exercices (la mutation porte le `_id` d'une
+      // ligne). Échec lisible (le plan vide reste à nettoyer côté app).
+      throw new Error(`QuickCoach : le plan a été créé mais ne porte PAS de lignes de départ (attendu : ${exs.length}, trouvé : ${startRows.length}) — impossible d'ajouter les exercices.`);
+    }
+    for (let i = 0; i < exs.length; i++) {
+      const e = exs[i]!;
+      const row = startRows[i];
+      if (row?._id == null) {
+        throw new Error("QuickCoach : la ligne du plan ne porte pas de `_id` — impossible d'ajouter l'exercice.");
+      }
+      const ref = e.quickcoachExerciseId;
+      // L'`_id` de la **bibliothèque** : l'id tel quel s'il est déjà une
+      // ligne bibliothèque, sinon la **résolution** de l'import silencieux
+      // (l'id du template → l'`_id` de la copie — les mutations n'écrivent
+      // **que** des ids bibliothèque, comme l'app).
+      const libId = ref ? (resolved.get(ref) ?? ref) : undefined;
+      // Le **titre** de l'exercice (la `text` de la bibliothèque) — la
+      // `movement` de la ligne. La forme **live** de la mutation porte
+      // aussi `urlVideo` + `notes` (la vidéo de démo + les notes de la
+      // bibliothèque — trame live de l'app) ; le serveur les tolère vides
+      // (omis).
+      const meta = libId ? lib.get(libId) : undefined;
+      const title = meta?.text ?? e.instruction?.trim() ?? "Exercice";
+      await client.call("workoutDetails.updateMovementWithExercise", [
+        {
+          _id: row._id,
+          movement: title,
+          exerciseId: libId,
+          images: [],
+          ...(meta?.urlVideo ? { urlVideo: meta.urlVideo } : {}),
+          ...(meta?.notes ? { notes: meta.notes } : {}),
+        },
+      ]);
+      const reps = e.reps != null ? (Array.isArray(e.reps) ? e.reps[e.reps.length - 1] : e.reps) : null;
+      if (reps != null) {
+        await client.call("workoutDetails.updateField", [{ _id: row._id, field: "reps", value: String(reps) }]);
+      }
+      if (e.sets != null) {
+        await client.call("workoutDetails.updateField", [{ _id: row._id, field: "sets", value: String(e.sets) }]);
+      }
+      if (e.rest != null) {
+        await client.call("workoutDetails.updateField", [{ _id: row._id, field: "rest", value: `${e.rest}sec` }]);
+      }
+    }
+    // La **publication** live : DDP `workout.publishWorkoutToClient`.
+    await client.call("workout.publishWorkoutToClient", [
+      { clientId: account.externalId, workoutId },
+    ]);
     return {
       ok: true,
       externalEventId: workoutId,
       date: plan.date,
       name: plan.name,
-      message: `Séance « ${plan.name} » planifiée sur QuickCoach (plan créé et publié au client — pas daté).`,
+      message: `Séance « ${plan.name} » planifiée sur QuickCoach (plan créé, exercices ajoutés et publié au client — pas daté).`,
     };
   },
 };

@@ -35,8 +35,9 @@
  * — live : `[{ _id, createdAt, profile: { firstName, lastName, active } }]`
  * avec les **noms** ; repli : le flux 2 étapes `getCoachClients`
  * `{ filters: { _id: { $in: userIds }, "profile.active": true } }` (sans nom)) →
- * performances datées → bibliothèque → planCreate (ampt, cookie) +
- * `workout.publishWorkoutToClient` (DDP live).
+ * performances datées → bibliothèque → planCreate (ampt, cookie — corps
+ * `{ clientId, coachId, title, workoutConfig }`, le plan créé **vide**) +
+ * les mutations DDP `workoutDetails.update*` + `workout.publishWorkoutToClient`.
  * Les échecs remontent en message lisible (jamais de secret, jamais de
  * PII).
  */
@@ -67,44 +68,64 @@ const CLIENTS = [
   { _id: "c-2", profile: { firstName: "Yan", lastName: "Bélanger" } },
 ];
 // La bibliothèque d'exercices du COACH — la forme **live** de l'app :
-// `[{ _id, text, userId, active, createdAt }]` — le **titre** est dans
-// `text` (PAS `name`), scoping sur l'`userId` du coach.
+// `[{ _id, text, userId, activate, createdAt }]` — le **titre** est dans
+// `text` (PAS `name`), scoping sur l'`userId` du coach. Le champ est
+// `activate` (PAS `active` — le filtre `active` est refusé live).
 const EXERCISES = [
-  { _id: "ex-bench", text: "Développé couché", userId: COACH_ID, active: true },
-  { _id: "ex-dips", text: "Dips", userId: COACH_ID, active: true },
-  { _id: "ex-squat", text: "Squat", userId: COACH_ID, active: true },
+  // `urlVideo`/`notes` : la forme **live** de la mutation — le connecteur
+  // les porte vers `updateMovementWithExercise` (la vidéo de démo + notes).
+  { _id: "ex-bench", text: "Développé couché", userId: COACH_ID, activate: true, urlVideo: "https://api.quickcoach.fit/public/exercise-templates/bench-press-barbell.mp4", notes: "Note de démo." },
+  { _id: "ex-dips", text: "Dips", userId: COACH_ID, activate: true },
+  // « Squat - BOSU » : aussi dans le **catalogue** (`TEMPLATES`) — le dédoublonnage
+  // du search renvoie l'entrée **bibliothèque** (planifiable) en premier.
+  { _id: "ex-squat", text: "Squat - BOSU", userId: COACH_ID, activate: true },
 ];
-// Les séances du client c-1 — la forme **live** de `named_query_getWorkouts` :
-// une ligne = un **workout** du client, `title` + `details[]` (les
-// exercices) + `statusCompleteDate` **seulement si le plan a été RÉALISÉ**
-// (les plans « à venir »/brouillon n'en portent pas). HALex ne lit que les
-// séances **terminées** (une `statusCompleteDate`).
-const WORKOUTS = [
-  {
-    _id: "w-1",
-    title: "Pectoraux",
-    clientId: "c-1",
-    statusCompleteDate: "2026-11-20T18:00:00Z",
-    details: [{ movement: "Développé couché", sets: 4, reps: 5, rest: 90, rpe: 7, order: 0, suborder: 0 }],
-  },
-  {
-    _id: "w-2",
-    title: "Jambes",
-    clientId: "c-1",
-    statusCompleteDate: "2026-12-02T17:30:00Z",
-    details: [{ movement: "Squat", sets: 5, reps: 5, rest: 120, rpe: 8, order: 0, suborder: 0 }],
-  },
-  {
-    _id: "w-3",
-    title: "Hors fenêtre",
-    clientId: "c-1",
-    statusCompleteDate: "2020-01-15T15:00:00Z",
-    details: [{ movement: "Tractions", sets: 3, reps: 8, rest: 60, rpe: 6, order: 0, suborder: 0 }],
-  },
+// Le **catalogue intégré** de l'app (les `templates` du search du builder).
+// **Planifiables directement** par HALex : `planWorkout` les importe
+// silencieusement dans la bibliothèque du coach (le flux **natif de
+// l'app** — l'`_id` de la bibliothèque est **nouveau** — cf. live :
+// « Squat - BOSU » = `cDQJpJkXTmS8FJ66M` en bibliothèque,
+// `nZ6Ncaj8Fjy425EDc` en catalogue).
+//  - `tpl-squat-bosu` : « Squat - BOSU » est **déjà** en bibliothèque
+//    (`ex-squat`) → le cas **CONFLIT** (on planifie la copie existante).
+const TEMPLATES = [
+  { _id: "tpl-squat-bosu", title: "Squat - BOSU" },
+  { _id: "tpl-squat-cable", title: "Squat - Cable Machine" },
+  { _id: "tpl-bench-press", title: "Bench Press - Barbell" },
+  { _id: "tpl-lunges", title: "Lunges - Bodyweight" },
+];
+// Les **plans** du client c-1 — la forme **live** de
+// `named_query_getPlanOverview` (la **liste** de l'app — `getWorkouts` et
+// `previewGetWorkouts` n'existent pas en production) : une ligne = un
+// plan, `{ _id, title, clientId, statusCompleteDate? }` — le
+// `statusCompleteDate` est en **epoch ms (nombre)** et est porté
+// **seulement si le plan a été TERMINÉ** par le client (les plans
+// « à venir »/brouillon n'en portent pas). HALex ne lit que les séances
+// **terminées** (une `statusCompleteDate`).
+const PLANS = [
+  { _id: "w-1", title: "Pectoraux", clientId: "c-1", statusCompleteDate: Date.parse("2026-11-20T18:00:00Z") },
+  { _id: "w-2", title: "Jambes", clientId: "c-1", statusCompleteDate: Date.parse("2026-12-02T17:30:00Z") },
+  { _id: "w-3", title: "Hors fenêtre", clientId: "c-1", statusCompleteDate: Date.parse("2020-01-15T15:00:00Z") },
   // Un plan **en attente** (pas de `statusCompleteDate`) — DOIT être écarté
   // de la lecture (ce n'est pas une « séance » réalisée).
-  { _id: "w-4", title: "Plan à venir", clientId: "c-1", creationStatus: "DRAFT", details: [{ movement: "Plank", sets: 5, reps: 0, rest: 90 }] },
+  { _id: "w-4", title: "Plan à venir", clientId: "c-1" },
 ];
+// Les **lignes** de chaque plan — la forme **live** de
+// `named_query_getWorkoutDetails` : les valeurs sont des **chaînes**
+// (`"4"`, `"90sec"`), la ligne d'en-tête de superset est sans `movement`,
+// pas de `rpe`.
+const DETAILS: Record<
+  string,
+  { _id: string; workoutId: string; movement?: string; sets?: string; reps?: string; rest?: string; superset?: string; order: number; suborder?: number }[]
+> = {
+  "w-1": [
+    // Ligne d'en-tête de superset (sans `movement`) + l'exercice.
+    { _id: "w-1:h", workoutId: "w-1", superset: "true", order: 100000 },
+    { _id: "w-1:1", workoutId: "w-1", movement: "Développé couché", sets: "4", reps: "5", rest: "90sec", order: 100000, suborder: 100000 },
+  ],
+  "w-2": [{ _id: "w-2:1", workoutId: "w-2", movement: "Squat", sets: "5", reps: "5", rest: "120sec", order: 100000, suborder: 100000 }],
+  "w-3": [{ _id: "w-3:1", workoutId: "w-3", movement: "Tractions", sets: "3", reps: "8", rest: "60sec", order: 100000, suborder: 100000 }],
+};
 // Les performances du client c-1 — la forme **live** de
 // `named_query_getExercisePerformanceCoach` (le **Historique** de l'app) :
 // une ligne = la performance d'UN **exercice**, `{ _id, exerciseId,
@@ -143,6 +164,14 @@ const PERF_ROWS = [
 const ddpLog: string[] = []; // noms des méthodes DDP servies.
 const createdPlans: { planId: string; body: Record<string, unknown> }[] = [];
 const published: Record<string, unknown>[] = []; // les `workout.publishWorkoutToClient`.
+/** Les lignes `workoutDetails` **vides** créées par `planCreate` (par plan). */
+const workoutRows: Record<string, string[]> = {};
+/** Les mutations `workoutDetails.update*` (par ordre). */
+const detailMutations: Record<string, unknown>[] = [];
+/** Les `_id` de lignes qui existent (le check de scope des mutations). */
+function rowExists(id: string | undefined): boolean {
+  return Object.values(workoutRows).some((rows) => rows.includes(id ?? ""));
+}
 let planCounter = 0;
 
 // --- Load-balancer émulé (la session SockJS est par **instance**) -----------
@@ -206,9 +235,17 @@ beforeAll(async () => {
       req.on("end", () => {
         const b = JSON.parse(body) as Record<string, unknown>;
         const planId = `plan-${++planCounter}`;
+        // Le corps **live** : `{ clientId, coachId, title, workoutConfig }` —
+        // le plan est créé **vide** (pas de `details`). Le `result` :
+        // `{ res: "Success", _id }`. Le plan porte des **lignes**
+        // `workoutDetails` (l'app les remplit par les mutations
+        // `workoutDetails.update*`) — le **nombre** de lignes à la création
+        // n'est **pas** fixé par les trames capturées : l'émulé en pose 3
+        // (le plan de test en a besoin de 2).
+        workoutRows[planId] = [`${planId}:1`, `${planId}:2`, `${planId}:3`];
         createdPlans.push({ planId, body: b });
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ _id: planId }));
+        res.end(JSON.stringify({ res: "Success", _id: planId }));
       });
       return;
     }
@@ -381,22 +418,29 @@ beforeAll(async () => {
             const ids = f?._id?.$in ?? [];
             if (ids.length === 0) err("This request isn't allowed.");
             else result(CLIENTS.filter((c) => ids.includes(c._id)));
-          } else if (name === "named_query_getWorkouts") {
-            // La **liste** des séances du client — `{ filters: { clientId } }`
-            // (scoped). Le `result` = les workout docs (`title`, `details[]`,
-            // `statusCompleteDate` seulement si RÉALISÉ). L'émulé scope sur
-            // le `clientId` et renvoie `WORKOUTS`.
+          } else if (name === "named_query_getPlanOverview") {
+            // La **liste live** des plans du client — `{ filters: { clientId } }`
+            // (scoped). Le `result` = les lignes plan (`{ _id, title,
+            // clientId, statusCompleteDate? }` — epoch ms, seulement si
+            // TERMINÉ). L'émulé scope sur le `clientId` et renvoie `PLANS`.
             const cid = (params[0] as { filters?: { clientId?: string } } | undefined)?.filters?.clientId;
-            result(WORKOUTS.filter((w) => w.clientId === cid));
+            result(PLANS.filter((p) => p.clientId === cid));
           } else if (name === "exercises.searchForPlanBuilder") {
             // La **recherche** d'exercices du builder de plan — la méthode
-            // **live** de l'app `{ query, coachId }` (méthode plain, pas une
-            // named query). L'émulé scope sur `coachId` et filtre `EXERCISES`
-            // sur `query` (le `text`).
+            // **live** de l'app `{ query, coachId }` (méthode plain). Le
+            // `result` est un **objet** `{ tasks, templates }` :
+            //  - `tasks` = la **bibliothèque du coach** (ce qui est
+            //    planifiable — le `quickcoachExerciseId`),
+            //  - `templates` = le **catalogue intégré** de l'app (référence).
+            // L'émulé scope sur `coachId` et filtre `EXERCISES` (tasks) et
+            // `TEMPLATES` (catalogue) sur `query`.
             const p = params[0] as { query?: string; coachId?: string };
             if (p?.coachId !== COACH_ID) err("This request isn't allowed.");
             const q = String(p?.query ?? "").toLowerCase();
-            result(EXERCISES.filter((e) => q === "" || e.text.toLowerCase().includes(q)));
+            result({
+              tasks: EXERCISES.filter((e) => q === "" || e.text.toLowerCase().includes(q)),
+              templates: TEMPLATES.filter((t) => q === "" || t.title.toLowerCase().includes(q)),
+            });
           } else if (name === "named_query_getExercisePerformanceCoach") {
             // Le **Historique** des performances — la forme **live** de
             // l'app : `{ filters: { clientId }, options: { limit, skip } }`
@@ -413,19 +457,72 @@ beforeAll(async () => {
             result(null);
           } else if (name === "named_query_getExercises") {
             // La bibliothèque du coach — la forme **live** de l'app :
-            // `params: [{ filters: { userId: <coach>, active: true },
-            // options: { skip, limit, sort } }]`. Le `result` live :
-            // `[{ _id, text, userId, active, createdAt }]` — le **titre**
-            // est dans `text`. L'émulé applique le scope : `userId` doit être
-            // le coach ; `active` filtre ; `search` → regex sur `text`.
+            // `params: [{ filters: { userId: <coach> } }]`. Le `result` live :
+            // `[{ _id, text, userId, activate, createdAt }]` — le **titre**
+            // est dans `text`. Le **check de scope** live rejette le filtre
+            // `active` (le champ est `activate`, pas `active`) : l'émulé
+            // refuse si `active` est présent. `search` → regex sur `text`.
             const f = (params[0] as { filters?: { userId?: string; active?: boolean; search?: string } } | undefined)?.filters;
+            if (f?.active !== undefined) err("This request isn't allowed.");
             if (f?.userId !== COACH_ID) err("This request isn't allowed.");
             const q = String(f?.search ?? "").toLowerCase();
-            result(
-              EXERCISES.filter(
-                (e) => (f?.active === undefined || (f.active ? e.active : !e.active)) && (q === "" || e.text.toLowerCase().includes(q)),
-              ),
-            );
+            result(EXERCISES.filter((e) => q === "" || e.text.toLowerCase().includes(q)));
+          } else if (name === "exerciseTemplates.checkForConflicts") {
+            // L'**import silencieux** catalogue → bibliothèque (l'app :
+            // `TemplateLibrary`) — la forme **live** : `{ exercises:
+            // [templateId] }`. Le `result` DDP est un **tableau**
+            // `[erreur, données]` : `[]` = pas de conflit (l'import est
+            // **fait** : une **nouvelle** ligne bibliothèque apparaît) ;
+            // `[null, conflits]` = les templates dont le coach a déjà une
+            // copie (les **conflits** — `{ template: { _id }, _id, text }`).
+            // L'émulé : les templates du catalogue **sans** copie existante
+            // (même `text` en `EXERCISES`) sont **importés** (une nouvelle
+            // ligne) ; ceux avec → les **conflits**. Une réf inconnue →
+            // `[]` (no-op silencieux — le diff du connecteur ne trouve pas
+            // de nouvelle ligne → échec lisible).
+            const p = params[0] as { exercises?: string[] };
+            const ids = Array.isArray(p?.exercises) ? p.exercises : [];
+            const conflicts: { template: { _id: string }; _id: string; text: string }[] = [];
+            for (const id of ids) {
+              const tpl = TEMPLATES.find((t) => t._id === id);
+              if (!tpl) continue; // inconnue du catalogue : rien (no-op)
+              const copy = EXERCISES.find((e) => e.text === tpl.title);
+              if (copy) conflicts.push({ template: { _id: tpl._id }, _id: copy._id, text: copy.text });
+              else {
+                // L'import : la **nouvelle** ligne bibliothèque (l'`_id`
+                // est **nouveau** — le diff du connecteur par `_id`).
+                EXERCISES.push({ _id: `imp-${tpl._id}`, text: tpl.title, userId: COACH_ID, activate: true });
+              }
+            }
+            result(conflicts.length > 0 ? [null, conflicts] : []);
+          } else if (name === "named_query_getWorkoutDetails") {
+            // Les **lignes** du plan (la lecture du builder) — la forme
+            // **live** : `{ filters: { workoutId }, options: { sort:
+            // { order: 1, suborder: 1 } } }`. Le `result` = les lignes
+            // `workoutDetails` : pour un **plan existant** (la lecture des
+            // séances) l'émulé renvoie `DETAILS[wid]` (les valeurs **chaînes**
+            // du live) ; pour un plan **créé** (le flux `planCreate` de
+            // l'écriture) les **lignes vides** posées par l'émulé
+            // (`workoutRows[wid]` — le `_id` seulement).
+            const wid = (params[0] as { filters?: { workoutId?: string } } | undefined)?.filters?.workoutId;
+            if (DETAILS[wid ?? ""]) result(DETAILS[wid ?? ""]);
+            result((workoutRows[wid ?? ""] ?? []).map((id) => ({ _id: id })));
+          } else if (name === "workoutDetails.updateMovementWithExercise") {
+            // L'**exercice** de la ligne — la forme **live** : `{ _id,
+            // movement, exerciseId, images }` — la `movement` = le **titre**
+            // affiché, l'`exerciseId` = l'`_id` de la bibliothèque.
+            const p = params[0] as { _id?: string; movement?: string; exerciseId?: string };
+            if (!rowExists(p?._id)) err("ligne inconnue");
+            detailMutations.push({ op: "movement", ...p });
+            result(null);
+          } else if (name === "workoutDetails.updateField") {
+            // Un **champ** de la ligne — la forme **live** : `{ _id, field,
+            // value }` — les `value` sont des **chaînes** (`"10"`, `"3"`,
+            // `"90sec"`).
+            const p = params[0] as { _id?: string; field?: string; value?: string };
+            if (!rowExists(p?._id)) err("ligne inconnue");
+            detailMutations.push({ op: "field", ...p });
+            result(null);
           } else {
             err("méthode DDP inconnue");
           }
@@ -491,15 +588,24 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     await expect(connector.listAccounts(TOKEN_CREDS("dead-beef"))).rejects.toThrow(/Session inconnue/);
   });
 
-  it("fetchWorkouts : les séances TERMINÉES du client (named_query_getWorkouts)", async () => {
+  it("fetchWorkouts : les séances TERMINÉES du client (named_query_getPlanOverview)", async () => {
     const rows = await connector.fetchWorkouts(TOKEN_CREDS(TOKEN), C1, WINDOW);
+    // La liste via `named_query_getPlanOverview` + les **lignes** de chaque
+    // plan terminé via `named_query_getWorkoutDetails`.
+    expect(ddpLog).toContain("named_query_getPlanOverview");
+    expect(ddpLog).toContain("named_query_getWorkoutDetails");
     expect(rows.length).toBe(2);
     const first = rows[0]!;
+    // Une séance **terminée** est `completed` — le pare-feu ne la marquera
+    // JAMAIS `planned` (même si sa date est aujourd'hui).
+    expect(first.completed).toBe(true);
     expect(first.date).toBe("2026-11-20");
     expect(first.title).toBe("Pectoraux");
-    expect(first.summary).toMatchObject({ movement: "Développé couché", sets: 4, reps: 5, rpe: 7 });
-    // Le détail « série par série » est dans `details[]` (les exercices du plan).
-    expect(first.detail).toMatchObject({ sets: 4, reps: 5, rest: 90, rpe: 7 });
+    // Les valeurs live sont des **chaînes** (`"4"`, `"90sec"`).
+    expect(first.summary).toMatchObject({ movement: "Développé couché", sets: "4", reps: "5" });
+    // Le détail « série par série » = les **lignes** du plan — la ligne
+    // d'en-tête de superset (sans `movement`) est écartée.
+    expect(first.detail).toMatchObject({ sets: "4", reps: "5", rest: "90sec" });
     expect((first.detail as { exercises?: unknown[] }).exercises).toHaveLength(1);
   });
 
@@ -535,27 +641,61 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(matches[0]!.quickcoachExerciseId).toBe("ex-dips");
   });
 
-  it("planWorkout : STRUCTURÉE → planCreate (ampt) + workout.publishWorkoutToClient (DDP live, PAS de date)", async () => {
+  it("searchLibrary : « squat » → la LISTE COMPLÈTE (biblio + catalogue, dédoublonné)", async () => {
+    // Le `result` de `searchForPlanBuilder` est un **objet** `{ tasks,
+    // templates }` — l'attendre comme un tableau donnait `[]` (le bug).
+    // HALex renvoie les **deux** (la liste complète que l'app montre) :
+    //  - « Squat - BOSU » est **dédoublonné** (la **bibliothèque** passe
+    //    d'abord — planifiable — `ex-squat`) ;
+    //  - « Squat - Cable Machine » est le **catalogue intégré** (à
+    //    importer — `tpl-squat-cable`).
+    const matches = await connector.searchLibrary!(TOKEN_CREDS(TOKEN), "squat", 5);
+    expect(matches.length).toBe(2);
+    expect(matches[0]!.title).toBe("Squat - BOSU");
+    expect(matches[0]!.quickcoachExerciseId).toBe("ex-squat");
+    expect(matches[1]!.title).toBe("Squat - Cable Machine");
+    expect(matches[1]!.quickcoachExerciseId).toBe("tpl-squat-cable");
+  });
+
+  it("planWorkout : STRUCTURÉE → planCreate (ampt, plan VIDE) + mutations DDP + publication (PAS de date)", async () => {
     const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
       name: "Force Pecs",
       date: "2026-12-26",
       exercises: [
-        { quickcoachExerciseId: "ex-bench", sets: 4, reps: 5, superset: "S1" },
-        { quickcoachExerciseId: "ex-dips", sets: 3, reps: 8, superset: "S1" },
+        { quickcoachExerciseId: "ex-bench", sets: 4, reps: 5, rest: 90, superset: "S1" },
+        { quickcoachExerciseId: "ex-dips", sets: 3, reps: 8, rest: 60, superset: "S1" },
       ],
     });
     expect(res.ok).toBe(true);
     expect(res.externalEventId).toBe("plan-1");
-    // Le corps `planCreate` — le **titre** du plan (le `workouts.title`), le
-    // client ciblé + les 2 exercices (le `text` = le **titre** de la
-    // bibliothèque, PAS la référence).
+    // Le corps `planCreate` — la forme **live** : `{ clientId, coachId,
+    // title, workoutConfig }` — le plan est créé **VIDE** (PAS de `details`).
     const created = createdPlans[0]!;
     expect(created.body.clientId).toBe("c-1");
+    expect(created.body.coachId).toBe(COACH_ID);
     expect(created.body.title).toBe("Force Pecs");
-    const details = created.body.details as { text: string; movement: string }[];
-    expect(details).toHaveLength(2);
-    expect(details[0]!.text).toBe("Développé couché");
-    expect(details[0]!.movement).toBe("Développé couché");
+    expect(created.body.workoutConfig).toEqual({ sets: true, reps: true, rest: true, other: true, other1: true, other2: true });
+    expect(created.body.details).toBeUndefined();
+    // Les **mutations** (DDP) — par exercice : `updateMovementWithExercise`
+    // (le **titre** de la bibliothèque + l'`exerciseId`) + `updateField`
+    // (`reps`/`sets`/`rest` — les `value` sont des **chaînes**).
+    expect(ddpLog).toContain("named_query_getWorkoutDetails");
+    expect(ddpLog.filter((n) => n === "workoutDetails.updateMovementWithExercise").length).toBe(2);
+    expect(ddpLog.filter((n) => n === "workoutDetails.updateField").length).toBe(6);
+    const movBench = detailMutations.find((m) => m.op === "movement" && m.exerciseId === "ex-bench") as { movement?: string; urlVideo?: string; notes?: string };
+    expect(movBench?.movement).toBe("Développé couché");
+    // La forme **live** de la mutation porte aussi `urlVideo` + `notes`
+    // (la vidéo de démo + les notes de la bibliothèque).
+    expect(movBench?.urlVideo).toBe("https://api.quickcoach.fit/public/exercise-templates/bench-press-barbell.mp4");
+    expect(movBench?.notes).toBe("Note de démo.");
+    const fieldOf = (field: string, _id: string): string | undefined =>
+      (detailMutations.find((m) => m.op === "field" && m.field === field && m._id === _id) as { value?: string })?.value;
+    expect(fieldOf("reps", "plan-1:1")).toBe("5");
+    expect(fieldOf("sets", "plan-1:1")).toBe("4");
+    expect(fieldOf("rest", "plan-1:1")).toBe("90sec");
+    expect(fieldOf("reps", "plan-1:2")).toBe("8");
+    expect(fieldOf("sets", "plan-1:2")).toBe("3");
+    expect(fieldOf("rest", "plan-1:2")).toBe("60sec");
     // La **publication** — la méthode **live** `workout.publishWorkoutToClient`
     // `{ clientId, workoutId }` (méthode plain DDP — trame devtools).
     expect(ddpLog).toContain("workout.publishWorkoutToClient");
@@ -563,7 +703,55 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(published[0]!.workoutId).toBe("plan-1");
   });
 
-  it("planWorkout : exercice inconnu de la bibliothèque → rien d'écrit", async () => {
+  it("planWorkout : référence CATALOGUE → import silencieux + plan OK (pas d'étape « importez-le d'abord »)", async () => {
+    // Le `quickcoachExerciseId` est un **template** du catalogue intégré
+    // (le `halex_search_exercises` en renvoie : « templates ») : HALex
+    // l'**importe silencieusement** dans la bibliothèque du coach (le flux
+    // **natif de l'app** : `exerciseTemplates.checkForConflicts`) puis
+    // planifie avec l'`_id` de la **nouvelle** ligne bibliothèque.
+    const before = EXERCISES.length;
+    const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
+      name: "Force catalog",
+      date: "2026-12-27",
+      exercises: [{ quickcoachExerciseId: "tpl-squat-cable", sets: 4, reps: 10, rest: 90 }],
+    });
+    expect(res.ok).toBe(true);
+    expect(res.externalEventId).toBeTruthy();
+    // L'**import** : `exerciseTemplates.checkForConflicts` + une **nouvelle**
+    // ligne bibliothèque (le `result` `[]` = pas de conflit).
+    expect(ddpLog).toContain("exerciseTemplates.checkForConflicts");
+    expect(EXERCISES.length).toBe(before + 1);
+    const copy = EXERCISES.find((e) => e.text === "Squat - Cable Machine") as { _id: string } | undefined;
+    expect(copy).toBeTruthy();
+    // La **mutation** porte l'`_id` de la **bibliothèque** (la copie), pas
+    // l'id du template, et le **titre** de la ligne.
+    const mov = detailMutations.find((m) => m.op === "movement" && m.exerciseId === copy?._id) as { movement?: string } | undefined;
+    expect(mov?.movement).toBe("Squat - Cable Machine");
+    // La **publication** (le plan est bien créé + publié).
+    expect(published.at(-1)!.workoutId).toBe(res.externalEventId);
+  });
+
+  it("planWorkout : référence CATALOGUE avec copie existante (CONFLIT) → la copie du coach est planifiée", async () => {
+    // « Squat - BOSU » est **déjà** en bibliothèque (`ex-squat`) :
+    // `checkForConflicts` renvoie le **conflit** (`[null, [{ template,
+    // _id, text }]]`) — HALex planifie la **copie existante** (pas de
+    // nouvelle ligne, pas de `applyResolutions`).
+    const before = EXERCISES.length;
+    const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
+      name: "Force conflict",
+      date: "2026-12-28",
+      exercises: [{ quickcoachExerciseId: "tpl-squat-bosu", sets: 3, reps: 12 }],
+    });
+    expect(res.ok).toBe(true);
+    expect(ddpLog).toContain("exerciseTemplates.checkForConflicts");
+    expect(EXERCISES.length).toBe(before); // PAS de nouvelle ligne (conflit)
+    const mov = detailMutations.find((m) => m.op === "movement" && m.exerciseId === "ex-squat") as { movement?: string } | undefined;
+    expect(mov?.movement).toBe("Squat - BOSU");
+  });
+
+  it("planWorkout : référence inconnue (ni bibliothèque ni catalogue) → échec lisible, rien d'écrit", async () => {
+    // La réf n'est nulle part : l'import (no-op) ne fait pas apparaître de
+    // nouvelle ligne → le **diff** du connecteur échoue **avant** écriture.
     const before = createdPlans.length;
     const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
       name: "Force bad",
@@ -571,8 +759,28 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
       exercises: [{ quickcoachExerciseId: "ex-FAUX", sets: 1, reps: 1 }],
     });
     expect(res.ok).toBe(false);
-    expect(res.message).toMatch(/inconnu de la bibliothèque/);
+    expect(res.message).toMatch(/import/);
     expect(createdPlans.length).toBe(before);
+  });
+
+  it("planWorkout (dryRun) : référence CATALOGUE → validation SANS écrire (pas d'import, pas de plan)", async () => {
+    // Le dry-run n'écrit **rien** : PAS d'import (pas de
+    // `checkForConflicts`), PAS de `planCreate` — la réf catalogue est
+    // signalée comme importée silencieusement **à l'exécution**.
+    const beforePlans = createdPlans.length;
+    const beforeLib = EXERCISES.length;
+    const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
+      name: "Force dry catalog",
+      date: "2026-12-26",
+      exercises: [{ quickcoachExerciseId: "tpl-lunges", sets: 4, reps: 10 }],
+      dryRun: true,
+    });
+    expect(res.ok).toBe(true);
+    expect(res.dryRun).toBe(true);
+    expect(typeof res.preview).toBe("string");
+    expect(res.message).toMatch(/importée silencieusement/);
+    expect(createdPlans.length).toBe(beforePlans);
+    expect(EXERCISES.length).toBe(beforeLib); // l'import n'a PAS eu lieu
   });
 
   it("planWorkout (dryRun) : valide SANS écrire (preview)", async () => {

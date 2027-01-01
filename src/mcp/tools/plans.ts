@@ -77,7 +77,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
                 .optional()
                 .describe("Référence **Garmin** : les clés `{ category, exerciseName }` du catalogue embarqué (résultat de `halex_search_exercises` source `garmin`)"),
               nolioExerciseId: z.string().optional().describe("Référence **Nolio** : l'id `exf_…` de l'exercice (résultat de `halex_search_exercises` source `nolio`)"),
-              quickcoachExerciseId: z.string().optional().describe("Référence **QuickCoach** : l'`_id` Mongo de l'exercice de la bibliothèque du coach (résultat de `halex_search_exercises` source `quickcoach`)"),
+              quickcoachExerciseId: z.string().optional().describe("Référence **QuickCoach** : l'`_id` Mongo de l'exercice — bibliothèque du coach **ou** catalogue intégré (résultat de `halex_search_exercises` source `quickcoach`) : un id de catalogue est planifiable directement (import silencieux dans la bibliothèque du coach, le flux natif de l'app)"),
               sets: z.number().int().min(1).max(10).optional().describe("Nombre de séries (1-10)"),
               reps: z
                 .union([z.number().int().min(0), z.array(z.number().int().min(0)).min(1).max(10)])

@@ -11,7 +11,7 @@ export function registerWorkoutTools(server: McpServer, filter: PrivacyFilter): 
       title: "Séances d'un athlète (par source, lecture en direct)",
       description:
         "Récupère les séances d'un athlète sur une plage de dates, LUES EN DIRECT de la plateforme " +
-        "(source unique pour les deux sources ; `planned` dérivée de la date : `date >= aujourd'hui`). " +
+        "(source unique pour les deux sources ; `planned` dérivée de la date : `date >= aujourd'hui`, jamais `true` pour une séance **réalisée**). " +
         "Jamais d'identifiant externe ni de donnée non autorisée par la politique de confidentialité.",
       inputSchema: {
         athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),

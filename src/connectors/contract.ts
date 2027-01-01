@@ -381,6 +381,13 @@ export interface RawWorkout {
   /** Détail série par série (masquable via `workouts.detail`). */
   detail: Record<string, unknown> | null;
   durationMin: number | null;
+  /**
+   * `true` = séance déjà **RÉALISÉE** côté plateforme (QuickCoach : le plan
+   * porte un `statusCompleteDate`). Le pare-feu ne la marquera **JAMAIS**
+   * `planned` (le `completed` contrecarre l'heuristique `date >= aujourd'hui`
+   * — une complétion d'aujourd'hui n'est pas une séance future).
+   */
+  completed?: boolean;
   /** PII brute éventuelle (nom de l'athlète tel que la plateforme l'appelle) — jamais exposée. */
   rawAthleteLabel?: string;
   /**

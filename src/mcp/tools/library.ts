@@ -43,7 +43,8 @@ export function registerLibraryTools(server: McpServer, planner: Planner): void 
             "Source de la bibliothèque : « trainheroic » (défaut — la bibliothèque du compte, y compris les exercices du coach), " +
               "« garmin » (catalogue embarqué : nom / catégorie / groupe musculaire → { category, exerciseName }), " +
               "« nolio » (catalogue `GET /library/exercises/` → `exf_…`) " +
-              "ou « quickcoach » (bibliothèque du coach → `quickcoachExerciseId`, l'`_id` Mongo de l'exercice).",
+              "ou « quickcoach » (bibliothèque du coach **et** catalogue intégré → `quickcoachExerciseId`, l'`_id` Mongo de l'exercice — " +
+              "les variantes du catalogue sont planifiables directement : `halex_plan_workout` les importe silencieusement dans la bibliothèque du coach).",
           ),
         query: z
           .string()
