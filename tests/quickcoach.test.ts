@@ -168,6 +168,8 @@ const published: Record<string, unknown>[] = []; // les `workout.publishWorkoutT
 const workoutRows: Record<string, string[]> = {};
 /** Les mutations `workoutDetails.update*` (par ordre). */
 const detailMutations: Record<string, unknown>[] = [];
+/** Les `workout.updateNotes` (les **notes globales** du plan). */
+const noteUpdates: Record<string, unknown>[] = [];
 /** Les `_id` de lignes qui existent (le check de scope des mutations). */
 function rowExists(id: string | undefined): boolean {
   return Object.values(workoutRows).some((rows) => rows.includes(id ?? ""));
@@ -239,10 +241,10 @@ beforeAll(async () => {
         // le plan est créé **vide** (pas de `details`). Le `result` :
         // `{ res: "Success", _id }`. Le plan porte des **lignes**
         // `workoutDetails` (l'app les remplit par les mutations
-        // `workoutDetails.update*`) — le **nombre** de lignes à la création
-        // n'est **pas** fixé par les trames capturées : l'émulé en pose 3
-        // (le plan de test en a besoin de 2).
-        workoutRows[planId] = [`${planId}:1`, `${planId}:2`, `${planId}:3`];
+        // `workoutDetails.update*`) — le plan est créé avec **6 lignes
+        // vides** (live) : l'émulé en pose 6 (au-delà de 6 exercices,
+        // `detail.insert` en ajoute — trame live).
+        workoutRows[planId] = [`${planId}:1`, `${planId}:2`, `${planId}:3`, `${planId}:4`, `${planId}:5`, `${planId}:6`];
         createdPlans.push({ planId, body: b });
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ res: "Success", _id: planId }));
@@ -515,6 +517,26 @@ beforeAll(async () => {
             if (!rowExists(p?._id)) err("ligne inconnue");
             detailMutations.push({ op: "movement", ...p });
             result(null);
+          } else if (name === "detail.insert") {
+            // L'**ajout** d'une ligne vide au plan — la trame **live** :
+            // `params: [{ planId }]` (méthode plain DDP). Le plan est créé
+            // avec **6 lignes vides** : au-delà de 6 exercices, l'app
+            // ajoute des lignes. L'émulé : une nouvelle ligne vide (le
+            // `result` n'est **pas** capturé — le connecteur **re-lit**
+            // `named_query_getWorkoutDetails`).
+            const p = params[0] as { planId?: string };
+            if (!createdPlans.some((x) => x.planId === p?.planId)) err("plan inconnu");
+            const rows = workoutRows[p?.planId ?? ""] ?? [];
+            rows.push(`${p?.planId}:${rows.length + 1}`);
+            result(null);
+          } else if (name === "workout.updateNotes") {
+            // Les **notes globales** du plan — la trame **live** :
+            // `params: [{ _id, notes }]` — le `notes` est du **HTML**
+            // (l'éditeur riche de l'app : `"<p>test</p>"`).
+            const p = params[0] as { _id?: string; notes?: string };
+            if (!createdPlans.some((x) => x.planId === p?._id)) err("plan inconnu");
+            noteUpdates.push({ _id: p?._id, notes: p?.notes });
+            result(null);
           } else if (name === "workoutDetails.updateField") {
             // Un **champ** de la ligne — la forme **live** : `{ _id, field,
             // value }` — les `value` sont des **chaînes** (`"10"`, `"3"`,
@@ -747,6 +769,54 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(EXERCISES.length).toBe(before); // PAS de nouvelle ligne (conflit)
     const mov = detailMutations.find((m) => m.op === "movement" && m.exerciseId === "ex-squat") as { movement?: string } | undefined;
     expect(mov?.movement).toBe("Squat - BOSU");
+  });
+
+  it("planWorkout : 7 exercices (> 6 lignes de départ) → detail.insert + les 7 lignes remplies", async () => {
+    // Le plan est créé avec **6 lignes vides** (live) : le 7ᵉ exercice
+    // exige `detail.insert { planId }` (la trame **live** — méthode
+    // plain DDP) — puis la **re-lecture** des lignes (le `result` de
+    // `detail.insert` n'est pas capturé) et les mutations sur les
+    // **7** lignes.
+    const exs = Array.from({ length: 7 }, (_, i) => ({
+      quickcoachExerciseId: EXERCISES[i % EXERCISES.length]!._id,
+      sets: 3,
+      reps: 5 + i,
+    }));
+    const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
+      name: "Force long",
+      date: "2026-12-29",
+      exercises: exs,
+    });
+    expect(res.ok).toBe(true);
+    const wid = res.externalEventId!;
+    // Le **`detail.insert`** est servi (6 lignes de départ → 1 insert).
+    expect(ddpLog).toContain("detail.insert");
+    // Le plan porte **7** lignes (6 + 1 insérée).
+    expect((workoutRows[wid] ?? []).length).toBe(7);
+    // Les **7** lignes sont remplies (une `movement` par ligne).
+    for (const rowId of workoutRows[wid] ?? []) {
+      const mov = detailMutations.find((m) => m.op === "movement" && m._id === rowId) as { movement?: string } | undefined;
+      expect(mov?.movement).toBeTruthy();
+    }
+    // La **publication** du plan (7 exercices).
+    expect(published.find((p) => p.workoutId === wid)).toBeTruthy();
+  });
+
+  it("planWorkout : description → workout.updateNotes (les notes globales du plan, HTML)", async () => {
+    // La `description` de la demande → les **notes globales** du plan :
+    // `workout.updateNotes { _id, notes }` (trame **live** :
+    // `notes: "<p>test</p>"` — du **HTML** : une ligne = un `<p>`),
+    // **avant** la publication.
+    const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
+      name: "Force notes",
+      date: "2026-12-29",
+      description: "Réveil musculaire.\nAller-y progressif.",
+      exercises: [{ quickcoachExerciseId: "ex-squat", sets: 3, reps: 5 }],
+    });
+    expect(res.ok).toBe(true);
+    expect(ddpLog).toContain("workout.updateNotes");
+    const note = noteUpdates.find((n) => n._id === res.externalEventId) as { notes?: string } | undefined;
+    expect(note?.notes).toBe("<p>Réveil musculaire.</p><p>Aller-y progressif.</p>");
   });
 
   it("planWorkout : référence inconnue (ni bibliothèque ni catalogue) → échec lisible, rien d'écrit", async () => {

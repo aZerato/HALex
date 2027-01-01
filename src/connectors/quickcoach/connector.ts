@@ -879,8 +879,14 @@ export const quickcoachConnector: PlatformConnector = {
     //     exerciseId }` (le **titre** de la bibliothèque + l'`_id` de
     //     l'exercice) + `workoutDetails.updateField { _id, field, value }`
     //     pour `reps`/`sets`/`rest` (les `value` sont des **chaînes** :
-    //     `"10"`, `"3"`, `"90sec"`).
-    //  4. **publication** : `workout.publishWorkoutToClient { clientId,
+    //     `"10"`, `"3"`, `"90sec"`). Le plan est créé avec **6 lignes
+    //     vides** (live) — les exercices **au-delà** sont **ajoutés** par
+    //     `detail.insert { planId }` (méthode **plain** DDP, trame live) +
+    //     re-lecture des lignes.
+    //  4. **notes globales** du plan : `workout.updateNotes { _id, notes }`
+    //     (le `notes` est du **HTML** — trame live : `"<p>test</p>"`) — si
+    //     la demande porte une `description`.
+    //  5. **publication** : `workout.publishWorkoutToClient { clientId,
     //     workoutId }` (méthode **plain** DDP).
     const ep = epFor(creds);
     const headers = browserHeaders(creds.autologin_token!, ep.origin);
@@ -915,17 +921,32 @@ export const quickcoachConnector: PlatformConnector = {
     const detailRows = (await client.call("named_query_getWorkoutDetails", [
       { filters: { workoutId }, options: { sort: { order: 1, suborder: 1 } } },
     ])) as { _id?: string }[];
-    const startRows = Array.isArray(detailRows) ? detailRows : [];
+    let planRows = Array.isArray(detailRows) ? detailRows : [];
     const exs: PlannedExercise[] = plan.exercises ?? [];
-    if (startRows.length < exs.length) {
-      // Le plan est créé mais vide : sans les lignes de départ, on ne peut
-      // PAS ajouter les exercices (la mutation porte le `_id` d'une
-      // ligne). Échec lisible (le plan vide reste à nettoyer côté app).
-      throw new Error(`QuickCoach : le plan a été créé mais ne porte PAS de lignes de départ (attendu : ${exs.length}, trouvé : ${startRows.length}) — impossible d'ajouter les exercices.`);
+    // Le plan est créé avec **6 lignes vides** (live) : au-delà, on
+    // **ajoute** les lignes manquantes — la méthode **live**
+    // `detail.insert { planId }` (trame devtools) — puis on **re-lit**
+    // les lignes (le `result` de `detail.insert` n'est **pas** capturé :
+    // la re-lecture triée `{ order: 1, suborder: 1 }` est la source de
+    // vérité, les lignes insérées portent l'`order` le plus grand).
+    if (planRows.length < exs.length) {
+      for (let i = 0; i < exs.length - planRows.length; i++) {
+        await client.call("detail.insert", [{ planId: workoutId }]);
+      }
+      const moreRows = (await client.call("named_query_getWorkoutDetails", [
+        { filters: { workoutId }, options: { sort: { order: 1, suborder: 1 } } },
+      ])) as { _id?: string }[];
+      planRows = Array.isArray(moreRows) ? moreRows : [];
+    }
+    if (planRows.length < exs.length) {
+      // Sans les lignes manquantes, on ne peut PAS ajouter les exercices
+      // (la mutation porte le `_id` d'une ligne). Échec lisible (le
+      // plan reste à nettoyer côté app).
+      throw new Error(`QuickCoach : le plan ne porte pas assez de lignes (attendu : ${exs.length}, trouvé : ${planRows.length}) — impossible d'ajouter les exercices.`);
     }
     for (let i = 0; i < exs.length; i++) {
       const e = exs[i]!;
-      const row = startRows[i];
+      const row = planRows[i];
       if (row?._id == null) {
         throw new Error("QuickCoach : la ligne du plan ne porte pas de `_id` — impossible d'ajouter l'exercice.");
       }
@@ -962,6 +983,20 @@ export const quickcoachConnector: PlatformConnector = {
       if (e.rest != null) {
         await client.call("workoutDetails.updateField", [{ _id: row._id, field: "rest", value: `${e.rest}sec` }]);
       }
+    }
+    // Les **notes globales** du plan — la méthode **live**
+    // `workout.updateNotes { _id, notes }` (trame devtools :
+    // `notes: "<p>test</p>"` — le `notes` est du **HTML**, l'éditeur riche
+    // de l'app) : la `description` de la demande → une ligne = un `<p>`.
+    const desc = plan.description?.trim();
+    if (desc) {
+      const html = desc
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => `<p>${l.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`)
+        .join("");
+      await client.call("workout.updateNotes", [{ _id: workoutId, notes: html }]);
     }
     // La **publication** live : DDP `workout.publishWorkoutToClient`.
     await client.call("workout.publishWorkoutToClient", [

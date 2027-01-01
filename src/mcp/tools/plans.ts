@@ -67,7 +67,7 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         durationMin: z.number().int().min(5).max(720).optional().describe("Durée en minutes"),
         distanceKm: z.number().min(0.1).max(400).optional().describe("Distance en km"),
         rpe: z.number().int().min(0).max(10).optional().describe("RPE cible (0-10)"),
-        description: z.string().max(1000).optional().describe("Description libre (visible par l'athlète)"),
+        description: z.string().max(1000).optional().describe("Description libre (visible par l'athlète) — QuickCoach : les **notes globales** du plan (le `workout.updateNotes` de l'app)"),
         exercises: z
           .array(
             z.object({
