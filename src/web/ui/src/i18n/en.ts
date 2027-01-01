@@ -253,6 +253,23 @@ const en: Record<TKey, string> = {
   "ath.errNoAccount": "No account discovered.",
   "ath.errBlank": "Real name and pseudonym are required to create the record.",
 
+  // ——— QuickCoach plans: listing + deletion (destructive write) ———
+  "ath.qcPlansBtn": "Plans",
+  "ath.qcPlansBtnTitle":
+    "List the client's QuickCoach plans and delete one (validation is done by typing the exact title)",
+  "ath.qcPlansTitle": "QuickCoach plans · {alias}",
+  "ath.qcPlansLoading": "Loading the client's plans…",
+  "ath.qcPlansBody":
+    "The client's plans as they appear in the QuickCoach app. Deleting a plan is final and cannot be undone.",
+  "ath.qcPlansEmpty": "No plans.",
+  "ath.qcPlanDelete": "Delete",
+  "ath.qcPlanDeleteTitle": "Delete the plan « {title} »",
+  "ath.qcPlanDeleteBody":
+    "This operation permanently deletes the plan « {title} » from the client's QuickCoach. It cannot be undone.",
+  "ath.qcPlanDeleteHint":
+    "The typed title must be IDENTICAL to the plan's title — at the slightest difference (or typo), NOTHING is deleted.",
+  "ath.qcPlanDeleteField": "Type the plan's exact title to confirm",
+
   // ——— Screen 3: Data governance & confidentiality ———
   "priv.catWorkouts": "Workouts",
   "priv.catMetrics": "Biometrics / Readiness",

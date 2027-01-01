@@ -179,6 +179,14 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
   // Supprimer une connexion Garmin (clé API OU SSO) : purge les identifiants
   // chiffrés + le compte + la liaison de la fiche (cascade SQLite).
   const [confirmDeleteConn, setConfirmDeleteConn] = useState<{ connectionId: string; label: string } | null>(null);
+  // Plans QuickCoach — listing des plans du client + suppression (ÉCRITURE
+  // destructive, API privée). La validation : le coach LISTE les plans, en
+  // CHOISIT un, et TAPER LE TITRE EXACT dans la modale (l'API exige title +
+  // confirmTitle IDENTIQUES + un seul match — sinon RIEN n'est supprimé).
+  const [qcPlans, setQcPlans] = useState<{ athleteId: string; alias: string; plans: { planId: string; title: string }[] } | null>(null);
+  const [qcPlansBusy, setQcPlansBusy] = useState(false);
+  const [qcDelete, setQcDelete] = useState<{ planId: string; title: string } | null>(null);
+  const [qcDeleteConfirm, setQcDeleteConfirm] = useState("");
   // Créer une fiche VIDE (pseudo, sans aucun compte lié) — porte d'entrée
   // « personne sans compte plateforme pour l'instant ».
   const [newBlank, setNewBlank] = useState(false);
@@ -351,6 +359,59 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
     try {
       await api.del(`/api/v1/connections/${connId}`);
       await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  /**
+   * LISTE les plans QuickCoach du client (lecture) — le listing tel que
+   * vu dans l'app (titres). Le coach en CHOISIT un, puis valide la
+   * suppression en TAPANT LE TITRE EXACT : l'API re-vérifie (titre +
+   * confirmation IDENTIQUES + un seul match exact — sinon RIEN n'est
+   * supprimé).
+   */
+  async function openQcPlans(a: AthleteRow) {
+    setQcPlans({ athleteId: a.id, alias: a.alias, plans: [] });
+    setQcPlansBusy(true);
+    setError("");
+    try {
+      const out = await api.get<{ alias: string; plans: { planId: string; title: string }[] }>(
+        `/api/v1/athletes/${a.id}/quickcoach/plans`,
+      );
+      setQcPlans({ athleteId: a.id, alias: a.alias, plans: out.plans });
+    } catch (e) {
+      setQcPlans(null);
+      setError((e as Error).message);
+    } finally {
+      setQcPlansBusy(false);
+    }
+  }
+
+  /**
+   * SUPPRIME le plan QuickCoach choisi (ÉCRITURE destructive). Le titre
+   * saisi EST la validation : `title` (le vrai titre du plan, issu du
+   * listing) + `confirmTitle` (ce que le coach a tapé) — l'API refuse au
+   * moindre écart (un seul match exact). Le listing est rafraîchi après.
+   */
+  async function doDeleteQcPlan() {
+    if (!qcDelete || !qcPlans) return;
+    const title = qcDelete.title;
+    const athleteId = qcPlans.athleteId;
+    const alias = qcPlans.alias;
+    const confirm = qcDeleteConfirm;
+    setQcDelete(null);
+    setQcDeleteConfirm("");
+    setError("");
+    try {
+      await api.post<{ ok: boolean }>(
+        `/api/v1/athletes/${athleteId}/quickcoach/plans/delete`,
+        { title, confirmTitle: confirm },
+      );
+      const out = await api.get<{ alias: string; plans: { planId: string; title: string }[] }>(
+        `/api/v1/athletes/${athleteId}/quickcoach/plans`,
+      );
+      setQcPlans({ athleteId, alias, plans: out.plans });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -716,13 +777,28 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
                                     </button>
                                   </>
                                 ) : (
-                                  <button
-                                    onClick={() => setConfirmUnlink({ athlete: a, acc })}
-                                    title={t("ath.unlinkTitle", { code: a.opaque_code })}
-                                    className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
-                                  >
-                                    {t("ath.unlink")}
-                                  </button>
+                                  <>
+                                    {/* Plans QuickCoach : le listing des plans
+                                        du client + la suppression (ÉCRITURE
+                                        destructive, API privée — le titre
+                                        saisi est la validation). */}
+                                    {acc.source === "quickcoach" && (
+                                      <button
+                                        onClick={() => void openQcPlans(a)}
+                                        title={t("ath.qcPlansBtnTitle")}
+                                        className="font-mono text-[10px] tracking-[0.12em] uppercase text-exposed/70 hover:text-exposed transition-colors"
+                                      >
+                                        {t("ath.qcPlansBtn")}
+                                      </button>
+                                    )}
+                                    <button
+                                      onClick={() => setConfirmUnlink({ athlete: a, acc })}
+                                      title={t("ath.unlinkTitle", { code: a.opaque_code })}
+                                      className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                                    >
+                                      {t("ath.unlink")}
+                                    </button>
+                                  </>
                                 )}
                               </div>
                             </div>
@@ -889,6 +965,86 @@ export function Athletes({ onOpenPrivacy }: { onOpenPrivacy: (athleteId: string)
             </Btn>
             <Btn kind="danger" onClick={() => void doDeleteConn()}>
               {t("ath.delConnBtn")}
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale : LISTING des plans QuickCoach du client (lecture) — le
+          coach CHOISIT un plan, puis valide la suppression en TAPANT LE
+          TITRE EXACT (ÉCRITURE destructive, API privée : un seul match
+          exact, sinon RIEN n'est supprimé). */}
+      {qcPlans && (
+        <Modal title={t("ath.qcPlansTitle", { alias: qcPlans.alias })} onClose={() => setQcPlans(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-4 leading-relaxed">
+            {t("ath.qcPlansBody")}
+          </p>
+          {qcPlansBusy ? (
+            <div className="mb-4 flex items-center gap-3 border hairline bg-ink-800 px-3 py-2">
+              <Spinner size={14} />
+              <p className="font-mono text-[10px] tracking-[0.15em] uppercase animate-pulse">
+                {t("ath.qcPlansLoading")}
+              </p>
+            </div>
+          ) : qcPlans.plans.length === 0 ? (
+            <p className="font-mono text-xs text-paper-faint mb-4">{t("ath.qcPlansEmpty")}</p>
+          ) : (
+            <ul className="mb-4 space-y-2">
+              {qcPlans.plans.map((p) => (
+                <li key={p.planId} className="flex items-center justify-between gap-3 border hairline px-3 py-2">
+                  <span className="font-mono text-sm text-paper">{p.title}</span>
+                  <button
+                    onClick={() => {
+                      setQcDelete({ planId: p.planId, title: p.title });
+                      setQcDeleteConfirm("");
+                    }}
+                    title={t("ath.qcPlanDeleteTitle", { title: p.title })}
+                    className="font-mono text-[10px] tracking-[0.12em] uppercase text-signal/70 hover:text-signal transition-colors"
+                  >
+                    {t("ath.qcPlanDelete")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setQcPlans(null)}>
+              {t("common.close")}
+            </Btn>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modale : CONFIRMATION de la suppression d'un plan QuickCoach —
+          le coach tape le TITRE EXACT (le bouton est inerte tant que la
+          saisie n'est pas identique ; l'API re-vérifie côté serveur). */}
+      {qcDelete && (
+        <Modal title={t("ath.qcPlanDeleteTitle", { title: qcDelete.title })} onClose={() => setQcDelete(null)}>
+          <p className="font-mono text-xs text-paper-dim mb-3 leading-relaxed">
+            {t("ath.qcPlanDeleteBody", { title: qcDelete.title })}
+          </p>
+          <p className="text-signal font-mono text-xs leading-relaxed mb-5">
+            {t("ath.qcPlanDeleteHint", { title: qcDelete.title })}
+          </p>
+          <Field label={t("ath.qcPlanDeleteField")}>
+            <input
+              className={inputClass}
+              value={qcDeleteConfirm}
+              onChange={(e) => setQcDeleteConfirm(e.target.value)}
+              placeholder={qcDelete.title}
+              autoFocus
+            />
+          </Field>
+          <div className="mt-5 flex items-center justify-end gap-3">
+            <Btn kind="ghost" onClick={() => setQcDelete(null)}>
+              {t("common.cancel")}
+            </Btn>
+            <Btn
+              kind="danger"
+              onClick={() => void doDeleteQcPlan()}
+              disabled={qcDeleteConfirm !== qcDelete.title}
+            >
+              {t("common.delete")}
             </Btn>
           </div>
         </Modal>

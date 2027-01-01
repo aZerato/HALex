@@ -163,6 +163,8 @@ const PERF_ROWS = [
 // --- Journal des requêtes (assertions de contrat) --------------------------
 const ddpLog: string[] = []; // noms des méthodes DDP servies.
 const createdPlans: { planId: string; body: Record<string, unknown> }[] = [];
+/** Les `POST /api/v2/plans/delete` (la **suppression** de plan). */
+const deletedPlans: { planId: string; coachId: string }[] = [];
 const published: Record<string, unknown>[] = []; // les `workout.publishWorkoutToClient`.
 /** Les lignes `workoutDetails` **vides** créées par `planCreate` (par plan). */
 const workoutRows: Record<string, string[]> = {};
@@ -170,11 +172,23 @@ const workoutRows: Record<string, string[]> = {};
 const detailMutations: Record<string, unknown>[] = [];
 /** Les `workout.updateNotes` (les **notes globales** du plan). */
 const noteUpdates: Record<string, unknown>[] = [];
+/** Les `workoutDetail.updateNotes` (la **note par exercice**). */
+const detailNoteUpdates: Record<string, unknown>[] = [];
+/** Les `workoutDetail.transformSuperset` (la **création** des supersets). */
+const supersetsTransformed: { first?: string; supersetId?: string }[] = [];
+/** Les `workoutDetail.injectSupersetItem` (les **injections** dans les supersets). */
+const supersetsInjected: { _id?: string; supersetId?: string; injectSuborder?: number }[] = [];
 /** Les `_id` de lignes qui existent (le check de scope des mutations). */
 function rowExists(id: string | undefined): boolean {
   return Object.values(workoutRows).some((rows) => rows.includes(id ?? ""));
 }
+/** La ligne `id` appartient-elle au plan `wid` ? (le `_id` de ligne = `${planId}:n`). */
+function rowOf(id: string | undefined, wid: string): boolean {
+  return (id ?? "").startsWith(`${wid}:`);
+}
 let planCounter = 0;
+/** Compteur des ids de superset émulés (le `result` de `transformSuperset`). */
+let supCounter = 0;
 
 // --- Load-balancer émulé (la session SockJS est par **instance**) -----------
 const NINST = 3;
@@ -248,6 +262,32 @@ beforeAll(async () => {
         createdPlans.push({ planId, body: b });
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ res: "Success", _id: planId }));
+      });
+      return;
+    }
+    if (req.method === "POST" && p === "/api/v2/plans/delete") {
+      // La **suppression** de plan — l'ampt **v2** (pas v1) : corps
+      // `{ planIds: [planId], coachId }` → `{ res: "Success", _ids }` (le
+      // cookie `autologin_token`, comme le `planCreate`). L'émulé : journalise
+      // (le `coachId` doit matcher — le check de scope de l'ampt).
+      if (!hasToken) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: "Coach not found" }));
+        return;
+      }
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        const b = JSON.parse(body) as { planIds?: string[]; coachId?: string };
+        if (b.coachId !== COACH_ID) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ message: "Coach mismatch" }));
+          return;
+        }
+        const ids = Array.isArray(b.planIds) ? b.planIds : [];
+        deletedPlans.push({ planId: ids[0] ?? "", coachId: b.coachId ?? "" });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ res: "Success", _ids: ids }));
       });
       return;
     }
@@ -537,6 +577,15 @@ beforeAll(async () => {
             if (!createdPlans.some((x) => x.planId === p?._id)) err("plan inconnu");
             noteUpdates.push({ _id: p?._id, notes: p?.notes });
             result(null);
+          } else if (name === "workoutDetail.updateNotes") {
+            // La **note par exercice** — la trame **live** :
+            // `params: [{ _id, exerciseId, notes }]` — `_id` = la **ligne**,
+            // `exerciseId` = l'`_id` de la bibliothèque, `notes` = du
+            // **HTML** (l'éditeur riche de l'app). L'émulé : journalise.
+            const p = params[0] as { _id?: string; exerciseId?: string; notes?: string };
+            if (!rowExists(p?._id)) err("ligne inconnue");
+            detailNoteUpdates.push({ _id: p?._id, exerciseId: p?.exerciseId, notes: p?.notes });
+            result(null);
           } else if (name === "workoutDetails.updateField") {
             // Un **champ** de la ligne — la forme **live** : `{ _id, field,
             // value }` — les `value` sont des **chaînes** (`"10"`, `"3"`,
@@ -544,6 +593,26 @@ beforeAll(async () => {
             const p = params[0] as { _id?: string; field?: string; value?: string };
             if (!rowExists(p?._id)) err("ligne inconnue");
             detailMutations.push({ op: "field", ...p });
+            result(null);
+          } else if (name === "workoutDetail.transformSuperset") {
+            // La **création** d'un superset — la méthode de l'app **courante**
+            // (absente du bundle v705) : `params: [{ _id }]` — la ligne devient
+            // le **1ᵉʳ item** d'un superset **nouveau** (un nouvel id est
+            // créé). Le `result` est l'**id du superset** (chaîne) : l'émulé en
+            // pose une (`sup-<n>`), journalisée.
+            const p = params[0] as { _id?: string };
+            if (!rowExists(p?._id)) err("ligne inconnue");
+            const sid = `sup-${++supCounter}`;
+            supersetsTransformed.push({ first: p?._id, supersetId: sid });
+            result(sid);
+          } else if (name === "workoutDetail.injectSupersetItem") {
+            // L'**injection** d'une ligne dans un superset — la trame **live** :
+            // `params: [{ _id, supersetId, injectSuborder }]` (le
+            // `injectSuborder` live = `200000`). L'émulé : journalise.
+            const p = params[0] as { _id?: string; supersetId?: string; injectSuborder?: number };
+            if (!rowExists(p?._id)) err("ligne inconnue");
+            if (!p?.supersetId) err("supersetId manquant");
+            supersetsInjected.push({ _id: p?._id, supersetId: p?.supersetId, injectSuborder: p?.injectSuborder });
             result(null);
           } else {
             err("méthode DDP inconnue");
@@ -718,11 +787,74 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(fieldOf("reps", "plan-1:2")).toBe("8");
     expect(fieldOf("sets", "plan-1:2")).toBe("3");
     expect(fieldOf("rest", "plan-1:2")).toBe("60sec");
+    // Les **superset(s)** : les deux exercices partagent le libellé « S1 »
+    // → `workoutDetail.transformSuperset` (la 1ʳᵉ ligne `plan-1:1`) +
+    // `workoutDetail.injectSupersetItem` (la 2ᵉ `plan-1:2`, l'`injectSuborder`
+    // live = `200000`). Les méthodes sont de l'app **courante** (absentes du
+    // bundle v705).
+    expect(ddpLog).toContain("workoutDetail.transformSuperset");
+    expect(ddpLog.filter((n) => n === "workoutDetail.injectSupersetItem").length).toBe(1);
+    expect(supersetsTransformed[0]!.first).toBe("plan-1:1");
+    expect(supersetsInjected[0]!._id).toBe("plan-1:2");
+    expect(supersetsInjected[0]!.supersetId).toBe(supersetsTransformed[0]!.supersetId);
+    expect(supersetsInjected[0]!.injectSuborder).toBe(200000);
     // La **publication** — la méthode **live** `workout.publishWorkoutToClient`
     // `{ clientId, workoutId }` (méthode plain DDP — trame devtools).
     expect(ddpLog).toContain("workout.publishWorkoutToClient");
     expect(published[0]!.clientId).toBe("c-1");
     expect(published[0]!.workoutId).toBe("plan-1");
+  });
+
+  it("planWorkout : 3 exercices (2 groupés + 1 seul) → UN superset (2 items), le 3ᵉ hors groupe", async () => {
+    // La séquelle [S, S, ∅] : les 2 premiers (même libellé « Squats »)
+    // forment le superset (transform + 1 injection) ; le 3ᵉ (sans libellé)
+    // reste une ligne ordinaire (pas d'injection).
+    const beforeT = supersetsTransformed.length;
+    const beforeI = supersetsInjected.length;
+    const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
+      name: "Jambes supersets",
+      date: "2026-12-28",
+      exercises: [
+        { quickcoachExerciseId: "ex-squat", sets: 4, reps: 5, rest: 90, superset: "Squats" },
+        { quickcoachExerciseId: "ex-dips", sets: 3, reps: 8, rest: 60, superset: "Squats" },
+        { quickcoachExerciseId: "ex-bench", sets: 4, reps: 5, rest: 90 },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    // Le transform porte la 1ʳᵉ ligne du groupe ; l'injection porte la 2ᵉ.
+    expect(supersetsTransformed.length).toBe(beforeT + 1);
+    expect(supersetsInjected.length).toBe(beforeI + 1);
+    const t = supersetsTransformed.at(-1)!;
+    const i = supersetsInjected.at(-1)!;
+    // Le groupe est les 2 **premiers** exercices (les lignes `…:1`/`…:2` du
+    // plan créé) — le 3ᵉ n'est **pas** injecté.
+    expect(i.supersetId).toBe(t.supersetId);
+    expect(i._id).not.toBe(t.first);
+    // Le 3ᵉ exercice (sans libellé) n'est **jamais** l'`_id` d'une injection.
+    const planId = createdPlans.at(-1)!.planId;
+    expect(i._id).toBe(`${planId}:2`);
+    expect(t.first).toBe(`${planId}:1`);
+  });
+
+  it("listPlans : les plans du client (named_query_getPlanOverview) → [{ planId, title }]", async () => {
+    const plans = await connector.listPlans!(TOKEN_CREDS(TOKEN), C1);
+    // Le **listing** porte TOUS les plans du client (y compris le « à venir » —
+    // pas seulement les terminés) : le `planId` = l'`_id` (la cible de
+    // `deletePlan`), le `title` = le titre du plan.
+    expect(plans.length).toBe(4);
+    expect(plans[0]!.planId).toBe("w-1");
+    expect(plans[0]!.title).toBe("Pectoraux");
+    expect(plans.map((p) => p.planId)).toEqual(["w-1", "w-2", "w-3", "w-4"]);
+  });
+
+  it("deletePlan : POST /api/v2/plans/delete (corps { planIds, coachId }) → res Success", async () => {
+    const del = await connector.deletePlan!(TOKEN_CREDS(TOKEN), C1, "w-1");
+    expect(del.ok).toBe(true);
+    // Le corps **live** : `{ planIds: [planId], coachId }` — l'émulé journalise
+    // (le `coachId` doit matcher — le check de scope de l'ampt).
+    expect(deletedPlans.length).toBeGreaterThan(0);
+    expect(deletedPlans.at(-1)!.planId).toBe("w-1");
+    expect(deletedPlans.at(-1)!.coachId).toBe(COACH_ID);
   });
 
   it("planWorkout : référence CATALOGUE → import silencieux + plan OK (pas d'étape « importez-le d'abord »)", async () => {
@@ -817,6 +949,33 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(ddpLog).toContain("workout.updateNotes");
     const note = noteUpdates.find((n) => n._id === res.externalEventId) as { notes?: string } | undefined;
     expect(note?.notes).toBe("<p>Réveil musculaire.</p><p>Aller-y progressif.</p>");
+  });
+
+  it("planWorkout : instruction → workoutDetail.updateNotes (la note PAR EXERCICE, HTML)", async () => {
+    // L'`instruction` d'un exercice → la **note par exercice** :
+    // `workoutDetail.updateNotes { _id, exerciseId, notes }` (trame
+    // **live** : `_id` = la **ligne**, `exerciseId` = l'`_id` de la
+    // bibliothèque, `notes` = du **HTML** — une ligne = un `<p>`).
+    // Distinct des **notes globales** du plan (`workout.updateNotes`).
+    const res = await connector.planWorkout!(TOKEN_CREDS(TOKEN), C1, {
+      name: "Force note exo",
+      date: "2026-12-29",
+      exercises: [
+        { quickcoachExerciseId: "ex-squat", sets: 3, reps: 5, instruction: "Pousse les genoux vers l'extérieur.\nMonte sur les orteils." },
+        { quickcoachExerciseId: "ex-bench", sets: 4, reps: 8 },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    // Une seule ligne porte une note (celle de `ex-squat`).
+    const wid = res.externalEventId!;
+    const noted = detailNoteUpdates.filter((n) => rowOf(n._id as string, wid));
+    expect(noted.length).toBe(1);
+    const note = noted[0] as { exerciseId?: string; notes?: string };
+    // L'`exerciseId` = l'`_id` de la **bibliothèque** (pas l'id de la ligne).
+    expect(note.exerciseId).toBe("ex-squat");
+    expect(note.notes).toBe("<p>Pousse les genoux vers l'extérieur.</p><p>Monte sur les orteils.</p>");
+    // La 2ᵉ ligne (ex-bench) : PAS de note (pas d'`instruction`).
+    expect(detailNoteUpdates.filter((n) => rowOf(n._id as string, wid) && (n as { exerciseId?: string }).exerciseId === "ex-bench").length).toBe(0);
   });
 
   it("planWorkout : référence inconnue (ni bibliothèque ni catalogue) → échec lisible, rien d'écrit", async () => {

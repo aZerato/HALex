@@ -2,7 +2,9 @@ import { z } from "zod";
 import type {
   ExerciseMatch,
   FieldManifestEntry,
+  PlanDeleteResult,
   PlanInput,
+  PlanRef,
   PlanResult,
   PlannedExercise,
   RawMetric,
@@ -10,7 +12,7 @@ import type {
 } from "../contract.js";
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
 import { isMockSource } from "../../config-loader.js";
-import { addWorkout, readMetrics, readWorkouts } from "../mock-state.js";
+import { addWorkout, readMetrics, readWorkouts, removeWorkout } from "../mock-state.js";
 import { DdpClient, browserHeaders } from "./ddp.js";
 import {
   captureSession,
@@ -538,6 +540,138 @@ function validateQuickcoachPlan(plan: PlanInput): string | null {
   return null;
 }
 
+/**
+ * Texte → **HTML** des **notes** QuickCoach (l'éditeur riche de l'app —
+ * trames live : `workout.updateNotes` (les notes **globales** du plan) et
+ * `workoutDetail.updateNotes` (la note **par exercice**) portent du **HTML**
+ * : `"<p>test</p>"`). Une **ligne** du texte = un `<p>` ; les entités sont
+ * échappées (le texte est du `instruction`/`description` de la demande —
+ * jamais de HTML brut d'un tiers).
+ */
+function qcNotesHtml(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => `<p>${l.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`)
+    .join("");
+}
+
+/**
+ * **Groupes de superset** d'une planification QuickCoach — les **séquelles
+ * consécutives** d'exercices qui partagent le même libellé `superset` (non
+ * vide). Une séquelle de **deux** exercices ou plus forme un superset (un seul
+ * exercice n'en est pas un — il reste une ligne ordinaire). Renvoie les
+ * plages d'indices `[start, end)` des groupes, dans l'ordre du plan.
+ */
+function supersetGroups(exs: PlannedExercise[]): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  let i = 0;
+  while (i < exs.length) {
+    const label = (exs[i]!.superset ?? "").trim();
+    if (!label) {
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < exs.length && (exs[j]!.superset ?? "").trim() === label) j++;
+    if (j - i >= 2) out.push({ start: i, end: j });
+    i = j;
+  }
+  return out;
+}
+
+/**
+ * L'**id du superset** renvoyé par `transformSuperset` — la méthode est de
+ * l'app **courante** (absente du bundle v705 de référence) : le `result` est
+ * traité comme l'id du superset créé (une **chaîne**, ou un **objet** portant
+ * l'`_id`/`supersetId`). `null` si non interprétable (le **repli** de
+ * `createSuperset` re-lit alors les lignes du plan).
+ */
+function extractSupersetId(res: unknown): string | null {
+  if (typeof res === "string" && res.length > 0) return res;
+  if (res && typeof res === "object") {
+    const o = res as Record<string, unknown>;
+    if (typeof o._id === "string" && o._id.length > 0) return o._id;
+    if (typeof o.supersetId === "string" && o.supersetId.length > 0) return o.supersetId;
+  }
+  return null;
+}
+
+/**
+ * Les **`_id` des en-têtes de superset** d'un plan — les lignes
+ * `named_query_getWorkoutDetails` avec `superset === "true"` (la ligne
+ * d'en-tête, **sans** `movement`). Sert le **repli** de `createSuperset`
+ * (l'en-tête **nouveau** par différence avant/après).
+ */
+async function readSupersetHeaderIds(client: DdpClient, workoutId: string): Promise<string[]> {
+  const rows = (await client.call("named_query_getWorkoutDetails", [
+    { filters: { workoutId }, options: { sort: { order: 1, suborder: 1 } } },
+  ])) as WorkoutDetailRow[];
+  return (Array.isArray(rows) ? rows : [])
+    .filter((r) => r.superset === "true")
+    .map((r) => r._id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
+/**
+ * **Crée un superset** à partir d'une 1ʳᵉ ligne — la méthode **live**
+ * `workoutDetail.transformSuperset { _id }` : la ligne devient le **1ᵉʳ
+ * item** du superset (un **nouvel** id est créé — l'en-tête
+ * `superset: "true"`, sans `movement`). Renvoie l'**id du superset** (la
+ * cible des `injectSupersetItem` suivants) : le `result` s'il est lisible,
+ * sinon le **repli** (re-lecture des lignes — l'en-tête nouveau par
+ * différence avant/après).
+ */
+async function createSuperset(client: DdpClient, workoutId: string, firstRowId: string): Promise<string> {
+  const before = await readSupersetHeaderIds(client, workoutId);
+  const res = await client.call("workoutDetail.transformSuperset", [{ _id: firstRowId }]);
+  const direct = extractSupersetId(res);
+  if (direct) return direct;
+  const after = await readSupersetHeaderIds(client, workoutId);
+  const fresh = after.find((id) => !before.includes(id));
+  if (fresh) return fresh;
+  throw new Error(
+    "QuickCoach : « transformSuperset » n'a pas renvoyé d'id de superset lisible (ni dans le `result`, ni de nouvel en-tête à la re-lecture) — impossible de grouper les lignes en superset.",
+  );
+}
+
+/**
+ * **Groupe les exercices** en superset(s) — la suite du flux d'écriture, une
+ * fois les lignes **remplies** (le superset opère sur des lignes porteuses).
+ * Pour chaque séquelle de deux exercices ou plus partageant un libellé
+ * `superset` :
+ *  - `workoutDetail.transformSuperset { _id: 1ʳᵉ ligne }` → l'id du superset
+ *    (la 1ʳᵉ ligne devient le 1ᵉʳ item) ;
+ *  - `workoutDetail.injectSupersetItem { _id, supersetId, injectSuborder }`
+ *    pour **chaque** ligne suivante (le `injectSuborder` live = `200000`).
+ * Les méthodes sont de l'app **courante** (absentes du bundle v705) — un échec
+ * remonte en message lisible (les lignes restent remplies, non groupées).
+ */
+async function applySupersets(
+  client: DdpClient,
+  workoutId: string,
+  planRows: { _id?: string }[],
+  exs: PlannedExercise[],
+): Promise<void> {
+  for (const g of supersetGroups(exs)) {
+    const first = planRows[g.start];
+    if (first?._id == null) {
+      throw new Error("QuickCoach : la 1ʳᵉ ligne du superset ne porte pas de `_id` — impossible de le créer.");
+    }
+    const supersetId = await createSuperset(client, workoutId, first._id);
+    for (let k = g.start + 1; k < g.end; k++) {
+      const row = planRows[k];
+      if (row?._id == null) {
+        throw new Error("QuickCoach : une ligne du superset ne porte pas de `_id` — impossible de la regrouper.");
+      }
+      await client.call("workoutDetail.injectSupersetItem", [
+        { _id: row._id, supersetId, injectSuborder: 200000 },
+      ]);
+    }
+  }
+}
+
 /** DRY-RUN / récapitulatif QuickCoach — jamais d'id externe. */
 function quickcoachPlanPreview(plan: PlanInput): string {
   const parts = (plan.exercises ?? []).map((e) => `${e.sets ?? 1} × ${e.reps ?? "?"} ${e.quickcoachExerciseId ?? "?"}`);
@@ -886,7 +1020,14 @@ export const quickcoachConnector: PlatformConnector = {
     //  4. **notes globales** du plan : `workout.updateNotes { _id, notes }`
     //     (le `notes` est du **HTML** — trame live : `"<p>test</p>"`) — si
     //     la demande porte une `description`.
-    //  5. **publication** : `workout.publishWorkoutToClient { clientId,
+    //  5. **superset(s)** : les séquelles d'exercices qui partagent un
+    //     libellé `superset` sont groupées **une fois les lignes remplies** —
+    //     `workoutDetail.transformSuperset { _id: 1ʳᵉ ligne }` (la 1ʳᵉ
+    //     ligne devient le 1ᵉʳ item d'un superset **nouveau**) puis
+    //     `workoutDetail.injectSupersetItem { _id, supersetId,
+    //     injectSuborder: 200000 }` pour chaque ligne suivante (les méthodes
+    //     de l'app **courante** — absentes du bundle v705).
+    //  6. **publication** : `workout.publishWorkoutToClient { clientId,
     //     workoutId }` (méthode **plain** DDP).
     const ep = epFor(creds);
     const headers = browserHeaders(creds.autologin_token!, ep.origin);
@@ -983,20 +1124,34 @@ export const quickcoachConnector: PlatformConnector = {
       if (e.rest != null) {
         await client.call("workoutDetails.updateField", [{ _id: row._id, field: "rest", value: `${e.rest}sec` }]);
       }
+      // La **note par exercice** — la méthode **live**
+      // `workoutDetail.updateNotes { _id, exerciseId, notes }` (trame
+      // devtools : `_id` = la **ligne**, `exerciseId` = l'`_id` de la
+      // bibliothèque, `notes` = du **HTML**). L'`instruction` de la
+      // demande = la note visible par l'athlète (le tempo, l'enchaînement,
+      // la technique — trame live : « 1. Set Up: … 2. Squat: … »).
+      const ins = e.instruction?.trim();
+      if (ins) {
+        await client.call("workoutDetail.updateNotes", [
+          { _id: row._id, exerciseId: libId, notes: qcNotesHtml(ins) },
+        ]);
+      }
     }
+    // Les **superset(s)** — les séquelles d'exercices qui partagent un
+    // libellé `superset` sont groupées **une fois les lignes remplies** :
+    // `workoutDetail.transformSuperset { _id: 1ʳᵉ ligne }` (la 1ʳᵉ ligne
+    // devient le 1ᵉʳ item d'un superset **nouveau**) puis
+    // `workoutDetail.injectSupersetItem { _id, supersetId, injectSuborder }`
+    // pour chaque ligne suivante (les méthodes de l'app **courante** —
+    // absentes du bundle v705).
+    await applySupersets(client, workoutId, planRows, exs);
     // Les **notes globales** du plan — la méthode **live**
     // `workout.updateNotes { _id, notes }` (trame devtools :
     // `notes: "<p>test</p>"` — le `notes` est du **HTML**, l'éditeur riche
     // de l'app) : la `description` de la demande → une ligne = un `<p>`.
     const desc = plan.description?.trim();
     if (desc) {
-      const html = desc
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((l) => `<p>${l.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`)
-        .join("");
-      await client.call("workout.updateNotes", [{ _id: workoutId, notes: html }]);
+      await client.call("workout.updateNotes", [{ _id: workoutId, notes: qcNotesHtml(desc) }]);
     }
     // La **publication** live : DDP `workout.publishWorkoutToClient`.
     await client.call("workout.publishWorkoutToClient", [
@@ -1009,5 +1164,73 @@ export const quickcoachConnector: PlatformConnector = {
       name: plan.name,
       message: `Séance « ${plan.name} » planifiée sur QuickCoach (plan créé, exercices ajoutés et publié au client — pas daté).`,
     };
+  },
+
+  /**
+   * **LISTE** les plans du client (lecture) — la même query que
+   * `fetchWorkouts` : `named_query_getPlanOverview { filters: { clientId } }`
+   * (la **liste live** des plans du client). Une ligne = un plan
+   * (`{ _id, title, clientId, statusCompleteDate? }`) → HALex renvoie
+   * `{ planId, title }` (le `planId` = l'`_id`, la **cible** de
+   * `deletePlan`). Sert la **suppression de plan** de la UI Coach (le
+   * listing + la validation par titre).
+   */
+  async listPlans(credsRaw: Record<string, string>, account: PlatformAccountRef): Promise<PlanRef[]> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase()) {
+      // Brouillon : les « plans » du compte = les séances du mock (l'id =
+      // l'`externalWorkoutId`, le titre). Zéro réseau.
+      const list = readWorkouts("quickcoach", account.externalId, "strength");
+      return list.map((w) => ({ planId: w.externalWorkoutId, title: w.title }));
+    }
+    const { client } = await liveClient(creds);
+    const rows = (await client.call("named_query_getPlanOverview", [
+      { filters: { clientId: account.externalId } },
+    ])) as PlanOverviewRow[];
+    return (Array.isArray(rows) ? rows : [])
+      .filter((r) => typeof r._id === "string")
+      .map((r) => ({ planId: r._id as string, title: (r.title ?? "").trim() }));
+  },
+
+  /**
+   * **SUPPRIME** un plan du client (ÉCRITURE **destructive**) — l'ampt
+   * `POST /api/v2/plans/delete` (**v2**, pas v1) : corps
+   * `{ planIds: [planId], coachId }` → `{ res: "Success", _ids }` (le cookie
+   * `autologin_token`, comme le `planCreate`). La **validation** (titre →
+   * `planId`, confirmation du demandeur) est faite **en amont** (l'API
+   * privée, scopée au coach) : ici on ne fait que l'appel plateforme.
+   */
+  async deletePlan(credsRaw: Record<string, string>, account: PlatformAccountRef, planId: string): Promise<PlanDeleteResult> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase()) {
+      const ok = removeWorkout("quickcoach", account.externalId, "strength", planId);
+      return { ok, message: ok ? "Plan supprimé (brouillon)." : "Aucun plan à supprimer (brouillon)." };
+    }
+    const ep = epFor(creds);
+    // Le `coachId` vient du resume (la `liveClient` ouvre la session DDP —
+    // seul le `coachId` est requis ici : la suppression est un appel **ampt**,
+    // pas du DDP).
+    const { coachId } = await liveClient(creds);
+    const headers = browserHeaders(creds.autologin_token!, ep.origin);
+    const res = await fetch(`${ep.amptBase}/api/v2/plans/delete`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ planIds: [planId], coachId }),
+    });
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const e = (await res.json()) as { message?: string };
+        detail = e.message ? ` — ${e.message}` : "";
+      } catch {
+        /* */
+      }
+      return { ok: false, message: `QuickCoach : la suppression du plan est refusée (HTTP ${res.status})${detail}.` };
+    }
+    const body = (await res.json()) as { res?: string };
+    if (body.res !== "Success") {
+      return { ok: false, message: `QuickCoach : la suppression du plan n'a pas abouti (${body.res ?? "inconnu"}).` };
+    }
+    return { ok: true, message: "Plan supprimé sur QuickCoach." };
   },
 };

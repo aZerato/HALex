@@ -99,6 +99,28 @@ export interface PlatformConnector {
     limit: number,
   ): Promise<ExerciseMatch[]>;
   /**
+   * LISTE les **plans** du compte (lecture). Optionnel — un connecteur qui ne
+   * l'implémente pas n'a pas de « plans » listables (Nolio / TrainHeroic /
+   * Garmin : leurs séances ne sont pas des « plans » au sens QuickCoach).
+   * Sert la **suppression de plan** (la UI Coach liste les plans du client,
+   * le coach en choisit un, **valide par le titre exact** — cf. l'API privée).
+   */
+  listPlans?(
+    creds: Record<string, string>,
+    account: PlatformAccountRef,
+  ): Promise<PlanRef[]>;
+  /**
+   * **SUPPRIME** un plan du compte (ÉCRITURE **destructive**). Optionnel —
+   * cf. `listPlans`. La **validation** (titre → `planId`, confirmation du
+   * demandeur) est faite **en amont** (l'API privée, scopée au coach) : ici
+   * on ne fait que l'appel plateforme.
+   */
+  deletePlan?(
+    creds: Record<string, string>,
+    account: PlatformAccountRef,
+    planId: string,
+  ): Promise<PlanDeleteResult>;
+  /**
    * HISTORIQUE d'entraînement de la plateforme (lecture LIVE, Zone 1).
    * Sert l'outil `halex_get_training_history` : au-delà de la fenêtre de
    * sync (90 j), lit l'historique complet d'un compte (séances, par
@@ -136,6 +158,25 @@ export interface PlatformConnector {
    * l'opaque (si le compte est lié) ou un placeholder (sinon).
    */
   readonly sensitiveIdPrefixes?: string[];
+}
+
+/**
+ * Un **plan** existant côté plateforme (la référence, pour le listing / la
+ * suppression). Optionnel par connecteur : `planId` est l'id **plateforme**
+ * du plan (le `_id` du `planCreate` QuickCoach), `title` son titre.
+ */
+export interface PlanRef {
+  /** L'id du plan côté plateforme (la cible de `deletePlan`). */
+  planId: string;
+  /** Le titre du plan (l'affichage du listing, la clé de validation). */
+  title: string;
+}
+
+/** Résultat d'une **suppression** de plan (ÉCRITURE destructive). */
+export interface PlanDeleteResult {
+  ok: boolean;
+  /** Message lisible (succès ou motif du refus). */
+  message: string;
 }
 
 /** Requête de passthrough natif (l'agent compose le payload NATIF). */

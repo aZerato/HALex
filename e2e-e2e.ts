@@ -352,6 +352,28 @@ let qcConnId = "";
   ok(qWeight?.classification === "standard" && qWeight?.isExposed === 1, "privacy QuickCoach : `metrics.weight` standard, exposé par défaut");
 }
 
+// 3j-bis. SUPPRESSION DE PLAN QuickCoach (API privée, mock) — « liste + taper
+//     le titre » : le coach LISTE les plans du client, en CHOISIT un, et
+//     tape le TITRE EXACT (un seul match exact, sinon RIEN n'est supprimé).
+{
+  const athRowsQ = (await api.get("/api/v1/athletes", coachACookie)).body as { id: string; opaque_code: string }[];
+  const athRowQ = athRowsQ.find((a) => a.opaque_code === "ATH-002")!;
+  const plansList = (await api.get(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans`, coachACookie)).body as { alias: string; plans: { planId: string; title: string }[] };
+  ok(plansList.alias === "Buse" && plansList.plans.length > 0 && plansList.plans.every((p) => p.planId.length > 0 && p.title.length > 0), "QuickCoach plans : listing des plans du client (GET privée — alias + planId + titre)");
+  const victim = plansList.plans[0]!;
+  // Le titre saisi = le titre exact → le plan est supprimé du mock.
+  const delOk = await api.post(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans/delete`, { title: victim.title, confirmTitle: victim.title }, coachACookie);
+  ok(delOk.status === 200 && delOk.body.ok === true, "QuickCoach suppression : titre tapé identique → le plan est supprimé (200)");
+  const plansAfter = (await api.get(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans`, coachACookie)).body as { plans: { title: string }[] };
+  ok(!plansAfter.plans.some((p) => p.title === victim.title), "QuickCoach suppression : le plan a disparu du listing du client");
+  // Confirmation ≠ titre → 400, RIEN n'est supprimé.
+  const delBad = await api.post(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans/delete`, { title: victim.title, confirmTitle: `${victim.title} !` }, coachACookie);
+  ok(delBad.status === 400, "QuickCoach suppression : confirmation ≠ titre → 400 (rien n'est supprimé)");
+  // Titre inconnu (0 match) → 400.
+  const delNone = await api.post(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans/delete`, { title: "plan introuvable", confirmTitle: "plan introuvable" }, coachACookie);
+  ok(delNone.status === 400, "QuickCoach suppression : titre sans match → 400 (rien n'est supprimé)");
+}
+
 // 3j. NOUVELLE FICHE VIDE : `POST /api/v1/athletes` (pseudo, sans compte lié) —
 //   le bouton « Nouvelle fiche vide » de l'écran Athlètes.
 {

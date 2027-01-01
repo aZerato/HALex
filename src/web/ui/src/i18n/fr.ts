@@ -264,6 +264,23 @@ const fr = {
   "ath.errNoAccount": "Aucun compte découvert.",
   "ath.errBlank": "Nom réel et pseudo requis pour créer la fiche.",
 
+  // ——— Plans QuickCoach : listing + suppression (écriture destructive) ———
+  "ath.qcPlansBtn": "Plans",
+  "ath.qcPlansBtnTitle":
+    "Lister les plans QuickCoach du client et en supprimer un (la validation se fait au titre exact)",
+  "ath.qcPlansTitle": "Plans QuickCoach · {alias}",
+  "ath.qcPlansLoading": "Chargement des plans du client…",
+  "ath.qcPlansBody":
+    "Les plans du client tels que vus dans l'app QuickCoach. La suppression d'un plan est définitive et ne se défait pas.",
+  "ath.qcPlansEmpty": "Aucun plan.",
+  "ath.qcPlanDelete": "Supprimer",
+  "ath.qcPlanDeleteTitle": "Supprimer le plan « {title} »",
+  "ath.qcPlanDeleteBody":
+    "Cette opération supprime définitivement le plan « {title} » du client QuickCoach. Elle ne peut pas être annulée.",
+  "ath.qcPlanDeleteHint":
+    "Le titre saisi doit être IDENTIQUE au titre du plan — au moindre écart (ou faute de frappe), RIEN n'est supprimé.",
+  "ath.qcPlanDeleteField": "Tapez le titre exact du plan pour confirmer",
+
   // ——— Écran 3 : Gouvernance & confidentialité ———
   "priv.catWorkouts": "Séances",
   "priv.catMetrics": "Biométrie / Readiness",

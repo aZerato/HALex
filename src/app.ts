@@ -1210,6 +1210,65 @@ document.getElementById("go").addEventListener("click", async (ev) => {
     return { code, url: `/garmin-revoke/${code}` };
   });
 
+  // --- Suppression de plan QuickCoach (ÉCRITURE destructive, scopée au coach) ---
+  // La **validation** est « liste + taper le titre » : le coach LISTE les plans
+  // du client (GET), en CHOISIT un, et TAPER LE TITRE EXACT dans la modale.
+  // L'API exige `title` + `confirmTitle` **IDENTIQUES** (et **UN SEUL** match)
+  // — sinon **RIEN** n'est supprimé (zéro faute de frappe, zéro mauvais plan).
+  // La suppression est un write qui reste côté **API privée** (pas un outil
+  // MCP — le MCP est en lecture seule hors les 2 écritures documentées).
+  app.get("/api/v1/athletes/:id/quickcoach/plans", async (req, reply) => {
+    const me = authed(req)!;
+    const { id } = req.params as { id: string };
+    const athlete = db.raw
+      .prepare("SELECT id, opaque_code, alias FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string; opaque_code: string; alias: string } | undefined;
+    if (!athlete) return reply.code(404).send({ error: "Fiche introuvable." });
+    const planner = new Planner(db, config.masterKey, me.coachId);
+    const out = await planner.listPlans(athlete.opaque_code, "quickcoach");
+    if (out.note) {
+      return reply.code(409).send({ error: out.note, plans: [] });
+    }
+    return { alias: out.alias, plans: out.plans };
+  });
+
+  app.post("/api/v1/athletes/:id/quickcoach/plans/delete", async (req, reply) => {
+    const me = authed(req)!;
+    const { id } = req.params as { id: string };
+    const athlete = db.raw
+      .prepare("SELECT id, opaque_code, alias FROM athletes WHERE id = ? AND coach_id = ?")
+      .get(id, me.coachId) as { id: string; opaque_code: string; alias: string } | undefined;
+    if (!athlete) return reply.code(404).send({ error: "Fiche introuvable." });
+    const body = z
+      .object({
+        title: z.string().min(1),
+        confirmTitle: z.string().min(1),
+      })
+      .parse(req.body as Record<string, unknown>);
+    // La **validation explicite du demandeur** : le titre saisi = la
+    // confirmation, sinon RIEN n'est supprimé.
+    if (body.title !== body.confirmTitle) {
+      return reply.code(400).send({ error: "Le titre de confirmation ne correspond pas au titre saisi — rien n'est supprimé." });
+    }
+    const planner = new Planner(db, config.masterKey, me.coachId);
+    const listed = await planner.listPlans(athlete.opaque_code, "quickcoach");
+    if (listed.note) {
+      return reply.code(409).send({ error: listed.note });
+    }
+    // Le titre → `planId` : **UN SEUL** match exact, sinon RIEN n'est supprimé.
+    const matches = listed.plans.filter((p) => p.title === body.title);
+    if (matches.length !== 1) {
+      return reply.code(400).send({
+        error: `Le titre « ${body.title} » ne correspond pas à un seul plan (trouvé : ${matches.length}) — rien n'est supprimé.`,
+      });
+    }
+    const out = await planner.deletePlan(athlete.opaque_code, "quickcoach", matches[0]!.planId);
+    if (!out.ok) {
+      return reply.code(502).send({ error: out.message });
+    }
+    return { ok: true, title: body.title, message: out.message };
+  });
+
   // --- Gouvernance & confidentialité (SCOPÉ au coach de session) -----------
   app.get("/api/v1/privacy", async (req, reply) => {
     const me = authed(req)!;
