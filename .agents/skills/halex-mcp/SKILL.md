@@ -1,6 +1,6 @@
 ---
 name: halex-mcp
-description: Use the HALex MCP server (halex_* tools) to read athlete training data (workouts, metrics, history), schedule workouts (reps, time, distance, weight), and run passthrough calls — Nolio, TrainHeroic, Garmin. Load for any coaching request via HALex.
+description: Use the HALex MCP server (halex_* tools) to read athlete training data (workouts, metrics, history), schedule workouts (reps, time, distance, weight), and run passthrough calls — Nolio, TrainHeroic, Garmin, QuickCoach. Load for any coaching request via HALex.
 ---
 
 Respond to the coach in the user's language (e.g., French or English), while following the tool rules below.
@@ -8,14 +8,17 @@ Respond to the coach in the user's language (e.g., French or English), while fol
 # HALex MCP — Usage Guide
 
 The HALex MCP server exposes athlete training data under their opaque
-identifier (`ATH-XXX`), alias, and source (`nolio`, `trainheroic`, `garmin`, or
-`all`).
+identifier (`ATH-XXX`), alias, and source (`nolio`, `trainheroic`, `garmin`,
+`quickcoach`, or `all`).
 
 **The server is read-only by design.** The only 2 write tools are:
 `halex_plan_workout` (scheduling) and `halex_platform_call` (native
 passthrough). All other write operations (deletion, privacy settings,
 connections, profiles) are restricted to the Coach UI — the agent does not have
-them and will not receive them.
+them and will not receive them. Deleting a **QuickCoach plan** is one of them:
+it is a destructive Coach-UI action (Athletes screen → QuickCoach account →
+**Plans** button — list, pick, type the EXACT title). If asked to delete a
+plan, point the coach there.
 
 ## Golden Rules
 
@@ -86,12 +89,21 @@ them and will not receive them.
     `nolioExerciseId` (Nolio) — validated against the catalog BEFORE writing.
   - **Nolio advanced (intervals, EMOM, AMRAP, recurrence, PATCH/DELETE):** use
     `halex_platform_call` with `dry_run: true`.
+  - **QuickCoach:** `exercises` **only** (a TEXT form is refused). Each
+    exercise carries `quickcoachExerciseId` (from
+    `halex_search_exercises source: "quickcoach"` — coach's **library** +
+    app's **built-in catalog**: a catalog id is planifiable directly, HALex
+    imports it silently). `date` is **ignored** (plans are undated, published
+    to the client). Scalar `sets`/`reps`/`rest` only (no `weight`).
+    `superset` (same label = one block), `instruction` (per-exercise note),
+    `description` (plan's global notes). See `references/quickcoach.md`.
   - Read `references/trainheroic.md`, `references/garmin.md`,
-    `references/nolio.md`.
+    `references/nolio.md`, `references/quickcoach.md`.
 - **Date:** `date` (YYYY-MM-DD) is required. "Thursday" → resolve the actual
   date; if ambiguous (this week / next week), confirm.
 - **Per-platform guardrails** (what is accepted, refused, passthrough):
-  `references/nolio.md`, `references/trainheroic.md`, `references/garmin.md`.
+  `references/nolio.md`, `references/trainheroic.md`, `references/garmin.md`,
+  `references/quickcoach.md`.
 
 ## Passthrough (`halex_platform_call`)
 
@@ -101,6 +113,8 @@ Last resort for what structured tools do not cover:
 - **TrainHeroic:** passthrough **not implemented** — use dedicated tools.
 - **Garmin:** **SSO mode only** — refused for API keys, and always refused
   without `athleteId` (no Garmin "own account": specify `ATH-XXX`).
+- **QuickCoach:** **refused** (no public API — DDP + internal REST only). Use
+  the dedicated tools (`halex_get_workouts` / `halex_get_metrics`).
 - The target is **enforced** by HALex: the request can only touch the
   requested athlete's account. Never craft a request targeting another account
   or group.

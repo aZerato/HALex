@@ -37,7 +37,9 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
         "Traduit une demande d'entraînement vers les plateformes de l'athlète " +
         "(Nolio : POST /planned/trainings/ ; TrainHeroic : publication dans le " +
         "calendrier de l'athlète, visible dans son app ; Garmin SSO : template " +
-        "d'entraînement publié puis ajouté à l'agenda du compte rattaché). " +
+        "d'entraînement publié puis ajouté à l'agenda du compte rattaché ; " +
+        "QuickCoach : plan créé ligne par ligne puis **publié au client** — " +
+        "sans date, `exercises` uniquement). " +
         "Deux formes : (1) TEXTE — `sportName` (+ distance/durée/RPE/description) : " +
         "« ajoute une sortie de 10 km pour Faucon » ; (2) STRUCTURÉE — `exercises` " +
         "(TrainHeroic, Garmin et Nolio) : exercices de la BIBLIOTHÈQUE avec " +
