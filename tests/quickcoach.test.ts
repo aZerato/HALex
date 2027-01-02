@@ -103,12 +103,15 @@ const TEMPLATES = [
 // « à venir »/brouillon n'en portent pas). HALex ne lit que les séances
 // **terminées** (une `statusCompleteDate`).
 const PLANS = [
-  { _id: "w-1", title: "Pectoraux", clientId: "c-1", statusCompleteDate: Date.parse("2026-11-20T18:00:00Z") },
-  { _id: "w-2", title: "Jambes", clientId: "c-1", statusCompleteDate: Date.parse("2026-12-02T17:30:00Z") },
-  { _id: "w-3", title: "Hors fenêtre", clientId: "c-1", statusCompleteDate: Date.parse("2020-01-15T15:00:00Z") },
+  // Le **modèle live** de l'app : `creationStatus` (DRAFT/READY) × `status`
+  // (pending/skipped/done) → les 4 cartes (Brouillons / À venir / Sautés /
+  // Terminés). `statusCompleteDate` (epoch ms) = seulement si TERMINÉ.
+  { _id: "w-1", title: "Pectoraux", clientId: "c-1", statusCompleteDate: Date.parse("2026-11-20T18:00:00Z"), creationStatus: "READY", status: "done" },
+  { _id: "w-2", title: "Jambes", clientId: "c-1", statusCompleteDate: Date.parse("2026-12-02T17:30:00Z"), creationStatus: "READY", status: "skipped" },
+  { _id: "w-3", title: "Hors fenêtre", clientId: "c-1", statusCompleteDate: Date.parse("2020-01-15T15:00:00Z"), creationStatus: "DRAFT", status: "pending" },
   // Un plan **en attente** (pas de `statusCompleteDate`) — DOIT être écarté
   // de la lecture (ce n'est pas une « séance » réalisée).
-  { _id: "w-4", title: "Plan à venir", clientId: "c-1" },
+  { _id: "w-4", title: "Plan à venir", clientId: "c-1", creationStatus: "READY", status: "pending" },
 ];
 // Les **lignes** de chaque plan — la forme **live** de
 // `named_query_getWorkoutDetails` : les valeurs sont des **chaînes**
@@ -158,6 +161,38 @@ const PERF_ROWS = [
     last: { exerciseName: "Dips", createdAt: "2020-01-15T15:00:00Z" },
     lastResponse: { result: "3×8", sets: [{ reps: 8, weight: 60, unit: "kg" }] },
   },
+];
+// Les **LOGS** de performance par **exercice** — la forme **live** de
+// `named_query_getExercisePerformanceLogs` : une ligne = le log d'UNE
+// **réponse** du client pour UN exercice (`{ createdAt, result, isCompleted,
+// sets: [{ reps, weight, unit }] }`). Le `result` est la chaîne de la
+// réponse (« 4×5 ») ; les lignes **vides** (`result` `-`/`""`/`" "`) sont
+// écartées par le filtre live (`$exists` + `$nin`).
+const PERF_LOGS = [
+  { _id: "pl-1", clientId: "c-1", exerciseId: "ex-bench", createdAt: "2026-11-20T18:00:00Z", result: "4×5", isCompleted: true, sets: [{ reps: 5, weight: 82.5, unit: "kg" }, { reps: 5, weight: 82.5, unit: "kg" }] },
+  { _id: "pl-2", clientId: "c-1", exerciseId: "ex-bench", createdAt: "2026-11-27T18:10:00Z", result: "4×5", isCompleted: true, sets: [{ reps: 5, weight: 85, unit: "kg" }] },
+  { _id: "pl-3", clientId: "c-1", exerciseId: "ex-squat", createdAt: "2026-12-02T17:30:00Z", result: "5×5", isCompleted: true, sets: [{ reps: 5, weight: 81.5, unit: "kg" }, { reps: 5, weight: 81.5, unit: "kg" }] },
+  { _id: "pl-4", clientId: "c-1", exerciseId: "ex-squat", createdAt: "2020-01-15T15:00:00Z", result: "3×8", isCompleted: true, sets: [{ reps: 8, weight: 60, unit: "kg" }] },
+  // Une réponse « vide » (`result` `-`) — écartée par le filtre live.
+  { _id: "pl-5", clientId: "c-1", exerciseId: "ex-bench", createdAt: "2026-12-10T10:00:00Z", result: "-", isCompleted: false, sets: [] },
+];
+// Les **questions** du COACH — la forme **live** de
+// `named_query_getCoachQuestionnaire` (`{ filters: { userId: coachId } }` —
+// l'`userId` = l'`_id` du **coach**, PAS le `clientId`).
+const QUESTIONS = [
+  { _id: "q-1", text: "Comment s'est passée ta séance ?", userId: COACH_ID },
+  { _id: "q-2", text: "As-tu ressenti une douleur ou une gêne ?", userId: COACH_ID },
+];
+// Les **réponses** du CLIENT — la forme **live** de
+// `named_query_getClientCoachQuestionnarie` (**typo live conservé**)
+// (`{ filters: { clientId, answered: true }, options: { sort: { createdAt:
+// -1 }, limit: 8 } }`) : `questionId` → l'`_id` de la question, `answer` →
+// le texte libre de la réponse.
+const ANSWERS = [
+  { _id: "a-1", clientId: "c-1", createdAt: "2026-12-05T19:00:00Z", questionId: "q-1", answer: "Très bien, charges tenues, PR au développé.", answered: true },
+  { _id: "a-2", clientId: "c-1", createdAt: "2026-11-28T19:00:00Z", questionId: "q-2", answer: "Rien de signalé, tout est dans le standard.", answered: true },
+  // PAS répondu — écartée par le filtre live (`answered: true`).
+  { _id: "a-3", clientId: "c-1", createdAt: "2026-12-20T19:00:00Z", questionId: "q-1", answer: "", answered: false },
 ];
 
 // --- Journal des requêtes (assertions de contrat) --------------------------
@@ -489,6 +524,44 @@ beforeAll(async () => {
             // (scoped sur le `clientId`).
             const f = (params[0] as { filters?: { clientId?: string } } | undefined)?.filters;
             result(PERF_ROWS.filter((r) => r.clientId === f?.clientId));
+          } else if (name === "named_query_getExercisePerformanceLogs") {
+            // Les **LOGS** de performance par **exercice** — la trame
+            // **live** : `{ filters: { clientId, exerciseId, result: {
+            // $exists: true, $nin: ["-",""," "] } }, options: { sort: {
+            // createdAt: 1 } }` (scoped). L'émulé applique le **check de
+            // scope** (le `clientId` + l'`exerciseId` doivent contraindre
+            // — sinon « This request isn't allowed. ») et le **filtre live**
+            // sur `result` (les réponses vides ne rentrent **jamais**).
+            const f = (params[0] as {
+              filters?: { clientId?: string; exerciseId?: string; result?: { $exists?: boolean; $nin?: string[] } };
+            } | undefined)?.filters;
+            if (!f?.clientId || !f?.exerciseId) err("This request isn't allowed.");
+            let rows = PERF_LOGS.filter((l) => l.clientId === f?.clientId && l.exerciseId === f?.exerciseId);
+            if (f?.result?.$exists) rows = rows.filter((l) => typeof l.result === "string" && l.result.length > 0);
+            const nin = f?.result?.$nin;
+            if (Array.isArray(nin)) rows = rows.filter((l) => !nin!.includes(l.result));
+            result(rows);
+          } else if (name === "named_query_getCoachQuestionnaire") {
+            // Le **questionnaire du COACH** — la trame **live** :
+            // `{ filters: { userId } }` — l'`userId` = l'`_id` du **coach**
+            // (PAS le `clientId`). Scoped : `userId` doit matcher.
+            const f = (params[0] as { filters?: { userId?: string } } | undefined)?.filters;
+            if (f?.userId !== COACH_ID) err("This request isn't allowed.");
+            result(QUESTIONS.filter((q) => q.userId === f?.userId));
+          } else if (name === "named_query_getClientCoachQuestionnarie") {
+            // Les **réponses** du CLIENT (le **feedback**) — la trame
+            // **live** (le **typo « narie »** est le nom réel de la query) :
+            // `{ filters: { clientId, answered: true }, options: { sort: {
+            // createdAt: -1 }, limit: 8, skip: 0 } }`. L'émulé : le `clientId`
+            // doit contraindre + `answered` = `true` (les réponses **pas**
+            // répondues ne rentrent jamais), tri `createdAt` décroissant.
+            const f = (params[0] as { filters?: { clientId?: string; answered?: boolean } } | undefined)?.filters;
+            if (f?.clientId !== "c-1" || f?.answered !== true) err("This request isn't allowed.");
+            result(
+              ANSWERS.filter((a) => a.clientId === f?.clientId && a.answered === true).sort((a, b) =>
+                a.createdAt < b.createdAt ? 1 : -1,
+              ),
+            );
           } else if (name === "workout.publishWorkoutToClient") {
             // La **publication** live (méthode plain DDP) — `{ clientId,
             // workoutId }`. L'émulé scope : le `workoutId` doit être un plan
@@ -836,7 +909,7 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(t.first).toBe(`${planId}:1`);
   });
 
-  it("listPlans : les plans du client (named_query_getPlanOverview) → [{ planId, title }]", async () => {
+  it("listPlans : les plans du client (named_query_getPlanOverview) → [{ planId, title, status }]", async () => {
     const plans = await connector.listPlans!(TOKEN_CREDS(TOKEN), C1);
     // Le **listing** porte TOUS les plans du client (y compris le « à venir » —
     // pas seulement les terminés) : le `planId` = l'`_id` (la cible de
@@ -845,6 +918,9 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(plans[0]!.planId).toBe("w-1");
     expect(plans[0]!.title).toBe("Pectoraux");
     expect(plans.map((p) => p.planId)).toEqual(["w-1", "w-2", "w-3", "w-4"]);
+    // Le **statut** — le modèle live `creationStatus` × `status` → les 4
+    // cartes (Terminé / Sauté / Brouillon / À venir).
+    expect(plans.map((p) => p.status)).toEqual(["done", "skipped", "draft", "upcoming"]);
   });
 
   it("deletePlan : POST /api/v2/plans/delete (corps { planIds, coachId }) → res Success", async () => {
@@ -855,6 +931,50 @@ describe("connecteur QuickCoach — DDP/SockJS (WebSocket) + ampt (émulation lo
     expect(deletedPlans.length).toBeGreaterThan(0);
     expect(deletedPlans.at(-1)!.planId).toBe("w-1");
     expect(deletedPlans.at(-1)!.coachId).toBe(COACH_ID);
+  });
+
+  it("performanceLogs : named_query_getExercisePerformanceLogs → les LOGS de l'exercice (fenêtre stricte)", async () => {
+    // La trame **live** : `{ filters: { clientId, exerciseId, result: { $exists: true, $nin: [...] } }, options: { sort: { createdAt: 1 } } }`
+    // — une ligne = le log d'UNE **réponse** du client (la `result` + la `weight` du 1ᵉʳ set).
+    const logs = await connector.performanceLogs!(TOKEN_CREDS(TOKEN), C1, "ex-bench", WINDOW);
+    expect(ddpLog).toContain("named_query_getExercisePerformanceLogs");
+    // 2 logs dans la fenêtre (le 3ᵉ — `result` `-` — est écarté par le
+    // **filtre live** ; il n'y a pas de log `ex-bench` hors fenêtre).
+    expect(logs.length).toBe(2);
+    expect(logs.map((l) => l.date)).toEqual(["2026-11-20", "2026-11-27"]);
+    expect(logs.map((l) => l.result)).toEqual(["4×5", "4×5"]);
+    // La `weight` du **1ᵉʳ** set.
+    expect(logs[0]!.weight).toBe(82.5);
+    expect(logs[1]!.weight).toBe(85);
+  });
+
+  it("performanceLogs : la fenêtre est stricte (2020 hors plage)", async () => {
+    const logs = await connector.performanceLogs!(TOKEN_CREDS(TOKEN), C1, "ex-squat", WINDOW);
+    expect(logs.length).toBe(1);
+    expect(logs[0]!.date).toBe("2026-12-02");
+    expect(logs[0]!.result).toBe("5×5");
+    expect(logs[0]!.weight).toBe(81.5);
+  });
+
+  it("clientFeedback : les réponses du client (appariées aux questions du coach)", async () => {
+    // Deux queries : `named_query_getCoachQuestionnaire` (les **questions**
+    // du coach — l'`userId` = l'`_id` du **coach**) +
+    // `named_query_getClientCoachQuestionnarie` (les **réponses** du client —
+    // le **typo live « narie »** est le nom réel de la query). Chaque
+    // réponse est **appariée** à sa **question** (le texte du coach) par
+    // `questionId`.
+    const fb = await connector.clientFeedback!(TOKEN_CREDS(TOKEN), C1);
+    expect(ddpLog).toContain("named_query_getCoachQuestionnaire");
+    expect(ddpLog).toContain("named_query_getClientCoachQuestionnarie");
+    // La réponse **pas** répondu est écartée (le filtre live `answered: true`),
+    // et le tri est `createdAt` **décroissant** (la plus récente d'abord).
+    expect(fb.length).toBe(2);
+    expect(fb[0]!.date).toBe("2026-12-05");
+    expect(fb[0]!.question).toBe("Comment s'est passée ta séance ?");
+    expect(fb[0]!.answer).toBe("Très bien, charges tenues, PR au développé.");
+    expect(fb[1]!.date).toBe("2026-11-28");
+    expect(fb[1]!.question).toBe("As-tu ressenti une douleur ou une gêne ?");
+    expect(fb[1]!.answer).toBe("Rien de signalé, tout est dans le standard.");
   });
 
   it("planWorkout : référence CATALOGUE → import silencieux + plan OK (pas d'étape « importez-le d'abord »)", async () => {

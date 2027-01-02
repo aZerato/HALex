@@ -1,11 +1,14 @@
 import { z } from "zod";
 import type {
+  ClientFeedbackEntry,
   ExerciseMatch,
+  ExercisePerformanceLog,
   FieldManifestEntry,
   PlanDeleteResult,
   PlanInput,
   PlanRef,
   PlanResult,
+  PlanStatus,
   PlannedExercise,
   RawMetric,
   RawWorkout,
@@ -13,6 +16,7 @@ import type {
 import type { PlatformConnector, PlatformAccountRef } from "../contract.js";
 import { isMockSource } from "../../config-loader.js";
 import { addWorkout, readMetrics, readWorkouts, removeWorkout } from "../mock-state.js";
+import { mockClientFeedback, mockPerformanceLogs } from "../mock.js";
 import { DdpClient, browserHeaders } from "./ddp.js";
 import {
   captureSession,
@@ -98,6 +102,13 @@ const quickcoachManifest: FieldManifestEntry[] = [
     label: "Charge levée (l'unité est celle du client — kg/lb)",
     category: "metrics",
     classification: "standard",
+  },
+  {
+    key: "feedback.answers",
+    label: "Réponses du client au questionnaire du coach",
+    category: "comments",
+    classification: "sensitive_hidden_by_default",
+    riskNote: "Texte libre du client (santé, ressenti, vie privée) — masqué par défaut (Loi 25).",
   },
 ];
 
@@ -353,6 +364,36 @@ interface PerformanceRow {
 }
 
 /**
+ * Une ligne `named_query_getExercisePerformanceLogs` — le log d'UNE
+ * **réponse** du client pour UN exercice (le **schema** `exercisePerformanceLogs`
+ * du bundle). Le `result` = la chaîne de la réponse (ex. « 4×5 ») ; les
+ * `sets` = les séries (la `weight` du 1ᵉʳ set). Parsing **défensif**.
+ */
+interface PerformanceLogRow {
+  createdAt?: string | number;
+  result?: string;
+  isCompleted?: boolean;
+  sets?: { reps?: number; weight?: number; unit?: string }[];
+}
+
+/** Une question du COACH (`named_query_getCoachQuestionnaire`). */
+interface QuestionRow {
+  _id?: string;
+  text?: string;
+  question?: string;
+}
+
+/** Une réponse du CLIENT (`named_query_getClientCoachQuestionnarie`). */
+interface AnswerRow {
+  createdAt?: string | number;
+  answered?: boolean;
+  questionId?: string;
+  question?: { _id?: string; text?: string };
+  answer?: string;
+  response?: { text?: string };
+}
+
+/**
  * Une ligne `named_query_getPlanOverview` — la **liste live** des plans du
  * client (la query de liste de l'app — `named_query_getWorkouts` et
  * `previewGetWorkouts` n'existent **pas** en production : sonde live
@@ -368,6 +409,26 @@ interface PlanOverviewRow {
   clientId?: string;
   /** Epoch ms (nombre) — seulement si le plan a été réalisé. */
   statusCompleteDate?: number;
+  /** Le modèle live de l'app : `DRAFT`/`READY` + `pending`/`skipped`/`done`. */
+  creationStatus?: string;
+  status?: string;
+}
+
+/**
+ * Le **statut** du plan à partir du modèle live de l'app :
+ * `creationStatus` (`DRAFT`/`READY`) × `status` (`pending`/`skipped`/`done`)
+ * → les 4 cartes. `DRAFT` = brouillon ; `READY`+`pending` = à venir (publié) ;
+ * `READY`+`skipped` = sauté ; `READY`+`done` = terminé. Absent si les champs
+ * ne sont pas portés par la ligne.
+ */
+function planStatusOf(r: PlanOverviewRow): PlanStatus | undefined {
+  if (r.creationStatus === "DRAFT") return "draft";
+  if (r.creationStatus === "READY") {
+    if (r.status === "pending") return "upcoming";
+    if (r.status === "skipped") return "skipped";
+    if (r.status === "done") return "done";
+  }
+  return undefined;
 }
 
 /**
@@ -1189,7 +1250,7 @@ export const quickcoachConnector: PlatformConnector = {
     ])) as PlanOverviewRow[];
     return (Array.isArray(rows) ? rows : [])
       .filter((r) => typeof r._id === "string")
-      .map((r) => ({ planId: r._id as string, title: (r.title ?? "").trim() }));
+      .map((r) => ({ planId: r._id as string, title: (r.title ?? "").trim(), status: planStatusOf(r) }));
   },
 
   /**
@@ -1232,5 +1293,107 @@ export const quickcoachConnector: PlatformConnector = {
       return { ok: false, message: `QuickCoach : la suppression du plan n'a pas abouti (${body.res ?? "inconnu"}).` };
     }
     return { ok: true, message: "Plan supprimé sur QuickCoach." };
+  },
+
+  /**
+   * **LOGS** de performance d'UN **exercice** (lecture LIVE) —
+   * `named_query_getExercisePerformanceLogs` : `{ filters: { clientId,
+   * exerciseId, result: { $exists: true, $nin: ["-",""," "] } }, options:
+   * { sort: { createdAt: 1 } } }` (**trames live**). Une ligne = le log d'UNE
+   * **réponse** du client (la `result` + les `sets` — `weight`). HALex
+   * **filtre par fenêtre** (le tri live est `createdAt` croissant).
+   * **Dégradation** : la méthode peut ne PAS être exposée (écart de version
+   * serveur — « Method not found ») → la lecture est **vide** (PAS d'échec).
+   */
+  async performanceLogs(
+    credsRaw: Record<string, string>,
+    account: PlatformAccountRef,
+    exerciseId: string,
+    window: { startDate: string; endDate: string },
+  ): Promise<ExercisePerformanceLog[]> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase()) {
+      return mockPerformanceLogs(account.externalId, exerciseId, window);
+    }
+    const { client } = await liveClient(creds);
+    let rows: PerformanceLogRow[];
+    try {
+      rows = (await client.call("named_query_getExercisePerformanceLogs", [
+        {
+          filters: { clientId: account.externalId, exerciseId, result: { $exists: true, $nin: ["-", "", " "] } },
+          options: { sort: { createdAt: 1 } },
+        },
+      ])) as PerformanceLogRow[];
+    } catch {
+      return [];
+    }
+    const list = Array.isArray(rows) ? rows : [];
+    const out: ExercisePerformanceLog[] = [];
+    for (const r of list) {
+      const date = (typeof r.createdAt === "string" ? r.createdAt : typeof r.createdAt === "number" ? new Date(r.createdAt).toISOString() : "").slice(0, 10);
+      if (!date) continue;
+      if (date < window.startDate || date > window.endDate) continue;
+      const result = typeof r.result === "string" ? r.result.trim() : "";
+      const sets = Array.isArray(r.sets) ? r.sets : [];
+      const weight = sets.map((s) => s?.weight).find((w): w is number => typeof w === "number") ?? null;
+      out.push({ date, result, weight });
+    }
+    return out;
+  },
+
+  /**
+   * **RETOURS DU CLIENT** (lecture LIVE) — les **réponses** du client au
+   * questionnaire du COACH. Deux queries (le **feedback** = les réponses
+   * appariées aux questions) :
+   *  - `named_query_getCoachQuestionnaire { filters: { userId: coachId } }`
+   *    — les **questions** (le questionnaire du **coach** ; le `userId` =
+   *    l'`_id` du coach, PAS le `clientId`) ;
+   *  - `named_query_getClientCoachQuestionnarie` — les **réponses** du
+   *    client : `{ filters: { clientId, answered: true }, options: { sort:
+   *    { createdAt: -1 }, limit: 8, skip: 0 } }` (**typo live « narie »
+   *    conservée**).
+   * Le parsing est **défensif** (plusieurs formes de champs) — le `result`
+   * exact est validé en live.
+   */
+  async clientFeedback(credsRaw: Record<string, string>, account: PlatformAccountRef): Promise<ClientFeedbackEntry[]> {
+    const creds = credsSchema.parse(credsRaw);
+    if (isMockBase()) {
+      return mockClientFeedback(account.externalId);
+    }
+    const { client, coachId } = await liveClient(creds);
+    // Les **questions** du COACH (le questionnaire).
+    let questions: QuestionRow[] = [];
+    try {
+      const q = (await client.call("named_query_getCoachQuestionnaire", [{ filters: { userId: coachId } }])) as QuestionRow[];
+      questions = Array.isArray(q) ? q : [];
+    } catch {
+      questions = [];
+    }
+    const byQuestion = new Map<string, string>();
+    for (const q of questions) {
+      const id = typeof q?._id === "string" ? q._id : "";
+      const text = typeof q?.text === "string" ? q.text : typeof q?.question === "string" ? q.question : "";
+      if (id && text) byQuestion.set(id, text);
+    }
+    // Les **réponses** du CLIENT (les 8 dernières, répondues).
+    let answers: AnswerRow[] = [];
+    try {
+      const a = (await client.call("named_query_getClientCoachQuestionnarie", [
+        { filters: { clientId: account.externalId, answered: true }, options: { sort: { createdAt: -1 }, limit: 8, skip: 0 } },
+      ])) as AnswerRow[];
+      answers = Array.isArray(a) ? a : [];
+    } catch {
+      answers = [];
+    }
+    const out: ClientFeedbackEntry[] = [];
+    for (const a of answers) {
+      const date = (typeof a.createdAt === "string" ? a.createdAt : typeof a.createdAt === "number" ? new Date(a.createdAt).toISOString() : "").slice(0, 10);
+      if (!date) continue;
+      const questionId = typeof a.questionId === "string" ? a.questionId : a.question && typeof a.question._id === "string" ? a.question._id : "";
+      const question = byQuestion.get(questionId) ?? (a.question && typeof a.question.text === "string" ? a.question.text : "");
+      const answer = typeof a.answer === "string" ? a.answer : a.response && typeof a.response.text === "string" ? a.response.text : "";
+      out.push({ date, question, answer });
+    }
+    return out;
   },
 };

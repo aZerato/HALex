@@ -352,28 +352,6 @@ let qcConnId = "";
   ok(qWeight?.classification === "standard" && qWeight?.isExposed === 1, "privacy QuickCoach : `metrics.weight` standard, exposé par défaut");
 }
 
-// 3j-bis. SUPPRESSION DE PLAN QuickCoach (API privée, mock) — « liste + taper
-//     le titre » : le coach LISTE les plans du client, en CHOISIT un, et
-//     tape le TITRE EXACT (un seul match exact, sinon RIEN n'est supprimé).
-{
-  const athRowsQ = (await api.get("/api/v1/athletes", coachACookie)).body as { id: string; opaque_code: string }[];
-  const athRowQ = athRowsQ.find((a) => a.opaque_code === "ATH-002")!;
-  const plansList = (await api.get(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans`, coachACookie)).body as { alias: string; plans: { planId: string; title: string }[] };
-  ok(plansList.alias === "Buse" && plansList.plans.length > 0 && plansList.plans.every((p) => p.planId.length > 0 && p.title.length > 0), "QuickCoach plans : listing des plans du client (GET privée — alias + planId + titre)");
-  const victim = plansList.plans[0]!;
-  // Le titre saisi = le titre exact → le plan est supprimé du mock.
-  const delOk = await api.post(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans/delete`, { title: victim.title, confirmTitle: victim.title }, coachACookie);
-  ok(delOk.status === 200 && delOk.body.ok === true, "QuickCoach suppression : titre tapé identique → le plan est supprimé (200)");
-  const plansAfter = (await api.get(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans`, coachACookie)).body as { plans: { title: string }[] };
-  ok(!plansAfter.plans.some((p) => p.title === victim.title), "QuickCoach suppression : le plan a disparu du listing du client");
-  // Confirmation ≠ titre → 400, RIEN n'est supprimé.
-  const delBad = await api.post(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans/delete`, { title: victim.title, confirmTitle: `${victim.title} !` }, coachACookie);
-  ok(delBad.status === 400, "QuickCoach suppression : confirmation ≠ titre → 400 (rien n'est supprimé)");
-  // Titre inconnu (0 match) → 400.
-  const delNone = await api.post(`/api/v1/athletes/${athRowQ.id}/quickcoach/plans/delete`, { title: "plan introuvable", confirmTitle: "plan introuvable" }, coachACookie);
-  ok(delNone.status === 400, "QuickCoach suppression : titre sans match → 400 (rien n'est supprimé)");
-}
-
 // 3j. NOUVELLE FICHE VIDE : `POST /api/v1/athletes` (pseudo, sans compte lié) —
 //   le bouton « Nouvelle fiche vide » de l'écran Athlètes.
 {
@@ -1128,6 +1106,49 @@ let qcConnId = "";
     arguments: { source: "quickcoach", athleteId: "ATH-002", method: "GET", path: "/app/clients" },
   })) as { content: { text: string }[]; isError: boolean };
   ok(qcPt.isError === true && /Passthrough natif non implémenté/.test(qcPt.content[0]!.text), "QuickCoach : passthrough natif REFUSÉ (lecture seule DDP + ampt — pas d'API publique)");
+  // LISTING DES PLANS (MCP, lecture) — les plans du client, avec le plan
+  //     planifié tout à l'heure. Jamais d'id externe (planId = la cible de
+  //     halex_delete_plan, title + le statut).
+  const qcPlans = (await clientQ.callTool({
+    name: "halex_list_plans",
+    arguments: { athleteId: "ATH-002", source: "quickcoach" },
+  })) as { content: { text: string }[] };
+  const qcPlansJson = JSON.parse(qcPlans.content[0]!.text) as { alias: string; plans: { planId: string; title: string }[] };
+  ok(qcPlansJson.alias === "Buse" && qcPlansJson.plans.some((p) => p.title === "Force Pecs E2E" && p.planId.length > 0), "QuickCoach plans (MCP) : le listing porte le plan (planId + titre)");
+  // SUPPRESSION DE PLAN (MCP, écriture DESTRUCTIVE) — la validation par TITRE
+  //     EXACT : un seul match exact, sinon RIEN n'est supprimé.
+  const qcDel = (await clientQ.callTool({
+    name: "halex_delete_plan",
+    arguments: { athleteId: "ATH-002", source: "quickcoach", title: "Force Pecs E2E" },
+  })) as { content: { text: string }[]; isError: boolean };
+  const qcDelJson = JSON.parse(qcDel.content[0]!.text) as { ok: boolean; title: string };
+  ok(!qcDel.isError && qcDelJson.ok === true && qcDelJson.title === "Force Pecs E2E", "QuickCoach suppression (MCP) : titre exact → le plan est supprimé");
+  const qcPlans2 = (await clientQ.callTool({
+    name: "halex_list_plans",
+    arguments: { athleteId: "ATH-002", source: "quickcoach" },
+  })) as { content: { text: string }[] };
+  const qcPlans2Json = JSON.parse(qcPlans2.content[0]!.text) as { plans: { title: string }[] };
+  ok(!qcPlans2Json.plans.some((p) => p.title === "Force Pecs E2E"), "QuickCoach suppression (MCP) : le plan a disparu du listing");
+  const qcDelBad = (await clientQ.callTool({
+    name: "halex_delete_plan",
+    arguments: { athleteId: "ATH-002", source: "quickcoach", title: "Force Pecs E2E !" },
+  })) as { content: { text: string }[]; isError: boolean };
+  ok(qcDelBad.isError === true && /ne correspond pas à un seul plan/.test(qcDelBad.content[0]!.text), "QuickCoach suppression (MCP) : titre ≠ plan → refusé (rien n'est supprimé)");
+  // PERFORMANCE PAR EXERCICE (MCP, lecture) — les logs de réponses du client
+  //     pour l'exercice (gouverné par metrics.result / metrics.weight).
+  const qcPerf = (await clientQ.callTool({
+    name: "halex_get_exercise_performance",
+    arguments: { athleteId: "ATH-002", source: "quickcoach", exerciseId: "qcex_bench" },
+  })) as { content: { text: string }[] };
+  const qcPerfJson = JSON.parse(qcPerf.content[0]!.text) as { logs: { date: string; result: string; weight: number | null }[] };
+  ok(qcPerfJson.logs.length > 0 && qcPerfJson.logs.every((l) => l.date.length === 10 && l.result.length > 0), "QuickCoach performance par exercice (MCP) : les logs de réponses (date + result)");
+  // RETOURS DU CLIENT (MCP, lecture — SENSIBLE, masqué par défaut Loi 25).
+  const qcFb = (await clientQ.callTool({
+    name: "halex_get_client_feedback",
+    arguments: { athleteId: "ATH-002", source: "quickcoach" },
+  })) as { content: { text: string }[] };
+  const qcFbJson = JSON.parse(qcFb.content[0]!.text) as { feedback: unknown[]; maskedNote?: string };
+  ok(qcFbJson.feedback.length === 0 && typeof qcFbJson.maskedNote === "string", "QuickCoach retours du client (MCP) : sensible → masqué par défaut (liste vide + note)");
   await clientQ.close();
 }
 

@@ -1,6 +1,6 @@
 import type { Db } from "../db/client.js";
 import { registry } from "../connectors/registry.js";
-import type { RawMetric, RawWorkout, SourceId } from "../connectors/contract.js";
+import type { ClientFeedbackEntry, ExercisePerformanceLog, PlanRef, RawMetric, RawWorkout, SourceId } from "../connectors/contract.js";
 import { resolveLiveCredentials } from "../sync/orchestrator.js";
 import { PolicyService } from "./policy-service.js";
 
@@ -292,6 +292,141 @@ export class PrivacyFilter {
       return { ok: true, data: { metrics: [], maskedNote: emptyMetricsNote(hasRows) } };
     }
     return { ok: true, data: { metrics } };
+  }
+
+  // ---------------------------------------------------------------- plans
+
+  /**
+   * **LISTE** les plans du compte de la source lié à la fiche (lecture LIVE)
+   * — sert l'outil `halex_list_plans` (le listing des plans du client, avec
+   * le **statut** : Brouillon / À venir / Sauté / Terminé). Jamais d'id
+   * externe : l'`planId` est l'id **plateforme** (la cible de
+   * `halex_delete_plan`), le `title` le titre, le `status` le statut.
+   */
+  async listPlans(opaqueCode: string, source: string): Promise<FilterResult<{ athleteId: string; alias: string; plans: PlanRef[] }>> {
+    const athlete = this.resolveAthlete(opaqueCode);
+    if (!athlete) return { ok: false, note: `Athlète inconnu : ${opaqueCode}` };
+    const allowed = this.linkedSources(athlete.id);
+    if (!allowed.includes(source)) {
+      return { ok: false, note: `La source ${source} n'est pas liée à ${opaqueCode}.` };
+    }
+    const accounts = this.linkedAccounts(athlete.id, source);
+    if (accounts.length === 0) return { ok: true, data: { athleteId: athlete.opaqueCode, alias: athlete.alias, plans: [] } };
+    const connector = registry.get(source as SourceId);
+    if (!connector.listPlans) {
+      return { ok: false, note: `La source ${source} n'a pas de listing de plans.` };
+    }
+    try {
+      const creds = await resolveLiveCredentials(this.db, this.masterKey, accounts[0]!.connectionId);
+      const rows = await connector.listPlans(creds, { externalId: accounts[0]!.externalId, externalName: accounts[0]!.externalName });
+      return { ok: true, data: { athleteId: athlete.opaqueCode, alias: athlete.alias, plans: rows } };
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : "Erreur de lecture de la plateforme.";
+      return { ok: false, note: `Lecture « ${source} » impossible : ${detail}` };
+    }
+  }
+
+  // ---------------------------------------------------------------- performance
+
+  /**
+   * **LOGS** de performance d'UN **exercice** (lecture LIVE) — l'historique
+   * de performance par exercice (le log de chaque réponse du client). Sert
+   * l'outil `halex_get_exercise_performance`. Gouverné par les clés
+   * `metrics.result` / `metrics.weight` du manifeste : seul un champ
+   * autorisé franchit ; si rien n'est autorisé, liste vide + note.
+   */
+  async getExercisePerformance(
+    opaqueCode: string,
+    source: string,
+    exerciseId: string,
+    days: number,
+  ): Promise<FilterResult<{ logs: ExercisePerformanceLog[]; maskedNote?: string }>> {
+    const athlete = this.resolveAthlete(opaqueCode);
+    if (!athlete) return { ok: false, note: `Athlète inconnu : ${opaqueCode}` };
+    const allowed = this.linkedSources(athlete.id);
+    if (!allowed.includes(source)) {
+      return { ok: false, note: `La source ${source} n'est pas liée à ${opaqueCode}.` };
+    }
+    const d = Math.min(Math.max(days, 1), 90);
+    const endIso = new Date().toISOString().slice(0, 10);
+    const startIso = new Date(Date.now() - d * 86400000).toISOString().slice(0, 10);
+    const window = { startDate: startIso, endDate: endIso };
+    const accounts = this.linkedAccounts(athlete.id, source);
+    if (accounts.length === 0) return { ok: true, data: { logs: [] } };
+    const connector = registry.get(source as SourceId);
+    if (!connector.performanceLogs) {
+      return { ok: true, data: { logs: [], maskedNote: `La source ${source} n'a pas de logs par exercice.` } };
+    }
+    let rows: ExercisePerformanceLog[];
+    try {
+      const creds = await resolveLiveCredentials(this.db, this.masterKey, accounts[0]!.connectionId);
+      rows = await connector.performanceLogs(creds, { externalId: accounts[0]!.externalId, externalName: accounts[0]!.externalName }, exerciseId, window);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : "Erreur de lecture de la plateforme.";
+      return { ok: false, note: `Lecture « ${source} » impossible : ${detail}` };
+    }
+    let anyExposure = false;
+    const logs: ExercisePerformanceLog[] = [];
+    for (const r of rows) {
+      const out: ExercisePerformanceLog = { date: r.date, result: "", weight: null };
+      if (this.policy.isExposed(athlete.id, source, "metrics.result") === 1) {
+        out.result = r.result;
+        anyExposure = true;
+      }
+      if (this.policy.isExposed(athlete.id, source, "metrics.weight") === 1) {
+        out.weight = r.weight;
+        anyExposure = true;
+      }
+      logs.push(out);
+    }
+    if (!anyExposure) {
+      return { ok: true, data: { logs: [], maskedNote: emptyMetricsNote(rows.length > 0) } };
+    }
+    return { ok: true, data: { logs } };
+  }
+
+  // ---------------------------------------------------------------- feedback
+
+  /**
+   * **RETOURS DU CLIENT** (lecture LIVE) — les réponses du client au
+   * questionnaire du COACH (le « feedback »). Sert l'outil
+   * `halex_get_client_feedback`. La **réponse** du client est **sensible**
+   * (masquée par défaut — Loi 25) : gouvernée par la clé `feedback.answers`
+   * du manifeste ; à l'absence d'exposition, liste vide + note explicite.
+   * La **question** (texte du coach) n'est pas sensible.
+   */
+  async getClientFeedback(opaqueCode: string, source: string): Promise<FilterResult<{ feedback: ClientFeedbackEntry[]; maskedNote?: string }>> {
+    const athlete = this.resolveAthlete(opaqueCode);
+    if (!athlete) return { ok: false, note: `Athlète inconnu : ${opaqueCode}` };
+    const allowed = this.linkedSources(athlete.id);
+    if (!allowed.includes(source)) {
+      return { ok: false, note: `La source ${source} n'est pas liée à ${opaqueCode}.` };
+    }
+    const accounts = this.linkedAccounts(athlete.id, source);
+    if (accounts.length === 0) return { ok: true, data: { feedback: [] } };
+    const connector = registry.get(source as SourceId);
+    if (!connector.clientFeedback) {
+      return { ok: true, data: { feedback: [], maskedNote: `La source ${source} n'a pas de retours du client.` } };
+    }
+    let rows: ClientFeedbackEntry[];
+    try {
+      const creds = await resolveLiveCredentials(this.db, this.masterKey, accounts[0]!.connectionId);
+      rows = await connector.clientFeedback(creds, { externalId: accounts[0]!.externalId, externalName: accounts[0]!.externalName });
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : "Erreur de lecture de la plateforme.";
+      return { ok: false, note: `Lecture « ${source} » impossible : ${detail}` };
+    }
+    const exposed = this.policy.isExposed(athlete.id, source, "feedback.answers") === 1;
+    if (!exposed) {
+      return {
+        ok: true,
+        data: {
+          feedback: [],
+          maskedNote: "Aucun retour du client exposé : masqué par défaut (Loi 25) — activez `feedback.answers` après avertissement pour le lire.",
+        },
+      };
+    }
+    return { ok: true, data: { feedback: rows } };
   }
 
   /**

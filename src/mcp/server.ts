@@ -30,7 +30,7 @@ export function createHalexMcpServer(
   registerAthleteTools(server, filter);
   registerWorkoutTools(server, filter);
   registerMetricTools(server, filter);
-  registerPlanTools(server, planner);
+  registerPlanTools(server, planner, filter);
   registerLibraryTools(server, planner);
   registerPlatformTools(server, gateway);
   registerHistoryTools(server, history);

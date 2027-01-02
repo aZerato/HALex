@@ -48,9 +48,9 @@ Before writing or modifying code, you must consult:
 4. **Credential Encryption & STDIO Hygiene:**
    - Platform credentials (API keys, OAuth tokens, usernames/passwords) must be encrypted at rest using AES-256-GCM derived from `HALEX_MASTER_KEY`.
    - In MCP `STDIO` mode, `stdout` is strictly reserved for JSON-RPC frames. Never log tokens, passwords, or PII to `stdout` or `stderr`.
-5. **MCP Boundary — read-only, two documented writes:**
-   - The MCP server is read-only by design. The only writes are the two explicitly documented tools: `halex_plan_workout` (planning validated against the source's catalog/library before writing, `dryRun` honored) and `halex_platform_call` (native passthrough: target forced, response scrubbed via `src/privacy/scrub.ts`, every call journaled in `passthrough_audit`).
-   - All other writes (deletion, privacy policy, athlete records, connection management) stay in the Coach UI / private API (`127.0.0.1`).
+5. **MCP Boundary — read-only, three documented writes:**
+   - The MCP server is read-only by design. The only writes are the three explicitly documented tools: `halex_plan_workout` (planning validated against the source's catalog/library before writing, `dryRun` honored) and `halex_platform_call` (native passthrough: target forced, response scrubbed via `src/privacy/scrub.ts`, every call journaled in `passthrough_audit`), and `halex_delete_plan` (destructive QuickCoach plan deletion, validated by the requester against the source's plan listing on an **exact title** — a single exact match, else nothing is deleted).
+   - All other writes (privacy policy, athlete records, connection management) stay in the Coach UI / private API (`127.0.0.1`).
 
 ## 🚨 Critical Rules
 

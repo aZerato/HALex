@@ -1,6 +1,6 @@
 import type { Db } from "./db/client.js";
 import { registry } from "./connectors/registry.js";
-import type { ExerciseMatch, PlanInput, PlanRef, SourceId } from "./connectors/contract.js";
+import type { ExerciseMatch, PlanInput, SourceId } from "./connectors/contract.js";
 import { resolveLiveCredentials } from "./sync/orchestrator.js";
 
 /**
@@ -187,40 +187,11 @@ export class Planner {
   }
 
   /**
-   * **LISTE** les plans du compte de la source lié à la fiche (lecture) —
-   * sert la **suppression de plan** de la UI Coach (le listing des plans du
-   * client). La source doit implémenter `listPlans` (QuickCoach) : sinon, ou
-   * sans compte lié, un **note** explicite (pas d'erreur). Renvoie
-   * `[{ planId, title }]` (le `planId` = l'id plateforme, la cible de
-   * `deletePlan`).
-   */
-  async listPlans(
-    opaqueCode: string,
-    source: SourceId,
-  ): Promise<{ athleteId: string; alias: string; plans: PlanRef[]; note?: string }> {
-    const athlete = this.resolveAthlete(opaqueCode);
-    if (!athlete) {
-      return { athleteId: opaqueCode, alias: "", plans: [], note: `Athlète inconnu : ${opaqueCode}` };
-    }
-    const acc = this.linkedAccounts(athlete.id).find((l) => l.source === source);
-    const label = registry.get(source).label;
-    if (!acc) {
-      return { athleteId: opaqueCode, alias: athlete.alias, plans: [], note: `Aucun compte ${label} lié à cet athlète.` };
-    }
-    const connector = registry.get(source);
-    if (!connector.listPlans) {
-      return { athleteId: opaqueCode, alias: athlete.alias, plans: [], note: `La source ${label} n'a pas de listing de plans.` };
-    }
-    const creds = await resolveLiveCredentials(this.db, this.masterKey, acc.connection_id);
-    const rows = await connector.listPlans(creds, { externalId: acc.external_id, externalName: "" });
-    return { athleteId: opaqueCode, alias: athlete.alias, plans: rows };
-  }
-
-  /**
    * **SUPPRIME** un plan de la source (ÉCRITURE **destructive**) — la
    * **validation** (titre → `planId`, confirmation du demandeur) est faite
-   * **en amont** (l'API privée, scopée au coach) : ici on ne fait que
-   * résoudre la fiche → le compte lié → l'appel plateforme. La source doit
+   * **en amont** (l'outil `halex_delete_plan`, scopé au coach) : ici on
+   * ne fait que résoudre la fiche → le compte lié → l'appel plateforme.
+   * La source doit
    * implémenter `deletePlan` (QuickCoach) : sinon, ou sans compte lié, un
    * message explicite (pas d'écriture).
    */

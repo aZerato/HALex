@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Planner } from "../../planner.js";
+import type { PrivacyFilter } from "../../privacy/filter.js";
 import { json, err } from "../format.js";
 
 /**
@@ -28,7 +29,7 @@ import { json, err } from "../format.js";
  * validation contre le catalogue EMBARQUÉ, preview construite côté HALex,
  * l'API n'a pas de `dry_run` natif).
  */
-export function registerPlanTools(server: McpServer, planner: Planner): void {
+export function registerPlanTools(server: McpServer, planner: Planner, filter: PrivacyFilter): void {
   server.registerTool(
     "halex_plan_workout",
     {
@@ -169,6 +170,73 @@ export function registerPlanTools(server: McpServer, planner: Planner): void {
           ? undefined
           : "Certaines sources n'ont pas pu recevoir la planification (détail dans `results`).",
       });
+    },
+  );
+
+  server.registerTool(
+    "halex_list_plans",
+    {
+      title: "Lister les plans d'un athlète (QuickCoach)",
+      description:
+        "Liste les plans du client QuickCoach lié à l'athlète, avec leur statut " +
+        "(Brouillon / À venir / Sauté / Terminé). Sert à CHOOSEIR un plan à " +
+        "supprimer via `halex_delete_plan`. Lecture : ne retourne que l'opaque, " +
+        "le pseudo, le titre, le statut — jamais d'identifiant externe. Source " +
+        "« quickcoach » uniquement (les autres sources n'ont pas de « plans »).",
+      inputSchema: {
+        athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
+        source: z.enum(["quickcoach"]).default("quickcoach").describe("Source des plans (QuickCoach uniquement)"),
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    async (input) => {
+      const res = await filter.listPlans(input.athleteId, input.source);
+      if (!res.ok || !res.data) return err(res.note ?? "Erreur du pare-feu.");
+      return json(res.data);
+    },
+  );
+
+  server.registerTool(
+    "halex_delete_plan",
+    {
+      title: "Supprimer un plan (QuickCoach) — DESTRUCTIVE",
+      description:
+        "SUPPRIME un plan du client QuickCoach lié à l'athlète. ÉCRITURE " +
+        "**DESTRUCTIVE** (3ᵉ écriture documentée du MCP, avec `halex_plan_workout` " +
+        "et `halex_platform_call`) — irréversible : le plan est supprimé **chez " +
+        "le client**. Le `title` doit correspondre **EXACTEMENT** à **UN SEUL** " +
+        "plan du listing (`halex_list_plans`) — sinon **RIEN** n'est supprimé " +
+        "(zéro faute de frappe, zéro mauvais plan). Renvoie l'opaque + le récap — " +
+        "jamais d'identifiant externe. Source « quickcoach » uniquement.",
+      inputSchema: {
+        athleteId: z.string().describe("Identifiant opaque, ex. ATH-042"),
+        source: z.enum(["quickcoach"]).default("quickcoach").describe("Source des plans (QuickCoach uniquement)"),
+        title: z.string().min(1).describe("Le TITRE EXACT du plan à supprimer (le listing de halex_list_plans) — un seul match exact, sinon rien n'est supprimé"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (input) => {
+      const listed = await filter.listPlans(input.athleteId, input.source);
+      if (!listed.ok || !listed.data) return err(listed.note ?? "Erreur du pare-feu.");
+      const matches = listed.data.plans.filter((p) => p.title === input.title);
+      if (matches.length !== 1) {
+        return err(
+          `Le titre « ${input.title} » ne correspond pas à un seul plan (trouvé : ${matches.length}) — rien n'est supprimé. Utilisez halex_list_plans pour le titre exact.`,
+        );
+      }
+      const out = await planner.deletePlan(input.athleteId, input.source, matches[0]!.planId);
+      if (!out.ok) return err(out.message);
+      return json({ athleteId: out.athleteId, alias: out.alias, ok: true, title: input.title, message: out.message });
     },
   );
 }

@@ -31,7 +31,8 @@ Les deux transports exposent les mêmes outils et appliquent le même pare-feu s
 
 * **Lectures (en direct, sans copie locale) :** `halex_list_athletes`, `halex_get_workouts`, `halex_get_metrics`, `halex_get_privacy_manifest`, `halex_get_training_history`.
 * **Bibliothèque :** `halex_search_exercises`.
-* **Écritures documentées :** `halex_plan_workout` (forme texte ou structurée) et `halex_platform_call` (passthrough natif, cible imposée par HALex).
+* **Écritures documentées :** `halex_plan_workout` (forme texte ou structurée), `halex_platform_call` (passthrough natif, cible imposée par HALex) et `halex_delete_plan` (suppression destructive d'un plan QuickCoach, validée par le demandeur sur le titre exact).
+* **QuickCoach (source `quickcoach`)** : `halex_list_plans` (listing + statut des plans), `halex_get_exercise_performance` (logs de performance par exercice), `halex_get_client_feedback` (retours du client — sensible, masqué par défaut).
 
 ---
 

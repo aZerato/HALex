@@ -45,8 +45,9 @@
 
 * **`halex_plan_workout`** : planification ciblée avec corps normalisé. Le `Planner` résout `ATH-XXX` vers les comptes liés et déchiffre les accès en Zone 1.
 * **`halex_platform_call`** : passthrough natif vers l'API complète de la plateforme. Le `PassthroughGateway` impose la cible, épure la réponse (PII, GPS, tokens, politique active) avant de la renvoyer en Zone 2, et journalise chaque appel dans `passthrough_audit`.
+* **`halex_delete_plan`** : suppression **destructive** d'un plan QuickCoach (source `quickcoach`). Validée par le **demandeur** sur le **titre exact** (le listing `halex_list_plans`, un seul match, sinon rien n'est supprimé). Le `Planner` résout `ATH-XXX` vers le compte lié et déchiffre les accès en Zone 1.
 
-Aucun ID externe, nom réel ni secret ne transite par le MCP. Les autres écritures restent limitées à l'interface Coach et à l'API locale.
+Aucun ID externe, nom réel ni secret ne transite par le MCP. Les autres écritures (politique de confidentialité, fiches, connexions) restent limitées à l'interface Coach et à l'API locale.
 
 ### Isolation multi-coach
 

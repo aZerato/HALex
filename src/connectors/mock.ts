@@ -5,7 +5,7 @@
  * données — indispensable aux tests et au démo local.
  */
 
-import type { HistoryQuery, PlanInput, RawMetric, RawWorkout } from "./contract.js";
+import type { ClientFeedbackEntry, ExercisePerformanceLog, HistoryQuery, PlanInput, RawMetric, RawWorkout } from "./contract.js";
 
 function hashSeed(input: string): number {
   let h = 0x811c9dc5;
@@ -311,6 +311,59 @@ export function mockMetrics(opts: MockWindow): RawMetric[] {
         });
       }
     }
+  }
+  return out;
+}
+
+/**
+ * **LOGS** de performance par exercice (brouillon, déterministe) — le
+ * miroir de `named_query_getExercisePerformanceLogs`. Zéro réseau. Les dates
+ * sont relatives à aujourd'hui (dans la fenêtre par défaut 90 j) ; la
+ * graine `perf:compte:exercice` → mêmes logs.
+ */
+export function mockPerformanceLogs(account: string, exerciseId: string, window: { startDate: string; endDate: string }): ExercisePerformanceLog[] {
+  const rand = mulberry32(hashSeed("perf:" + account + ":" + exerciseId));
+  const out: ExercisePerformanceLog[] = [];
+  const n = 3 + Math.floor(rand() * 3); // 3-5 logs
+  const start = Date.parse(window.startDate + "T00:00:00Z") / 86400000;
+  const end = Date.parse(window.endDate + "T00:00:00Z") / 86400000;
+  const span = Math.max(1, Math.floor(end - start));
+  const sets = 3 + Math.floor(rand() * 3); // 3-5 sets
+  const baseWeight = 40 + Math.floor(rand() * 50);
+  for (let i = 0; i < n; i++) {
+    const day = Math.floor((i / n) * span);
+    const date = isoAddDays(window.startDate, day);
+    const weight = baseWeight + Math.floor((i / Math.max(1, n)) * 15) + Math.floor(rand() * 5);
+    out.push({ date, result: `${sets}×${4 + Math.floor(rand() * 5)}`, weight });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * **RETOURS DU CLIENT** (brouillon, déterministe) — le miroir de
+ * `named_query_getClientCoachQuestionnarie` (le feedback). Zéro réseau. La
+ * graine `fb:compte` → mêmes réponses.
+ */
+export function mockClientFeedback(account: string): ClientFeedbackEntry[] {
+  const rand = mulberry32(hashSeed("fb:" + account));
+  const questions = [
+    "Comment s'est passée ta séance ?",
+    "As-tu ressenti une douleur ou une gêne ?",
+    "Sur une échelle de 1 à 10, quelle est ta forme cette semaine ?",
+    "Quel a été ton meilleur moment de la semaine ?",
+  ];
+  const answers = [
+    "Très bien, charges tenues, PR au développé.",
+    "Rien de signalé, tout est dans le standards.",
+    "7 — bon réveil, énergie au-dessus de la moyenne.",
+    "Le PR au développé, barre lourde mais propre.",
+  ];
+  const out: ClientFeedbackEntry[] = [];
+  const n = 2 + Math.floor(rand() * 2); // 2-3 réponses
+  for (let i = 0; i < n; i++) {
+    const q = Math.floor(rand() * questions.length);
+    const day = i * 3;
+    out.push({ date: isoAddDays(new Date().toISOString().slice(0, 10), -day), question: questions[q]!, answer: answers[q]! });
   }
   return out;
 }

@@ -102,8 +102,11 @@ export interface PlatformConnector {
    * LISTE les **plans** du compte (lecture). Optionnel — un connecteur qui ne
    * l'implémente pas n'a pas de « plans » listables (Nolio / TrainHeroic /
    * Garmin : leurs séances ne sont pas des « plans » au sens QuickCoach).
-   * Sert la **suppression de plan** (la UI Coach liste les plans du client,
-   * le coach en choisit un, **valide par le titre exact** — cf. l'API privée).
+   * Sert le **listing** des plans (l'outil `halex_list_plans`, lecture) et la
+   * **suppression de plan** (l'outil `halex_delete_plan`, **écriture
+   * destructive** — la 3ᵉ écriture documentée du MCP) : le listing porte le
+   * `planId` (la cible de `deletePlan`) + le **titre exact** qui **valide**
+   * la suppression (un seul match, sinon rien n'est supprimé).
    */
   listPlans?(
     creds: Record<string, string>,
@@ -112,7 +115,8 @@ export interface PlatformConnector {
   /**
    * **SUPPRIME** un plan du compte (ÉCRITURE **destructive**). Optionnel —
    * cf. `listPlans`. La **validation** (titre → `planId`, confirmation du
-   * demandeur) est faite **en amont** (l'API privée, scopée au coach) : ici
+   * demandeur) est faite **en amont** (l'outil `halex_delete_plan`,
+   * scopé au coach) : ici
    * on ne fait que l'appel plateforme.
    */
   deletePlan?(
@@ -120,6 +124,29 @@ export interface PlatformConnector {
     account: PlatformAccountRef,
     planId: string,
   ): Promise<PlanDeleteResult>;
+  /**
+   * **LOGS** de performance d'UN **exercice** (lecture LIVE, Zone 1) — la
+   * **performance par exercice** (le log de chaque **réponse** du client).
+   * Sert l'outil `halex_get_exercise_performance`. Optionnel — une source
+   * qui ne l'implémente pas n'a pas de « logs par exercice » (renvoi d'un
+   * refus explicite par le pare-feu). Les valeurs sont gouvernées par les
+   * clés `metrics.result` / `metrics.weight` du manifeste.
+   */
+  performanceLogs?(
+    creds: Record<string, string>,
+    account: PlatformAccountRef,
+    exerciseId: string,
+    window: { startDate: string; endDate: string },
+  ): Promise<ExercisePerformanceLog[]>;
+  /**
+   * **RETOURS DU CLIENT** (lecture LIVE, Zone 1) — les **réponses** du client
+   * au questionnaire du COACH (le « feedback »). Sert l'outil
+   * `halex_get_client_feedback`. Optionnel. La **réponse** du client est
+   * **sensible** (masquée par défaut — Loi 25) : gouvernée par la clé
+   * `feedback.answers` du manifeste ; la **question** (texte du coach)
+   * ne l'est pas.
+   */
+  clientFeedback?(creds: Record<string, string>, account: PlatformAccountRef): Promise<ClientFeedbackEntry[]>;
   /**
    * HISTORIQUE d'entraînement de la plateforme (lecture LIVE, Zone 1).
    * Sert l'outil `halex_get_training_history` : au-delà de la fenêtre de
@@ -161,6 +188,14 @@ export interface PlatformConnector {
 }
 
 /**
+ * Le **statut** d'un plan — le modèle live de l'app : `creationStatus`
+ * (`DRAFT`/`READY`) × `status` (`pending`/`skipped`/`done`) → les 4 cartes de
+ * l'app. `DRAFT` = brouillon ; `READY` + `pending` = à venir (publié) ;
+ * `READY` + `skipped` = sauté ; `READY` + `done` = terminé.
+ */
+export type PlanStatus = "draft" | "upcoming" | "skipped" | "done";
+
+/**
  * Un **plan** existant côté plateforme (la référence, pour le listing / la
  * suppression). Optionnel par connecteur : `planId` est l'id **plateforme**
  * du plan (le `_id` du `planCreate` QuickCoach), `title` son titre.
@@ -170,6 +205,8 @@ export interface PlanRef {
   planId: string;
   /** Le titre du plan (l'affichage du listing, la clé de validation). */
   title: string;
+  /** Le statut du plan (absent si non déterminable). */
+  status?: PlanStatus;
 }
 
 /** Résultat d'une **suppression** de plan (ÉCRITURE destructive). */
@@ -443,6 +480,36 @@ export interface RawMetric {
   date: string; // YYYY-MM-DD
   /** Clé -> valeur ; les clés doivent correspondre aux clés du manifeste (`metrics.*`). */
   values: Record<string, number | string | null>;
+}
+
+/**
+ * Un **log** de performance d'UN **exercice** (le log d'UNE **réponse** —
+ * `named_query_getExercisePerformanceLogs` QuickCoach). Zone 1, avant
+ * filtrage. Gouverné par les clés `metrics.result` / `metrics.weight`
+ * (le pare-feu décide ce qui franchit).
+ */
+export interface ExercisePerformanceLog {
+  /** Date de la réponse (YYYY-MM-DD). */
+  date: string;
+  /** Le résultat tel que le client l'a saisi (ex. « 4×5 », « 100 kg »). */
+  result: string;
+  /** La charge (l'unité est celle du client — kg/lb). `null` si non lisible. */
+  weight: number | null;
+}
+
+/**
+ * Une **réponse** de questionnaire du client (le **retour du client** —
+ * `named_query_getClientCoachQuestionnarie` QuickCoach, typo live conservé).
+ * Zone 1, avant filtrage. **Sensible** (masqué par défaut — Loi 25) : le
+ * pare-feu n'expose que si la clé `feedback.answers` est autorisée.
+ */
+export interface ClientFeedbackEntry {
+  /** Date de la réponse (YYYY-MM-DD). */
+  date: string;
+  /** La question (le texte du questionnaire du COACH — non sensible). */
+  question: string;
+  /** La réponse du client (le texte libre — la partie sensible). */
+  answer: string;
 }
 
 export const HARD_BLOCKED_ALWAYS: FieldManifestEntry[] = [

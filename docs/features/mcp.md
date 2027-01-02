@@ -25,22 +25,24 @@ Exposer à un agent IA (**Claude**, **Hermes Agent** ou un **LLM local**) des ou
 
 ## 3. Catalogue des Outils MCP
 
-Le serveur est **lecture seule par conception**, à l'exception de deux écritures explicitement documentées :
+Le serveur est **lecture seule par conception**, à l'exception de **trois** écritures explicitement documentées :
 * `halex_plan_workout` — planification ciblée avec corps normalisé ;
-* `halex_platform_call` — passthrough natif vers l'API complète de la plateforme.
+* `halex_platform_call` — passthrough natif vers l'API complète de la plateforme ;
+* `halex_delete_plan` — suppression **destructive** d'un plan QuickCoach (source `quickcoach`), validée par le **demandeur** sur le **titre exact** (un seul match, sinon rien n'est supprimé).
 
-Les deux respectent les mêmes garde-fous :
+Les trois respectent les mêmes garde-fous :
 * elles ne ciblent que les comptes liés à l'identifiant opaque demandé (ou le compte propre du coach) — `?athlete=`, `body.athletes` et `body.group` sont imposés par `src/passthrough.ts` ;
 * la résolution opaque → comptes et le déchiffrement des identifiants s'effectuent en Zone 1 ;
 * les réponses ne contiennent jamais d'identifiant externe, de nom réel, de GPS ni de secret.
 
-Toutes les autres écritures (suppression, politique de confidentialité, création de fiche, gestion des connexions) restent réservées à l'interface Coach et à l'API privée (`127.0.0.1`).
+Toutes les autres écritures (politique de confidentialité, création de fiche, gestion des connexions) restent réservées à l'interface Coach et à l'API privée (`127.0.0.1`).
 
 Chaque outil porte ses **annotations** de protocole (`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`), alignées sur le comportement réel du handler :
-* les 6 outils de lecture — `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` ;
-* `openWorldHint: true` pour ceux qui lisent en live les plateformes (`halex_get_workouts`, `halex_get_metrics`, `halex_get_training_history`, `halex_search_exercises`) ; monde **fermé** (`openWorldHint: false`) pour `halex_list_athletes` et `halex_get_privacy_manifest` (registre local du coach) ;
+* les 9 outils de lecture — `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true` ;
+* `openWorldHint: true` pour ceux qui lisent en live les plateformes (`halex_get_workouts`, `halex_get_metrics`, `halex_get_training_history`, `halex_search_exercises`, `halex_list_plans`, `halex_get_exercise_performance`, `halex_get_client_feedback`) ; monde **fermé** (`openWorldHint: false`) pour `halex_list_athletes` et `halex_get_privacy_manifest` (registre local du coach) ;
 * `halex_plan_workout` — `readOnlyHint: false`, `destructiveHint: false` (écriture **additive** : crée une séance, ne supprime ni n'écrase), `idempotentHint: false`, `openWorldHint: true` ;
-* `halex_platform_call` — `readOnlyHint: false`, `destructiveHint: true` (méthodes arbitraires `POST`/`PATCH`/`DELETE`), `idempotentHint: false`, `openWorldHint: true`.
+* `halex_platform_call` — `readOnlyHint: false`, `destructiveHint: true` (méthodes arbitraires `POST`/`PATCH`/`DELETE`), `idempotentHint: false`, `openWorldHint: true` ;
+* `halex_delete_plan` — `readOnlyHint: false`, `destructiveHint: true` (suppression **destructive** d'un plan QuickCoach), `idempotentHint: false`, `openWorldHint: true`.
 
 ### `halex_list_athletes`
 * **Description :** liste les athlètes suivis sous leur code opaque, leur pseudo et leurs plateformes liées.
@@ -133,6 +135,32 @@ Chaque outil porte ses **annotations** de protocole (`readOnlyHint` / `destructi
 * **Garmin :** passthrough porté par le **mode SSO** de la fiche (e-mail + mot de passe, ou SSO « sans mot de passe » — même `access_token` DI résolu par refresh silencieux) — requête native `Authorization: Bearer <access_token>` sur `connectapi.garmin.com` (toutes les fonctionnalités du compte rattaché). Refus explicites : connexion au **mode clé API** (100 % GET) et `athleteId` omis (pas de « compte propre » Garmin — nommer l'ATH-XXX).
 * **QuickCoach :** passthrough natif **REFUSÉ** (pas d'API publique documentée — le plan de données est un **DDP** sur SockJS et les écritures un REST « ampt » interne) : « Passthrough natif non implémenté pour « QuickCoach » : utilisez halex_get_workouts / halex_get_metrics ».
 
+### `halex_list_plans` (lecture — QuickCoach)
+* **Description :** liste les **plans** du client QuickCoach lié à l'athlète, avec leur **statut** (Brouillon / À venir / Sauté / Terminé). Sert à **choisir** un plan à supprimer via `halex_delete_plan`.
+* **Entrées :** `athleteId`, `source` (`"quickcoach"`, défaut).
+* **Statut :** le **modèle live** de l'app — `creationStatus` (`DRAFT`/`READY`) × `status` (`pending`/`skipped`/`done`) → les 4 états (`DRAFT` = Brouillon ; `READY`+`pending` = À venir ; `READY`+`skipped` = Sauté ; `READY`+`done` = Terminé). Le `status` est **absent** si la ligne ne le porte pas.
+* **Sortie :** `{ athleteId, alias, plans: [{ planId, title, status? }] }` (le `planId` = l'`_id` plateforme, la **cible** de `halex_delete_plan` ; **jamais d'id externe**).
+* **Refus explicite :** code opaque inconnu, ou source non liée à la fiche.
+
+### `halex_delete_plan` (écriture **destructive** — QuickCoach)
+* **Description :** **supprime** un plan du client QuickCoach lié à l'athlète. **Irréversible** : le plan est supprimé **chez le client**.
+* **Validation (titre exact) :** l'outil **relit** d'abord le listing (`halex_list_plans`) et exige que le `title` transmis corresponde à **UN SEUL** plan exact — sinon **RIEN** n'est supprimé (zéro faute de frappe, zéro mauvais plan). Le `title` = le **titre exact** du plan issu du listing.
+* **Entrées :** `athleteId`, `source` (`"quickcoach"`, défaut), `title` (le titre exact du plan).
+* **Sortie :** `{ athleteId, alias, ok, title, message }`.
+* **Annotations :** `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`.
+
+### `halex_get_exercise_performance` (lecture — QuickCoach)
+* **Description :** lit l'**historique de performance** d'UN **exercice** du client QuickCoach (le **log de chaque réponse** : la `result` + la `weight` du 1ᵉʳ set), sur une fenêtre glissante.
+* **Entrées :** `athleteId`, `source` (`"quickcoach"`, défaut), `exerciseId` (l'`_id` de l'exercice — la réf `quickcoachExerciseId` de `halex_search_exercises`), `days` (fenêtre, 1–90, défaut 90).
+* **Gouvernance :** gouverné par les clés `metrics.result` / `metrics.weight` du manifeste (standard, exposées par défaut) : seul un champ autorisé franchit ; à l'absence d'exposition, liste vide + note.
+* **Sortie :** `{ athleteId, source, logs: [{ date, result, weight }], maskedNote? }`.
+
+### `halex_get_client_feedback` (lecture — **sensible** — QuickCoach)
+* **Description :** lit les **retours du client** au questionnaire du COACH (les **réponses** du client, les 8 dernières).
+* **Sensible (masqué par défaut — Loi 25) :** la clé `feedback.answers` doit être **exposée** (après avertissement explicite par le coach) — sinon liste vide + note explicite. La **question** (texte du coach) **n'est pas** sensible.
+* **Entrées :** `athleteId`, `source` (`"quickcoach"`, défaut).
+* **Sortie :** `{ athleteId, source, feedback: [{ date, question, answer }], maskedNote? }`.
+
 ---
 
 ## 4. Exemples d'Usage (Claude / Hermes)
@@ -144,6 +172,10 @@ Chaque outil porte ses **annotations** de protocole (`readOnlyHint` / `destructi
 * *« Programme une séance de squat pour Faucon : 5 × 5 à 100/102.5/105, plus un superset gainage. »* → `halex_search_exercises` pour résoudre les `exerciseId`, validation de la proposition par le coach, puis `halex_plan_workout(..., source: "trainheroic", exercises: [...])`.
 * *« Montre-moi d'abord ce que cette séance créerait. »* → même appel avec `dryRun: true`, puis resoumission sans `dryRun` après validation.
 * *« Programme un intervalle 10' / 15' / 5' avec allure pour Faucon jeudi. »* → `halex_platform_call(source: "nolio", athleteId: "ATH-042", method: "POST", path: "/planned/trainings/", body: { name, date_start, sport, workout: [...] })` (avec `dry_run: true` possible pour valider sans écrire).
+* *« Quels plans a Faucon sur QuickCoach, et dans quel état ? »* → `halex_list_plans(athleteId: "ATH-042", source: "quickcoach")`.
+* *« Supprime le plan « Jambes — Force » de Faucon sur QuickCoach. »* → `halex_list_plans` pour le titre exact, puis `halex_delete_plan(athleteId: "ATH-042", source: "quickcoach", title: "Jambes — Force")` (un seul match exact, sinon rien n'est supprimé).
+* *« Quelle a été l'évolution du développé couché de Faucon ces 30 jours ? »* → `halex_get_exercise_performance(athleteId: "ATH-042", source: "quickcoach", exerciseId: <quickcoachExerciseId>, days: 30)`.
+* *« Qu'a répondu Faucon au questionnaire ? »* → `halex_get_client_feedback(athleteId: "ATH-042", source: "quickcoach")` (masqué par défaut — le coach doit exposer `feedback.answers` après avertissement).
 
 ---
 

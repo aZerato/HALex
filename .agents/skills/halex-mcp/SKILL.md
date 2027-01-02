@@ -11,14 +11,20 @@ The HALex MCP server exposes athlete training data under their opaque
 identifier (`ATH-XXX`), alias, and source (`nolio`, `trainheroic`, `garmin`,
 `quickcoach`, or `all`).
 
-**The server is read-only by design.** The only 2 write tools are:
-`halex_plan_workout` (scheduling) and `halex_platform_call` (native
-passthrough). All other write operations (deletion, privacy settings,
-connections, profiles) are restricted to the Coach UI — the agent does not have
-them and will not receive them. Deleting a **QuickCoach plan** is one of them:
-it is a destructive Coach-UI action (Athletes screen → QuickCoach account →
-**Plans** button — list, pick, type the EXACT title). If asked to delete a
-plan, point the coach there.
+**The server is read-only by design.** The only 3 write tools are:
+`halex_plan_workout` (scheduling), `halex_platform_call` (native
+passthrough), and `halex_delete_plan` (destructive **QuickCoach plan**
+deletion). All other write operations (privacy settings, connections,
+profiles) are restricted to the Coach UI — the agent does not have them and
+will not receive them.
+
+**Deleting a QuickCoach plan** is a **MCP tool** (`halex_delete_plan`), not a
+Coach-UI action: it is a **destructive** write (the plan is removed **on the
+client's** QuickCoach, irreversible). The requester's **explicit validation**
+is the **exact title**: first `halex_list_plans` to read the plan's title,
+then `halex_delete_plan` with that **EXACT** title — a single exact match,
+otherwise **nothing** is deleted (no typo, no wrong plan). If asked to delete a
+plan: list, pick the exact title, confirm with the coach, then delete.
 
 ## Golden Rules
 
@@ -43,8 +49,9 @@ plan, point the coach there.
 6. **`summaryOnly: true` by default on `halex_get_workouts`.** Switch to
    `false` only when set-by-set detail is truly needed (volume, load review) —
    it is expensive in context.
-7. **Write only via `halex_plan_workout` or `halex_platform_call`.** Any
-   scheduling that bypasses these tools is an error.
+7. **Write only via `halex_plan_workout`, `halex_platform_call`, or
+   `halex_delete_plan`.** Any scheduling that bypasses these tools is an
+   error; deleting a QuickCoach plan must go through `halex_delete_plan`.
 8. **Always dry-run before writing** (workflow below).
 9. **`results[]` is per source / per account.** A failure on one source does
    not block the others: read each `message` and report explicit refusals
@@ -104,6 +111,30 @@ plan, point the coach there.
 - **Per-platform guardrails** (what is accepted, refused, passthrough):
   `references/nolio.md`, `references/trainheroic.md`, `references/garmin.md`,
   `references/quickcoach.md`.
+
+## QuickCoach — Plans, Performance & Client Feedback (source `quickcoach`)
+
+Dedicated tools (reads + 1 destructive write), all scoped to `ATH-XXX`:
+- **Plan listing + status:** `halex_list_plans(athleteId, source: "quickcoach")`
+  → `{ athleteId, alias, plans: [{ planId, title, status? }] }`. The `status`
+  is the app's live model — `creationStatus` × `status` → 4 states
+  (Brouillon / À venir / Sauté / Terminé). The `planId` is the platform id
+  (the target of `halex_delete_plan`); `title` is the plan's title. **Never**
+  an external id.
+- **Delete a plan (DESTRUCTIVE):** `halex_delete_plan(athleteId, source:
+  "quickcoach", title: <EXACT title>)`. The title must match **ONE** plan
+  exactly (from `halex_list_plans`) — otherwise **nothing** is deleted.
+  Confirm the exact title with the coach before calling.
+- **Per-exercise performance:** `halex_get_exercise_performance(athleteId,
+  source: "quickcoach", exerciseId, days?)` → the client's response **logs**
+  for one exercise (`{ date, result, weight }`), a sliding window (default 90
+  days, max 90). Governed by `metrics.result` / `metrics.weight` (standard).
+  `exerciseId` = the `quickcoachExerciseId` from `halex_search_exercises`.
+- **Client feedback (SENSITIVE):** `halex_get_client_feedback(athleteId,
+  source: "quickcoach")` → the client's answers to the coach's questionnaire
+  (last 8, answered). **Masked by default (Loi 25)**: the `feedback.answers`
+  key must be exposed by the coach (after the explicit warning) — otherwise an
+  empty list + note. The **question** (coach's text) is not sensitive.
 
 ## Passthrough (`halex_platform_call`)
 

@@ -59,15 +59,38 @@ built-in catalog). A **TEXT** form (no `exercises`) is **explicitly refused**
 - **Passthrough `halex_platform_call` is REFUSED** for QuickCoach (no public
   API — DDP + internal REST only). Use the dedicated tools
   (`halex_get_workouts` / `halex_get_metrics`).
-- **Deleting a plan is NOT an agent action.** It is a **destructive** write
-  done in the **Coach UI** (Athletes screen → QuickCoach account → **Plans**
-  button: the coach lists the client's plans, picks one, and types its
-  **EXACT title**). If the coach asks the agent to delete a plan: point them
-  to that UI sub-block — do not attempt it via MCP.
+- **Deleting a plan is an MCP tool** (`halex_delete_plan`) — a **destructive**
+  write (the plan is removed **on the client's** QuickCoach, irreversible). It
+  is the **3rd documented write** of the MCP (with `halex_plan_workout` and
+  `halex_platform_call`). The **requester's explicit validation** is the
+  **exact title**: `halex_list_plans` to read the plan's title, then
+  `halex_delete_plan` with that **EXACT** title — a single exact match,
+  otherwise **nothing** is deleted (no typo, no wrong plan). Confirm the exact
+  title with the coach before calling.
 - **Reads:** `halex_get_workouts(source: "quickcoach")` returns **completed**
   sessions only (plans are undated — not an agenda). `halex_get_metrics` →
   `result` / `weight` (exposed by default). GPS streams/coordinates are
   **hard-blocked** (never returned, even via passthrough).
+
+## Plans, Performance & Client Feedback
+
+- **Plan listing + status:** `halex_list_plans(athleteId, source: "quickcoach")`
+  → `{ athleteId, alias, plans: [{ planId, title, status? }] }`. The `status`
+  is the app's live model — `creationStatus` (`DRAFT`/`READY`) × `status`
+  (`pending`/`skipped`/`done`) → 4 states (Brouillon / À venir / Sauté /
+  Terminé). The `planId` is the platform id (the target of
+  `halex_delete_plan`).
+- **Delete a plan (DESTRUCTIVE):** `halex_delete_plan(athleteId, source:
+  "quickcoach", title: <EXACT title>)` — the 3rd documented MCP write.
+- **Per-exercise performance:** `halex_get_exercise_performance(athleteId,
+  source: "quickcoach", exerciseId, days?)` → the client's response **logs**
+  for one exercise (`{ date, result, weight }`), sliding window (default 90
+  days). Governed by `metrics.result` / `metrics.weight`.
+- **Client feedback (SENSITIVE):** `halex_get_client_feedback(athleteId,
+  source: "quickcoach")` → the client's answers to the coach's questionnaire
+  (last 8, answered). **Masked by default (Loi 25)** — the coach must expose
+  `feedback.answers` after the explicit warning; otherwise an empty list +
+  note.
 
 ## Examples
 
@@ -91,5 +114,7 @@ the squat.", exercises: [
   undated; it is published to the client's plan list.
 - Scheduling **weight** on QuickCoach — not written (scalar sets/reps/rest
   only).
-- Attempting to **delete** a plan via MCP — Coach UI only.
+- Deleting a plan **without** the coach's confirmation on the **exact title**
+  (or guessing a `planId`): `halex_delete_plan` requires the exact title from
+  `halex_list_plans` — a single exact match, else nothing is deleted.
 - Targeting the QuickCoach **passthrough** (refused).
